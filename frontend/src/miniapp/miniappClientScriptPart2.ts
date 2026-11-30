@@ -13,7 +13,7 @@ export const MINIAPP_CLIENT_PART2 = `
     for (var i = 0; i < out.cart.length; i++) {
       (function (c) {
         var row = h('div', '', 'ipc-list__row ipc-list__row--cart');
-        var sumLine = cartLineSummaryEsc(c) + (out.checkoutFileByK[c.k] ? ' — макет к позиции выбран' : '');
+        var sumLine = cartLineSummaryEsc(c) + (out.checkoutFileByK[c.k] ? ' — макет к позиции выбран' : (c.params && c.params.editorDraftToken ? ' — макет готов в редакторе' : ''));
         row.appendChild(h('div', sumLine, 'ipc-list__row-summary'));
         var tools = h('div', '', 'row');
         if (c.params && c.params.calculator) {
@@ -55,7 +55,7 @@ export const MINIAPP_CLIENT_PART2 = `
       );
     } else {
       box.appendChild(
-        h('p', 'Макет к позиции из калькулятора добавьте в калькуляторе до кнопки «В корзину». Или отметьте, что макета нет и нужна помощь с дизайном.', 'hint')
+        h('p', 'Перед оформлением добавьте файл или подготовьте макет в редакторе. Если макета нет, отметьте, что требуется помощь с дизайном.', 'hint')
       );
     }
     box.appendChild(h('div', 'Итого: ' + subtotal() + bynSpanHtml(), 'total ipc-total'));
@@ -65,7 +65,8 @@ export const MINIAPP_CLIENT_PART2 = `
       if (!out.checkoutDesignHelp) {
         out.checkoutFileByK = out.checkoutFileByK || {};
         for (var vi = 0; vi < out.cart.length; vi++) {
-          if (!out.checkoutFileByK[out.cart[vi].k]) {
+          var cartItem = out.cart[vi];
+          if (!out.checkoutFileByK[cartItem.k] && !(cartItem.params && cartItem.params.editorDraftToken)) {
             out.checkoutMsg = 'Добавьте макет в калькуляторе (до «В корзину») или отметьте «Нет макета — требуется помощь с его разработкой».';
             _miniappScrollTop();
             render();
@@ -73,16 +74,19 @@ export const MINIAPP_CLIENT_PART2 = `
           }
         }
       }
-      out.view = 'checkout';
       out.checkoutMsg = null;
       out.postCheckoutNotice = null;
-      render();
+      miniappNavigate('checkout');
     };
     box.appendChild(go);
     return box;
   }
   function renderCheckout() {
     var box = h('div', '', 'section');
+    var back = h('button', '← Корзина', 'small');
+    back.type = 'button';
+    back.onclick = function () { miniappGoBack('cart'); };
+    box.appendChild(back);
     box.appendChild(h('div', 'Оформление', 'section-head'));
     if (out.checkoutMsg) box.appendChild(h('p', esc(out.checkoutMsg), 'okmsg'));
     if (out.checkoutFileProgress) box.appendChild(h('p', esc(out.checkoutFileProgress), 'hint'));
@@ -228,7 +232,9 @@ export const MINIAPP_CLIENT_PART2 = `
     setNav();
     var viewChanged = _miniappPrevView !== out.view;
     _miniappPrevView = out.view;
+    miniappUnmountEditor();
     main.innerHTML = '';
+    var editorContainer = null;
     if (out.view === 'profile') main.appendChild(renderProfile());
     else if (out.view === 'catalog') main.appendChild(renderCatalog());
     else if (out.view === 'cart') main.appendChild(renderCart());
@@ -236,7 +242,14 @@ export const MINIAPP_CLIENT_PART2 = `
     else if (out.view === 'order_detail') main.appendChild(renderOrderDetail());
     else if (out.view === 'checkout') main.appendChild(renderCheckout());
     else if (out.view === 'calculator') main.appendChild(renderCalculator());
+    else if (out.view === 'designs') main.appendChild(renderMiniappDesignGallery());
+    else if (out.view === 'editor') {
+      editorContainer = renderMiniappEditorView();
+      main.appendChild(editorContainer);
+    }
+    if (editorContainer) mountMiniappEditor(editorContainer);
     if (viewChanged) _miniappScrollTop();
+    syncMiniappBackButton();
   }
   function boot() {
     nav = $('miniapp-nav');
@@ -252,6 +265,13 @@ export const MINIAPP_CLIENT_PART2 = `
     } else if (launchOrderId) {
       out.view = 'order_detail';
       out.orderDetailId = launchOrderId;
+    }
+    try {
+      window.history.replaceState(miniappHistoryState(out.view, 0), '', window.location.href);
+    } catch (e) {}
+    window.addEventListener('popstate', function (event) { miniappApplyHistoryState(event.state); });
+    if (tg && tg.BackButton && typeof tg.BackButton.onClick === 'function') {
+      tg.BackButton.onClick(function () { miniappGoBack('catalog'); });
     }
     var initData = (tg && tg.initData) ? tg.initData : '';
     if (!initData) {

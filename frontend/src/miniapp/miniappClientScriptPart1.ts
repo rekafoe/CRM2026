@@ -13,7 +13,7 @@ export const MINIAPP_CLIENT_PART1 = `
     draftOrderNumber: null,
     draftUploadedItemIds: null,
     calcPid: null, calcName: '', calcListItem: null, calcSchema: null, calcErr: null, calcLoading: false, calcResult: null, calcQuotesByType: null,
-    calcForm: { typeId: null, sizeId: null, matId: null, matPaperKey: null, qty: 100, printKey: '', priceType: '', cutting: false, cuttingRequired: false },
+    calcForm: { typeId: null, sizeId: null, matId: null, matPaperKey: null, qty: 1, printKey: '', priceType: '', cutting: false, cuttingRequired: false },
     orderDetailId: null, orderDetailData: null, orderDetailErr: null, orderDetailLoading: false,
     repeatOrderId: null,
     orderFileMsg: null, orderUploadLoading: false, orderPaymentLoading: false,
@@ -22,6 +22,8 @@ export const MINIAPP_CLIENT_PART1 = `
     /** Нет макета — нужна помощь с дизайном (не требовать файлы; сводка как «только печать»). */
     checkoutDesignHelp: false,
     calcStagedLayout: null,
+    calcOrderMode: 'own_layout', calcSelectedDesign: null, calcEditorDraftToken: null, calcEditorTemplateId: null, calcEditorSession: null,
+    designTemplates: null, designTemplatesErr: null,
     checkoutFileProgress: null,
     /** Правка строки из корзины: при «В корзину» старая позиция с этим k удаляется. */
     calcEditCartKey: null,
@@ -65,12 +67,11 @@ export const MINIAPP_CLIENT_PART1 = `
             out.orderFileMsg = null;
             out.orderUploadLoading = false;
           }
-          out.view = key;
           out.checkoutMsg = null;
           out.postCheckoutNotice = null;
+          miniappNavigate(key, { replace: true });
           if (key === 'catalog' && !out.products) loadProducts();
           if (key === 'orders' && typeof loadOrders === 'function') loadOrders();
-          render();
         };
         nav.appendChild(b);
       })(tabs[i][0], tabs[i][1]);
@@ -111,10 +112,15 @@ export const MINIAPP_CLIENT_PART1 = `
       out.calcErr = null;
       out.calcResult = null;
       out.calcStagedLayout = null;
+      out.calcOrderMode = 'own_layout';
+      out.calcSelectedDesign = null;
+      out.calcEditorDraftToken = null;
+      out.calcEditorTemplateId = null;
+      out.calcEditorSession = null;
       out.calcEditCartKey = null;
       out._pendingCalcRestore = null;
-      out.calcForm = { typeId: null, sizeId: null, matId: null, matPaperKey: null, qty: 100, printKey: '', priceType: '', cutting: false, cuttingRequired: false };
-      out.view = 'calculator';
+      out.calcForm = { typeId: null, sizeId: null, matId: null, matPaperKey: null, qty: 1, printKey: '', priceType: '', cutting: false, cuttingRequired: false };
+      miniappNavigate('calculator');
       if (typeof loadCalcSchema === 'function') loadCalcSchema();
       else { out.calcErr = 'Калькулятор не загружен'; render(); }
       return;
@@ -143,8 +149,7 @@ export const MINIAPP_CLIENT_PART1 = `
         }
       });
     }
-    out.view = 'cart';
-    render();
+    miniappNavigate('cart');
   }
   function setQty(k, d) {
     for (var i = 0; i < out.cart.length; i++) {
@@ -323,11 +328,11 @@ export const MINIAPP_CLIENT_PART1 = `
         var op = h('button', 'Открыть', 'primary');
         op.type = 'button';
         op.onclick = function () {
-          out.view = 'order_detail';
           out.orderDetailId = o.id;
           out.orderDetailData = null;
           out.orderDetailErr = null;
           out.orderFileMsg = null;
+          miniappNavigate('order_detail');
           if (typeof loadOrderDetail === 'function') loadOrderDetail(); else render();
         };
         act.appendChild(op);

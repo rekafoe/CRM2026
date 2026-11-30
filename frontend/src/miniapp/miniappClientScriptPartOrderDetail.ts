@@ -36,6 +36,9 @@ export const MINIAPP_CLIENT_PART_ORDER_DETAIL = `
     out.cart = d.items.map(function (it) {
       var params = {};
       try { params = it.params ? JSON.parse(JSON.stringify(it.params)) : {}; } catch (e) { params = {}; }
+      delete params.editorDraftToken;
+      delete params.editorDraftTokens;
+      delete params.editorLayoutGroup;
       var productId = Number(params.productId || it.type);
       var productName = params.productName || params.description || it.type || 'Товар';
       return {
@@ -56,7 +59,7 @@ export const MINIAPP_CLIENT_PART_ORDER_DETAIL = `
     out.orderDetailData = null;
     out.orderDetailErr = null;
     out.orderFileMsg = null;
-    out.view = 'cart';
+    miniappNavigate('cart', { replace: true });
   }
   function loadOrderDetail(silent) {
     if (!out.token || !out.orderDetailId) return;
@@ -128,14 +131,13 @@ export const MINIAPP_CLIENT_PART_ORDER_DETAIL = `
     var back = h('button', '← К списку', 'small');
     back.type = 'button';
     back.onclick = function () {
-      out.view = 'orders';
       out.orderDetailId = null;
       out.orderDetailData = null;
       out.orderDetailErr = null;
       out.orderFileMsg = null;
       out.orderUploadLoading = false;
+      miniappGoBack('orders');
       if (typeof loadOrders === 'function') loadOrders();
-      render();
     };
     box.appendChild(back);
     box.appendChild(h('h2', 'Заказ', 'section-head'));

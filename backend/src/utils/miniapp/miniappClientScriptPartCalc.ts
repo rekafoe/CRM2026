@@ -208,6 +208,18 @@ export const MINIAPP_CLIENT_PART_CALC = `
     }
     return [];
   }
+  function calcPriceTypeDisplayLabel(key, fallback, raw) {
+    var normalized = String(key || '').trim().toLowerCase();
+    var keys = raw.map(function (x) {
+      return String(x && typeof x === 'object' ? (x.key || x.id || x.value || '') : x || '').trim().toLowerCase();
+    });
+    var standardUrgentOnly = keys.indexOf('standard') >= 0 && keys.indexOf('urgent') >= 0 &&
+      keys.indexOf('online') < 0 && keys.indexOf('special') < 0 && keys.indexOf('promo') < 0;
+    if (standardUrgentOnly && normalized === 'standard') return 'Стандарт';
+    if (normalized === 'standard' || normalized === 'urgent') return 'Срочно';
+    if (normalized === 'online' || normalized === 'special' || normalized === 'promo') return 'Промо';
+    return fallback || String(key || '');
+  }
   function calcAllowedPriceTypes() {
     var raw = calcAllowedPriceTypesRaw();
     var pti = calcPriceTypeInfo();
@@ -218,7 +230,7 @@ export const MINIAPP_CLIENT_PART_CALC = `
         var k = String(x).trim();
         if (!k) continue;
         var sk = pti && pti[k] ? pti[k] : null;
-        var lab = (sk && sk.name) ? String(sk.name) : k;
+        var lab = calcPriceTypeDisplayLabel(k, sk && sk.name ? String(sk.name) : k, raw);
         var dsk = (sk && sk.description) ? String(sk.description) : '';
         opts.push({ key: k, label: lab, description: dsk });
         continue;
@@ -230,12 +242,19 @@ export const MINIAPP_CLIENT_PART_CALC = `
         var tplDesc = priceTypeEntryDescription(x);
         var fromDbName = ptk && ptk.name ? String(ptk.name) : '';
         var fromDbDesc = ptk && ptk.description ? String(ptk.description) : '';
-        var labObj = fromDbName || String(x.name || x.label || x.title || key);
+        var labObj = calcPriceTypeDisplayLabel(key, fromDbName || String(x.name || x.label || x.title || key), raw);
         var descObj = tplDesc || fromDbDesc;
         opts.push({ key: key, label: labObj, description: descObj });
       }
     }
     return opts;
+  }
+  function calcDefaultPriceType(pts) {
+    var priority = ['online', 'special', 'promo'];
+    for (var p = 0; p < priority.length; p++) {
+      for (var i = 0; i < pts.length; i++) if (pts[i].key === priority[p]) return pts[i].key;
+    }
+    return pts[0] ? pts[0].key : '';
   }
   function initCalcFormFromSchema() {
     out.calcForm.typeId = calcPickTypeId();
@@ -260,11 +279,11 @@ export const MINIAPP_CLIENT_PART_CALC = `
       for (var pti = 0; pti < allowedPts.length; pti++) {
         if (allowedPts[pti].key === selectedPt) { valid = true; break; }
       }
-      out.calcForm.priceType = valid ? selectedPt : allowedPts[0].key;
+      out.calcForm.priceType = valid ? selectedPt : calcDefaultPriceType(allowedPts);
     } else {
       out.calcForm.priceType = '';
     }
-    if (!out.calcForm.qty || out.calcForm.qty < 1) out.calcForm.qty = 100;
+    if (!out.calcForm.qty || out.calcForm.qty < 1) out.calcForm.qty = 1;
     syncCalcFormCuttingFromTypeDefaults();
     if (typeof syncMiniappFinishingSelectionFromDefaults === 'function') {
       syncMiniappFinishingSelectionFromDefaults(true);
@@ -355,8 +374,17 @@ export const MINIAPP_CLIENT_PART_CALC = `
     out.calcErr = null;
     out.calcResult = null;
     out.calcStagedLayout = out.checkoutFileByK && out.checkoutFileByK[c.k] ? out.checkoutFileByK[c.k] : null;
-    out.calcForm = { typeId: null, sizeId: null, matId: null, matPaperKey: null, qty: 100, printKey: '', priceType: '', cutting: false, cuttingRequired: false };
-    out.view = 'calculator';
+    out.calcOrderMode = c.params.orderMode || 'own_layout';
+    out.calcEditorDraftToken = c.params.editorDraftToken || null;
+    out.calcSelectedDesign = c.params.designTemplateId ? {
+      id: Number(c.params.designTemplateId),
+      design_code: c.params.designTemplateCode || '',
+      usage_fee: Number(c.params.designUsageFee) || 0
+    } : null;
+    out.calcEditorTemplateId = out.calcSelectedDesign ? out.calcSelectedDesign.id : null;
+    out.calcEditorSession = null;
+    out.calcForm = { typeId: null, sizeId: null, matId: null, matPaperKey: null, qty: 1, printKey: '', priceType: '', cutting: false, cuttingRequired: false };
+    miniappNavigate('calculator');
     loadCalcSchema();
   }
   function loadCalcSchema() {
@@ -564,7 +592,7 @@ export const MINIAPP_CLIENT_PART_CALC = `
     out.calcRequestSignature = bodySig;
     var priceTypes = calcAllowedPriceTypes();
     if (!priceTypes.length) priceTypes = [{ key: body.priceType || '', label: '' }];
-    Promise.all(priceTypes.map(function (pt) {
+    return Promise.all(priceTypes.map(function (pt) {
       var quoteBody = Object.assign({}, body);
       if (pt.key) quoteBody.priceType = pt.key;
       return miniappRequestJson('/api/products/' + out.calcPid + '/calculate', {
@@ -690,7 +718,17 @@ export const MINIAPP_CLIENT_PART_CALC = `
       piecesPerSheet: itemsPerSheet != null ? itemsPerSheet : undefined,
       formatInfo: r.formatInfo,
       parameterSummary: summary,
-      description: description
+      description: description,
+      orderMode: out.calcOrderMode || 'own_layout',
+      editorDraftToken: out.calcEditorDraftToken || undefined,
+      designTemplateId: out.calcSelectedDesign && Number(out.calcSelectedDesign.id) || undefined,
+      designTemplateCode: out.calcSelectedDesign ? miniappDesignCode(out.calcSelectedDesign) : undefined,
+      designUsageFee: out.calcSelectedDesign ? Number(out.calcSelectedDesign.usage_fee) || 0 : 0,
+      designEditorMode: out.calcEditorSession ? out.calcEditorSession.mode : undefined,
+      layoutHumanLabel: out.calcEditorDraftToken ? 'Макет подготовлен в онлайн-редакторе' : undefined,
+      typeId: out.calcForm.typeId,
+      sizeId: out.calcForm.sizeId != null ? String(out.calcForm.sizeId) : undefined,
+      fieldValues: cfg
     };
     if (Array.isArray(selectedOps) && selectedOps.length > 0) outParams.selectedOperations = selectedOps;
     return outParams;
@@ -708,8 +746,9 @@ export const MINIAPP_CLIENT_PART_CALC = `
     if (typeof clearDraftCheckoutState === 'function') clearDraftCheckoutState();
     var r = out.calcResult || {};
     var q = Math.max(1, parseInt(String(out.calcForm.qty), 10) || 1);
-    var totalCost = Number(r.totalCost);
-    var ppu = q > 0 && isFinite(totalCost) ? totalCost / q : Number(r.pricePerUnit);
+    var totalCost = Number(r.finalPrice != null ? r.finalPrice : r.totalCost);
+    var designFee = out.calcSelectedDesign ? Number(out.calcSelectedDesign.usage_fee) || 0 : 0;
+    var ppu = q > 0 && isFinite(totalCost) ? (totalCost + designFee) / q : Number(r.pricePerUnit);
     if (!isFinite(ppu) || ppu < 0) ppu = q > 0 ? Number(r.finalPrice) / q : 0;
     if (out.calcEditCartKey) {
       var re = out.calcEditCartKey;
@@ -760,20 +799,14 @@ export const MINIAPP_CLIENT_PART_CALC = `
     if (out.calcStagedLayout) { out.checkoutFileByK[k] = out.calcStagedLayout; }
     out.calcStagedLayout = null;
     out.calcEditCartKey = null;
-    out.view = 'cart';
-    render();
+    miniappNavigate('cart');
   }
   function calcBack() {
-    out.view = 'catalog';
-    out.calcPid = null;
-    out.calcStagedLayout = null;
-    out.calcEditCartKey = null;
-    out._pendingCalcRestore = null;
-    render();
+    miniappGoBack(out.calcEditCartKey ? 'cart' : 'catalog');
   }
   function calcPriceTypeQuoteTotal(result) {
     if (!result) return null;
-    var raw = result.totalCost != null ? result.totalCost : result.finalPrice;
+    var raw = result.finalPrice != null ? result.finalPrice : result.totalCost;
     var total = Number(raw);
     return isFinite(total) && total > 0 ? total : null;
   }
@@ -860,15 +893,7 @@ export const MINIAPP_CLIENT_PART_CALC = `
     var back = h('button', out.calcEditCartKey ? '← Корзина' : '← Каталог', 'small');
     back.type = 'button';
     back.onclick = function () {
-      if (out.calcEditCartKey) {
-        out._pendingCalcRestore = null;
-        out.calcPid = null;
-        out.calcStagedLayout = null;
-        out.calcEditCartKey = null;
-        out.view = 'cart';
-        render();
-        return;
-      }
+      out._pendingCalcRestore = null;
       calcBack();
     };
     box.appendChild(back);
@@ -888,47 +913,64 @@ export const MINIAPP_CLIENT_PART_CALC = `
       }
       if (!tidOk) out.calcForm.typeId = types[0].id;
       if (types.length > 1) {
-        var ts = document.createElement('select');
-        ts.onchange = function () { out.calcForm.typeId = ts.value ? (isNaN(+ts.value) ? ts.value : +ts.value) : null; initCalcFormFromSchema(); render(); scheduleCalcRun(); };
-        for (var ti = 0; ti < types.length; ti++) {
-          var op = document.createElement('option');
-          op.value = String(types[ti].id);
-          op.textContent = types[ti].name || op.value;
-          if (String(types[ti].id) === String(calcPickTypeId()) || String(types[ti].id) === String(out.calcForm.typeId)) op.selected = true;
-          ts.appendChild(op);
-        }
-        ts.value = String(out.calcForm.typeId);
-        addField(form, 'Тип / вариант', ts);
+        var typeField = h('div', '', 'field');
+        typeField.appendChild(h('div', 'Тип / вариант', 'ipc-price-type__fieldtitle'));
+        var typeButtons = h('div', '', 'ipc-price-type__btns');
+        types.forEach(function (type) {
+          var typeOn = String(type.id) === String(out.calcForm.typeId);
+          var typeButton = h('button', esc(type.name || type.id), 'ipc-price-type__btn' + (typeOn ? ' ipc-price-type__btn--on' : ''));
+          typeButton.type = 'button';
+          typeButton.setAttribute('aria-pressed', typeOn ? 'true' : 'false');
+          typeButton.onclick = function () {
+            out.calcForm.typeId = type.id;
+            initCalcFormFromSchema();
+            render();
+            scheduleCalcRun();
+          };
+          typeButtons.appendChild(typeButton);
+        });
+        typeField.appendChild(typeButtons);
+        form.appendChild(typeField);
       }
     } else { out.calcForm.typeId = null; }
     var sizes = calcSizes(calcPickTypeId());
     if (sizes.length > 0) {
-      var ss = document.createElement('select');
-      ss.onchange = function () {
-        out.calcForm.sizeId = ss.value ? (isNaN(+ss.value) ? ss.value : +ss.value) : null;
-        var m = calcMaterials();
-        if (m[0]) {
-          out.calcForm.matId = m[0].id;
-          syncCalcFormMatPaperKey(m);
-        } else { out.calcForm.matId = null; out.calcForm.matPaperKey = null; }
-        var pp = calcPrintOptions();
-        if (pp[0]) out.calcForm.printKey = makePrintKeyFromRow(pp[0]);
-        render();
-        scheduleCalcRun();
-      };
-      for (var si = 0; si < sizes.length; si++) {
-        var o1 = document.createElement('option');
-        o1.value = String(sizes[si].id);
-        o1.textContent = sizes[si].label || o1.value;
-        ss.appendChild(o1);
-      }
       if (out.calcForm.sizeId == null && sizes[0]) out.calcForm.sizeId = sizes[0].id;
-      if (out.calcForm.sizeId != null) ss.value = String(out.calcForm.sizeId);
-      addField(form, 'Размер', ss);
+      var sizeField = h('div', '', 'field');
+      sizeField.appendChild(h('div', 'Формат', 'ipc-price-type__fieldtitle'));
+      var sizeButtons = h('div', '', 'ipc-price-type__btns');
+      sizes.forEach(function (size) {
+        var sizeOn = String(size.id) === String(out.calcForm.sizeId);
+        var sizeButton = h('button', esc(size.label || size.id), 'ipc-price-type__btn' + (sizeOn ? ' ipc-price-type__btn--on' : ''));
+        sizeButton.type = 'button';
+        sizeButton.setAttribute('aria-pressed', sizeOn ? 'true' : 'false');
+        sizeButton.onclick = function () {
+          out.calcForm.sizeId = size.id;
+          var m = calcMaterials();
+          if (m[0]) {
+            out.calcForm.matId = m[0].id;
+            syncCalcFormMatPaperKey(m);
+          } else { out.calcForm.matId = null; out.calcForm.matPaperKey = null; }
+          var pp = calcPrintOptions();
+          if (pp[0]) out.calcForm.printKey = makePrintKeyFromRow(pp[0]);
+          render();
+          scheduleCalcRun();
+        };
+        sizeButtons.appendChild(sizeButton);
+      });
+      sizeField.appendChild(sizeButtons);
+      form.appendChild(sizeField);
     }
     var matList = calcMaterials();
     if (matList.length > 0) {
-      if (shouldSplitMaterialSelects(matList)) {
+      if (matList.length === 1) {
+        out.calcForm.matId = matList[0].id;
+        out.calcForm.matPaperKey = null;
+        var fixedMat = h('div', '', 'field ipc-calc-fixed');
+        fixedMat.appendChild(h('div', 'Материал', 'ipc-price-type__fieldtitle'));
+        fixedMat.appendChild(h('div', esc(matList[0].name || matList[0].id), 'ipc-calc-fixed__value'));
+        form.appendChild(fixedMat);
+      } else if (shouldSplitMaterialSelects(matList)) {
         var grps = buildMaterialPaperGroups(matList);
         if (!out.calcForm.matPaperKey) syncCalcFormMatPaperKey(matList);
         var gcur = null;
@@ -1049,18 +1091,16 @@ export const MINIAPP_CLIENT_PART_CALC = `
       }
     } else { box.appendChild(rowHint('В шаблоне нет print_prices для размера — расчёт может быть недоступен.')); }
     var pts = calcAllowedPriceTypes();
+    var priceTypeField = null;
     if (pts.length > 0) {
-      if (!out.calcForm.priceType && pts[0]) out.calcForm.priceType = pts[0].key;
+      if (!out.calcForm.priceType && pts[0]) out.calcForm.priceType = calcDefaultPriceType(pts);
       var ptpOk = false;
       for (var pvi = 0; pvi < pts.length; pvi++) {
         if (String(pts[pvi].key) === String(out.calcForm.priceType || '')) { ptpOk = true; break; }
       }
-      if (!ptpOk && pts[0]) out.calcForm.priceType = pts[0].key;
+      if (!ptpOk && pts[0]) out.calcForm.priceType = calcDefaultPriceType(pts);
       if (pts.length > 1) {
-        form.appendChild(renderCalcPriceTypeCards(pts));
-        var accF = h('div', '', 'field ipc-field--price-type-help');
-        accF.appendChild(buildPriceTypeHelpAccordion());
-        form.appendChild(accF);
+        priceTypeField = renderCalcPriceTypeCards(pts);
       }
     }
     if (calcCuttingFeatureEnabled()) {
@@ -1087,56 +1127,143 @@ export const MINIAPP_CLIENT_PART_CALC = `
     if (typeof renderMiniappFinishingControls === 'function') {
       renderMiniappFinishingControls(form);
     }
+    var qtyField = h('div', '', 'field ipc-quantity-field');
+    qtyField.appendChild(h('div', 'Тираж', 'ipc-price-type__fieldtitle'));
+    var qtyGrid = h('div', '', 'ipc-quantity-grid');
+    var qtySize = calcSelectedSize();
+    var qtyMin = Math.max(1, parseInt(String(qtySize && qtySize.min_qty || 1), 10) || 1);
+    var qtyPresets = qtyMin === 1 ? [1, 2, 3, 4, 5, 6] : [qtyMin, qtyMin * 2, qtyMin * 3, qtyMin * 5, qtyMin * 10, qtyMin * 20];
+    qtyPresets.forEach(function (qty) {
+      var qb = h('button', '', 'ipc-quantity-preset' + (Number(out.calcForm.qty) === qty ? ' ipc-quantity-preset--on' : ''));
+      qb.type = 'button';
+      qb.appendChild(h('span', String(qty), 'ipc-quantity-preset__qty'));
+      if (Number(out.calcForm.qty) === qty && out.calcResult) {
+        var presetTotal = calcPriceTypeQuoteTotal(out.calcResult);
+        if (presetTotal != null) {
+          var presetPrice = h('span', '', 'ipc-quantity-preset__price');
+          presetPrice.innerHTML = ipcCalcMoneyHtml(presetTotal);
+          qb.appendChild(presetPrice);
+        }
+      }
+      qb.onclick = function () { out.calcForm.qty = qty; render(); scheduleCalcRun(); };
+      qtyGrid.appendChild(qb);
+    });
+    qtyField.appendChild(qtyGrid);
+    var qtyCustom = h('label', 'Другой тираж', 'ipc-quantity-custom');
     var qi = document.createElement('input');
     qi.name = 'q';
     qi.type = 'number';
     qi.min = '1';
     qi.value = String(out.calcForm.qty);
     qi.oninput = qi.onchange = function () { out.calcForm.qty = Math.max(1, parseInt(qi.value, 10) || 1); scheduleCalcRun(); };
-    addField(form, 'Тираж (шт.)', qi);
-    var dhRow = h('div', '', 'field ipc-design-help-row');
-    var dhLabel = h('label', '', 'ipc-design-help');
-    var dhIn = document.createElement('input');
-    dhIn.type = 'checkbox';
-    dhIn.checked = !!out.checkoutDesignHelp;
-    dhIn.setAttribute('aria-label', 'Нет макета, нужна помощь с дизайном');
-    dhIn.onchange = function () { out.checkoutDesignHelp = !!dhIn.checked; out.checkoutMsg = null; };
-    dhLabel.appendChild(dhIn);
-    dhLabel.appendChild(
-      document.createTextNode(' Нет макета — требуется помощь с его разработкой')
-    );
-    dhRow.appendChild(dhLabel);
-    form.appendChild(dhRow);
-    var layIn = document.createElement('input');
-    layIn.type = 'file';
-    layIn.setAttribute('accept', 'application/pdf,image/*,.doc,.docx,.xls,.xlsx');
-    layIn.onchange = function () { out.calcStagedLayout = (this.files && this.files[0]) ? this.files[0] : null; };
-    addField(form, 'Макет к этой позиции (необяз., после расчёта — «В корзину»)', layIn);
-    form.appendChild(h('p', 'Цена обновляется автоматически при смене параметров. Макет уйдёт в заказ с привязкой к позиции.', 'hint'));
+    qtyCustom.appendChild(qi);
+    qtyField.appendChild(qtyCustom);
+    form.appendChild(qtyField);
+    var dhRow = h('div', '', 'field ipc-layout-step');
+    dhRow.appendChild(h('div', 'Макет', 'ipc-price-type__fieldtitle'));
+    var layoutMethods = h('div', '', 'ipc-layout-methods');
+    var ownLayout = h('button', '<strong>Свой файл</strong><span>PDF, AI, TIFF, JPG</span>', 'ipc-layout-method' + (!out.checkoutDesignHelp && out.calcOrderMode === 'own_layout' ? ' ipc-layout-method--on' : ''));
+    ownLayout.type = 'button';
+    ownLayout.onclick = function () {
+      out.checkoutDesignHelp = false;
+      out.calcOrderMode = 'own_layout';
+      out.calcSelectedDesign = null;
+      out.calcEditorDraftToken = null;
+      out.checkoutMsg = null;
+      render();
+    };
+    layoutMethods.appendChild(ownLayout);
+    if (miniappEditorSupported()) {
+      var readyLayout = h('button', '<strong>Готовый дизайн</strong><span>Выбрать и настроить</span>', 'ipc-layout-method' + (out.calcOrderMode === 'pick_template' ? ' ipc-layout-method--on' : ''));
+      readyLayout.type = 'button';
+      readyLayout.onclick = function () { openMiniappDesignGallery(); };
+      layoutMethods.appendChild(readyLayout);
+      var editorLayout = h('button', '<strong>В редакторе</strong><span>Собрать макет с нуля</span>', 'ipc-layout-method' + (out.calcOrderMode === 'create_design' ? ' ipc-layout-method--on' : ''));
+      editorLayout.type = 'button';
+      editorLayout.onclick = function () { openMiniappBlankEditor(); };
+      layoutMethods.appendChild(editorLayout);
+    }
+    var designLayout = h('button', '<strong>Нужен дизайн</strong><span>Подготовим макет с вами</span>', 'ipc-layout-method' + (out.checkoutDesignHelp ? ' ipc-layout-method--on' : ''));
+    designLayout.type = 'button';
+    designLayout.onclick = function () {
+      out.checkoutDesignHelp = true;
+      out.calcOrderMode = 'design_help';
+      out.calcSelectedDesign = null;
+      out.calcEditorDraftToken = null;
+      out.checkoutMsg = null;
+      render();
+    };
+    layoutMethods.appendChild(designLayout);
+    dhRow.appendChild(layoutMethods);
+    if (out.checkoutDesignHelp) {
+      dhRow.appendChild(h('p', 'Разработка дизайна оценивается отдельно. Сейчас рассчитывается только печать.', 'hint'));
+    } else if (out.calcOrderMode === 'own_layout') {
+      var layIn = document.createElement('input');
+      layIn.type = 'file';
+      layIn.setAttribute('accept', 'application/pdf,image/*,.doc,.docx,.xls,.xlsx');
+      layIn.setAttribute('aria-label', 'Загрузить макет');
+      layIn.onchange = function () { out.calcStagedLayout = (this.files && this.files[0]) ? this.files[0] : null; render(); };
+      dhRow.appendChild(layIn);
+      if (out.calcStagedLayout && out.calcStagedLayout.name) dhRow.appendChild(h('p', 'Выбран: ' + esc(out.calcStagedLayout.name), 'hint'));
+    } else {
+      var selectedText = out.calcOrderMode === 'pick_template' && out.calcSelectedDesign
+        ? 'Выбран дизайн ' + miniappDesignCode(out.calcSelectedDesign)
+        : 'Макет создаётся в онлайн-редакторе';
+      dhRow.appendChild(h('p', esc(selectedText), 'hint'));
+      var resume = h('button', out.calcEditorDraftToken ? 'Продолжить макет' : 'Открыть редактор', 'small');
+      resume.type = 'button';
+      resume.onclick = function () {
+        if (out.calcOrderMode === 'pick_template' && out.calcSelectedDesign) openMiniappEditor(out.calcSelectedDesign.id);
+        else openMiniappEditor(null);
+      };
+      dhRow.appendChild(resume);
+    }
+    form.insertBefore(dhRow, form.firstChild);
     var calcPanel = h('div', '', 'ipc-panel ipc-calculator__parameters');
     var calcInner = h('div', '', 'ipc-detail-block');
     calcInner.appendChild(form);
     calcPanel.appendChild(calcInner);
-    box.appendChild(calcPanel);
-    if (out.calcResult) {
-      var r = out.calcResult;
-      var resBox = h('div', '', 'ipc-calc-summary ipc-result');
-      appendCalcResultSummaryUI(resBox, r);
-      if (r.warnings && r.warnings.length) resBox.appendChild(h('p', esc(r.warnings.join('; ')), 'hint'));
-      var addB = h('button', 'В корзину', 'primary');
-      addB.type = 'button';
-      var currentSigForButton = stableCalcPayloadSignature(buildCalcPayload());
-      var isFreshPrice = !!out.calcResultSignature && out.calcResultSignature === currentSigForButton;
-      addB.disabled = out.calcLoading || !isFreshPrice;
-      if (!isFreshPrice) addB.textContent = out.calcLoading ? 'Обновляем цену…' : 'Цена устарела';
-      addB.onclick = function () { calcAddToCart(); };
-      resBox.appendChild(addB);
-      var resPanel = h('div', '', 'ipc-panel ipc-calculator__result');
-      var resInner = h('div', '', 'ipc-detail-block');
-      resInner.appendChild(resBox);
-      resPanel.appendChild(resInner);
-      box.appendChild(resPanel);
+    var r = out.calcResult || {};
+    var resBox = h('div', '', 'ipc-calc-summary ipc-result');
+    var imgSrc = productCardImageSrc(out.calcListItem);
+    if (imgSrc) {
+      var media = h('div', '', 'ipc-calculator__media');
+      var img = document.createElement('img');
+      img.src = imgSrc;
+      img.alt = String(out.calcName || 'Продукт');
+      media.appendChild(img);
+      resBox.appendChild(media);
     }
+    var passportHead = h('div', '', 'ipc-calculator__passport-head');
+    passportHead.appendChild(h('span', 'Паспорт заказа', 'ipc-calculator__passport-title'));
+    passportHead.appendChild(h('span', 'Чек-лист перед заказом', 'ipc-calculator__passport-meta'));
+    resBox.appendChild(passportHead);
+    appendCalcResultSummaryUI(resBox, r, priceTypeField);
+    if (out.calcErr) resBox.appendChild(h('p', esc(out.calcErr), 'ipc-calculator__error'));
+    if (r.warnings && r.warnings.length) resBox.appendChild(h('p', esc(r.warnings.join('; ')), 'hint'));
+    var addB = h('button', 'В корзину', 'primary');
+    addB.type = 'button';
+    var currentSigForButton = stableCalcPayloadSignature(buildCalcPayload());
+    var isFreshPrice = !!out.calcResult && !!out.calcResultSignature && out.calcResultSignature === currentSigForButton;
+    addB.disabled = out.calcLoading || !isFreshPrice;
+    if (!isFreshPrice) addB.textContent = out.calcLoading ? 'Обновляем цену…' : 'Цена недоступна';
+    addB.onclick = function () {
+      try { calcAddToCart(); }
+      catch (e) {
+        out.calcErr = 'Не удалось добавить позицию: ' + ((e && e.message) || String(e));
+        render();
+      }
+    };
+    resBox.appendChild(addB);
+    resBox.appendChild(h('p', 'Препресс-инженер посмотрит файл примерно в течение 30 минут, если производство не загружено, и свяжется, если нужны правки.', 'ipc-calculator__prepress'));
+    var resPanel = h('aside', '', 'ipc-panel ipc-calculator__result');
+    var resInner = h('div', '', 'ipc-detail-block');
+    resInner.appendChild(resBox);
+    resPanel.appendChild(resInner);
+    var calcLayout = h('div', '', 'ipc-calculator-layout');
+    calcLayout.appendChild(calcPanel);
+    calcLayout.appendChild(resPanel);
+    box.appendChild(calcLayout);
     return box;
   }
 `;

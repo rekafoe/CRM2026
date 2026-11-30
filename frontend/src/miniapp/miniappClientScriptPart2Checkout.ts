@@ -32,7 +32,7 @@ export const MINIAPP_CLIENT_PART2_CHECKOUT = `
     if (typeof clearDraftCheckoutState === 'function') clearDraftCheckoutState();
     out.postCheckoutNotice = orderNumber ? ('Заказ ' + orderNumber + ' оформлен.') : null;
     out.checkoutMsg = null;
-    out.view = 'orders';
+    miniappNavigate('orders', { replace: true });
     loadOrders();
   }
   function buildCheckoutUploadTasks() {

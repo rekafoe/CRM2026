@@ -1,0 +1,65 @@
+body:has(.miniapp-editor-shell) {
+  padding: 0;
+  overflow: hidden;
+  background: #fff;
+}
+body:has(.miniapp-editor-shell) #miniapp-nav,
+body:has(.miniapp-editor-shell) #miniapp-catalog-topbar {
+  display: none !important;
+}
+.miniapp-editor-shell {
+  min-height: 100vh;
+  background: #fff;
+}
+.miniapp-editor-shell__bar {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 6px 12px;
+  border-bottom: 1px solid #e2dfd7;
+  background: rgba(255, 255, 255, 0.96);
+}
+.miniapp-editor-shell__bar button {
+  flex: none;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: #f6f5f2;
+  color: #141619;
+  font: inherit;
+  font-size: 13px;
+}
+.miniapp-editor-shell__bar strong {
+  overflow: hidden;
+  color: #141619;
+  font-size: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.miniapp-editor-shell__error {
+  margin: 0;
+  padding: 10px 14px;
+  background: #fff1f0;
+  color: #b42318;
+  font-size: 13px;
+}
+.miniapp-editor-shell,
+.miniapp-editor-host {
+  height: 100vh;
+  min-height: 0;
+  overflow: hidden;
+  background: #fff;
+}
+.miniapp-editor-shell .client-editor {
+  height: calc(100vh - 48px);
+  min-height: 0;
+}
+.miniapp-editor-shell .public-design-editor {
+  height: 100%;
+  min-height: 0;
+  max-height: none;
+}

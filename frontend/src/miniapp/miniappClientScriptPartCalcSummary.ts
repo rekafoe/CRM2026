@@ -122,13 +122,6 @@ export const MINIAPP_CLIENT_PART_CALC_SUMMARY = `
     var print = parsePrintKey();
     if (print.color) rows.push({ label: 'Тип печати', value: printColorModeLabel(print.color) });
     if (print.sides) rows.push({ label: 'Стороны печати', value: printSidesModeLabel(print.sides) });
-    var priceTypes = calcAllowedPriceTypes();
-    for (var pi = 0; pi < priceTypes.length; pi++) {
-      if (String(priceTypes[pi].key) === String(out.calcForm.priceType)) {
-        rows.push({ label: 'Срок и цена', value: String(priceTypes[pi].label) });
-        break;
-      }
-    }
     rows.push({ label: 'Тираж', value: String(out.calcForm.qty) + ' шт.' });
     if (typeof miniappFinishingOptions === 'function') {
       var selected = out.calcForm.finishingSelection || {};
@@ -142,6 +135,8 @@ export const MINIAPP_CLIENT_PART_CALC_SUMMARY = `
     }
     if (out.checkoutDesignHelp) {
       rows.push({ label: 'Макет', value: 'Нужна помощь с разработкой' });
+    } else if (out.calcEditorDraftToken) {
+      rows.push({ label: 'Макет', value: out.calcSelectedDesign ? 'Дизайн ' + miniappDesignCode(out.calcSelectedDesign) : 'Создан в редакторе' });
     } else if (out.calcStagedLayout && out.calcStagedLayout.name) {
       rows.push({ label: 'Макет', value: String(out.calcStagedLayout.name) });
     }
@@ -161,14 +156,16 @@ export const MINIAPP_CLIENT_PART_CALC_SUMMARY = `
     card.appendChild(box);
     card.appendChild(h('hr', '', 'ipc-calc-card__sep'));
   }
-  function appendCalcResultSummaryUI(container, r) {
+  function appendCalcResultSummaryUI(container, r, beforeTotal) {
     if (!container || !r) return;
     var card = h('div', '', 'ipc-calc-card');
     appendCalcChecklistUI(card);
+    if (beforeTotal) card.appendChild(beforeTotal);
     var lineTop = h('div', '', 'ipc-calc-card__line');
-    lineTop.appendChild(h('div', 'Стоимость', 'ipc-calc-card__label'));
+    lineTop.appendChild(h('div', 'Итого к оплате', 'ipc-calc-card__label'));
     var valLg = h('div', '', 'ipc-calc-card__value--lg');
-    var totalCost = r.totalCost != null ? Number(r.totalCost) : Number(r.finalPrice);
+    var totalCost = r.finalPrice != null ? Number(r.finalPrice) : Number(r.totalCost);
+    if (isFinite(totalCost) && out.calcSelectedDesign) totalCost += Number(out.calcSelectedDesign.usage_fee) || 0;
     valLg.innerHTML =
       isFinite(totalCost)
         ? esc(String(Math.round(totalCost * 100) / 100)) + bynSpanHtml()

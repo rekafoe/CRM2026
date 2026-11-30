@@ -7,6 +7,8 @@ import {
   prepareWebsiteItemsWithEditorDrafts,
 } from './editorDraftWebsitePrepare';
 import { completeEditorOrderIntake } from './editorOrderIntakeService';
+import { assertMiniappCheckoutEditorDraftsOwned } from './miniappEditorService';
+import { getMiniappLayoutReadiness } from './miniappLayoutReadiness';
 import { TelegramUserService } from './telegramUserService';
 import { setLastWebsiteOrderAt } from '../utils/poolSync';
 import { getDb } from '../config/database';
@@ -362,6 +364,7 @@ export async function createMiniappDraft(
   }
 
   const prepared = await prepareMiniappCheckoutContext(telegramChatId, body);
+  await assertMiniappCheckoutEditorDraftsOwned(telegramChatId, prepared.normalized);
   const editorDraftPrepared = await prepareWebsiteItemsWithEditorDrafts(prepared.normalized);
   const result = await OrderService.createOrderWithItems({
     customerName: prepared.customerName,
@@ -437,21 +440,10 @@ export async function finalizeMiniappDraft(telegramChatId: string, orderId: numb
   }
 
   const db = await getDb();
-  const itemCountRow = await db.get<{ count: number }>(
-    'SELECT COUNT(*) AS count FROM items WHERE orderId = ?',
-    [orderId]
-  );
-  const itemCount = Number(itemCountRow?.count) || 0;
   const designHelpRequested = Number(draftOrder.miniapp_design_help_requested) === 1;
   if (!designHelpRequested) {
-    const fileCountRow = await db.get<{ count: number }>(
-      `SELECT COUNT(DISTINCT orderItemId) AS count
-       FROM order_files
-       WHERE orderId = ? AND orderItemId IS NOT NULL`,
-      [orderId]
-    );
-    const uploadedForItems = Number(fileCountRow?.count) || 0;
-    if (uploadedForItems < itemCount) {
+    const readiness = await getMiniappLayoutReadiness(orderId);
+    if (readiness.readyItemCount < readiness.itemCount) {
       const err = new Error('Для каждой позиции нужен макет или включите помощь с разработкой дизайна');
       (err as { code?: string }).code = 'MINIAPP_LAYOUT_FILES_REQUIRED';
       throw err;

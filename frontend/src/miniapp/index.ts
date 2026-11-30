@@ -6,6 +6,8 @@ import { MINIAPP_CLIENT_PART_API } from './miniappClientScriptPartApi';
 import { MINIAPP_CLIENT_PART1 } from './miniappClientScriptPart1';
 import { MINIAPP_CLIENT_PART_CALC_SUMMARY } from './miniappClientScriptPartCalcSummary';
 import { MINIAPP_CLIENT_PART_ORDER_DETAIL } from './miniappClientScriptPartOrderDetail';
+import { MINIAPP_CLIENT_PART_NAVIGATION } from './miniappClientScriptPartNavigation';
+import { MINIAPP_CLIENT_PART_EDITOR } from './miniappClientScriptPartEditor';
 import { MINIAPP_CLIENT_PART2 } from './miniappClientScriptPart2';
 import { MINIAPP_CLIENT_PART2_CHECKOUT } from './miniappClientScriptPart2Checkout';
 import { MINIAPP_CLIENT_PART_PRICE_TYPE_HELP } from './miniappClientScriptPartPriceTypeHelp';
@@ -43,7 +45,9 @@ function buildMiniappScript(): string {
     priceTypeHelpHtml +
     ';\n' +
     MINIAPP_CLIENT_PART1 +
+    MINIAPP_CLIENT_PART_NAVIGATION +
     MINIAPP_CLIENT_PART_API +
+    MINIAPP_CLIENT_PART_EDITOR +
     MINIAPP_CLIENT_PART_CALC +
     MINIAPP_CLIENT_PART_CALC_OPERATIONS +
     MINIAPP_CLIENT_PART_PRICE_TYPE_HELP +
