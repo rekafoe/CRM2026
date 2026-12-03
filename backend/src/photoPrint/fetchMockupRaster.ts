@@ -1,5 +1,5 @@
 import { convertHeicToJpegBytes } from './heicConvertServer'
-import { isHeicLikeRaster, isHeicMime } from './heicDetect'
+import { isHeicLikeRaster, isHeicMime, normalizeRasterMime } from './heicDetect'
 
 const MOCKUP_FETCH_TIMEOUT_MS = 120_000
 const MOCKUP_FETCH_ATTEMPTS = 3
@@ -48,8 +48,9 @@ export async function fetchMockupRasterBlob(mockupId: string): Promise<Blob | nu
           errors.push(`${apiBase}#${attempt}: empty`)
         } else {
           const bytes = new Uint8Array(await blob.arrayBuffer())
-          if (!isHeicLikeRaster(bytes, blob.type) && !isHeicMime(blob.type)) {
-            return new Blob([bytes], { type: blob.type || 'image/jpeg' })
+          const mime = normalizeRasterMime(bytes, blob.type)
+          if (!isHeicLikeRaster(bytes, mime) && !isHeicMime(mime)) {
+            return new Blob([bytes], { type: mime || 'image/jpeg' })
           }
           const jpeg = await convertHeicToJpegBytes(bytes, 0.95)
           return new Blob([new Uint8Array(jpeg)], { type: 'image/jpeg' })

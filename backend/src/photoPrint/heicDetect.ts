@@ -26,8 +26,30 @@ export function isHeicFilename(name: string): boolean {
   return lower.endsWith('.heic') || lower.endsWith('.heif');
 }
 
+export function normalizeRasterMime(bytes: Uint8Array, mime: string): string {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return 'image/png';
+  }
+  return mime;
+}
+
 export function isHeicLikeRaster(bytes: Uint8Array, mime: string): boolean {
-  if (isHeicMime(mime)) return true;
+  const normalizedMime = normalizeRasterMime(bytes, mime);
+  if (normalizedMime === 'image/jpeg' || normalizedMime === 'image/png') return false;
+  if (isHeicMime(normalizedMime)) return true;
 
   if (bytes.length < 12) return false;
   const boxType = String.fromCharCode(...bytes.slice(4, 8));
