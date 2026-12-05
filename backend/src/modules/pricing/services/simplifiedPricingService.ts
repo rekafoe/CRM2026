@@ -111,6 +111,14 @@ import {
   pickMaterialDrivenPrintRow,
   type MaterialPrintResolution,
 } from './materialPrintResolver';
+import {
+  materialDirectCost,
+  printDirectCost,
+  printUsageFromParams,
+  type MaterialUse,
+  type PrintCostRates,
+} from '../../../services/earningsDirectCost';
+import { resolveMaterialPurchasePrice } from '../../../utils/materialCost';
 
 function parseServiceMeterBasis(parametersRaw: string | null | undefined): 'knife_path' | 'feed' {
   if (!parametersRaw) return 'knife_path';
@@ -2771,6 +2779,7 @@ export class SimplifiedPricingService {
     // плёнку в operationMaterials → components без строки накатки в цене.
 
     let coverPrice = 0;
+    let coverPrintPrice = 0;
     let coverLaminationQuote: CoverLaminationQuote | null = null;
     if (usePagesMultiplier && pageSplit.coverMode === 'separate' && pageSplit.coverPages > 0) {
       coverPrice = await this.calculateMultiPageCoverCost({
@@ -2786,6 +2795,19 @@ export class SimplifiedPricingService {
         sidesMode: normalizedConfig.print_sides_mode || 'single',
         tierPrintUnits: tierSheetsOverride ?? multipageTierPrintUnits,
         warnings: pricingWarnings,
+      });
+      coverPrintPrice = await this.calculateMultiPageCoverCost({
+        db,
+        quantity,
+        selectedSize,
+        includeMaterialCost: false,
+        configuration: normalizedConfig as any,
+        multiPageStructure,
+        selectedTypeConfig: typeConfig ?? undefined,
+        coverPages: pageSplit.coverPages,
+        itemsPerSheet,
+        sidesMode: normalizedConfig.print_sides_mode || 'single',
+        tierPrintUnits: tierSheetsOverride ?? multipageTierPrintUnits,
       });
       coverLaminationQuote = await quoteConfiguredCoverLamination(quantity);
       if (coverLaminationQuote && coverLaminationQuote.total > 0) {
@@ -3285,6 +3307,7 @@ export class SimplifiedPricingService {
       for (const tierRow of tierPricesResult) {
         const qtyForTier = Math.max(1, Number(tierRow.min_qty));
         let tierCoverPrice = 0;
+        let tierCoverPrintPrice = 0;
         if (pageSplit.coverMode === 'separate' && pageSplit.coverPages > 0) {
           const tierCoverSides =
             (normalizedConfig as { cover_print_sides_mode?: string }).cover_print_sides_mode ||
@@ -3301,6 +3324,19 @@ export class SimplifiedPricingService {
             quantity: qtyForTier,
             selectedSize,
             includeMaterialCost,
+            configuration: normalizedConfig as any,
+            multiPageStructure,
+            selectedTypeConfig: typeConfig ?? undefined,
+            coverPages: pageSplit.coverPages,
+            itemsPerSheet,
+            sidesMode: normalizedConfig.print_sides_mode || 'single',
+            tierPrintUnits: tierUnitsWithCover(tierBlockUnits, tierCoverUnitsOnly),
+          });
+          tierCoverPrintPrice = await this.calculateMultiPageCoverCost({
+            db,
+            quantity: qtyForTier,
+            selectedSize,
+            includeMaterialCost: false,
             configuration: normalizedConfig as any,
             multiPageStructure,
             selectedTypeConfig: typeConfig ?? undefined,
@@ -3328,6 +3364,7 @@ export class SimplifiedPricingService {
         }
         const tierReadyLid = readyLidPerItem * qtyForTier;
         const tierBoard = boardPerItem * qtyForTier;
+        tierRow.print_price += tierCoverPrintPrice;
         tierRow.total_price = Math.round(((tierRow.total_price ?? 0) + tierCoverPrice + tierBindingPrice + tierCoverLamination + tierReadyLid + tierBoard) * 100) / 100;
         tierRow.unit_price = qtyForTier > 0 ? Math.round((tierRow.total_price / qtyForTier) * 10000) / 10000 : tierRow.unit_price;
       }
@@ -3409,6 +3446,125 @@ export class SimplifiedPricingService {
       );
     }
 
+    const purchasePriceById = new Map<number, number | null>();
+    if (includeMaterialCost) {
+      const materialIds = new Set<number>();
+      const addMaterialId = (value: unknown) => {
+        const id = Number(value);
+        if (Number.isFinite(id) && id > 0) materialIds.add(id);
+      };
+      addMaterialId(normalizedConfig.material_id);
+      addMaterialId(normalizedConfig.base_material_id);
+      for (const row of operationMaterials) addMaterialId(row.material_id);
+      if (usePagesMultiplier && pageSplit.coverMode === 'separate' && pageSplit.coverPages > 0) {
+        addMaterialId(resolveCoverMaterialIdForPricing(multiPageStructure.cover, normalizedConfig as any));
+      }
+      if (materialIds.size > 0) {
+        const ids = [...materialIds];
+        const rows = await db.all<Array<{ id: number; sheet_price_single?: number | null; purchase_price?: number | null }>>(
+          `SELECT id, sheet_price_single, purchase_price FROM materials WHERE id IN (${ids.map(() => '?').join(',')})`,
+          ids,
+        );
+        for (const row of rows) {
+          purchasePriceById.set(Number(row.id), resolveMaterialPurchasePrice(row));
+        }
+      }
+    }
+
+    const printCostRows = await db.all<Array<Record<string, unknown>>>(
+      `SELECT technology_code, counter_unit, m2_pricing_kind, sheet_width_mm, sheet_height_mm,
+              cost_per_impression, cost_bw_per_meter, cost_color_per_meter,
+              cost_color_per_m2, cost_white_per_m2, cost_varnish_per_m2
+         FROM print_prices
+        WHERE COALESCE(is_active, 1) = 1`,
+    );
+    const printRates: PrintCostRates[] = (printCostRows ?? []).map((row) => ({
+      technologyCode: String(row.technology_code ?? ''),
+      counterUnit: String(row.counter_unit ?? ''),
+      m2PricingKind: row.m2_pricing_kind != null ? String(row.m2_pricing_kind) : null,
+      sheetWidthMm: Number(row.sheet_width_mm) || null,
+      sheetHeightMm: Number(row.sheet_height_mm) || null,
+      costPerImpression: row.cost_per_impression == null ? null : Number(row.cost_per_impression),
+      costBwPerMeter: row.cost_bw_per_meter == null ? null : Number(row.cost_bw_per_meter),
+      costColorPerMeter: row.cost_color_per_meter == null ? null : Number(row.cost_color_per_meter),
+      costColorPerM2: row.cost_color_per_m2 == null ? null : Number(row.cost_color_per_m2),
+      costWhitePerM2: row.cost_white_per_m2 == null ? null : Number(row.cost_white_per_m2),
+      costVarnishPerM2: row.cost_varnish_per_m2 == null ? null : Number(row.cost_varnish_per_m2),
+    }));
+
+    const directCostFloorFor = (requestedQuantity: number): number => {
+      const q = Math.max(1, Math.floor(Number(requestedQuantity) || 1));
+      const scale = q / Math.max(1, quantity);
+      const uses: MaterialUse[] = [];
+      if (includeMaterialCost) {
+        if (normalizedConfig.material_id) {
+          const materialQuantity = isMaterialMeterBased
+            ? (materialMetersPerItem ?? 0) * q
+            : usePagesMultiplier
+              ? Math.max(1, q * sheetsPerItem)
+              : Math.ceil(q / itemsPerSheet);
+          uses.push({ materialId: Number(normalizedConfig.material_id), quantity: materialQuantity });
+        }
+        if (normalizedConfig.base_material_id) {
+          uses.push({ materialId: Number(normalizedConfig.base_material_id), quantity: q });
+        }
+        for (const row of operationMaterials) {
+          uses.push({ materialId: Number(row.material_id), quantity: row.quantity * scale });
+        }
+      }
+
+      const mainSheets = usePagesMultiplier
+        ? Math.max(1, q * sheetsPerItem)
+        : Math.ceil(q / itemsPerSheet);
+      const mainUsage = blockUnprinted
+        ? { kind: 'none' as const }
+        : printUsageFromParams({
+            ...normalizedConfig,
+            sheetsNeeded: isMaterialMeterBased ? 0 : mainSheets,
+            sides: pricingSidesMode,
+            layout: {
+              ...layoutResult,
+              sheetsNeeded: isMaterialMeterBased ? 0 : mainSheets,
+              metersNeeded: (materialMetersPerItem ?? 0) * q,
+              totalM2Needed: totalM2Needed > 0 ? totalM2Needed * scale : 0,
+            },
+          }, q, mainSheets, pricingSidesMode === 'duplex' ? 2 : 1);
+      let total = materialDirectCost(uses, purchasePriceById) + printDirectCost(mainUsage, printRates);
+
+      if (usePagesMultiplier && pageSplit.coverMode === 'separate' && pageSplit.coverPages > 0) {
+        const coverSides =
+          (normalizedConfig as { cover_print_sides_mode?: string }).cover_print_sides_mode ||
+          multiPageStructure.cover?.print?.sides_mode ||
+          normalizedConfig.print_sides_mode ||
+          'single';
+        const coverSheets = computeCoverSheetsTotal({
+          rule: resolveCoverSheetRule(multiPageStructure),
+          quantity: q,
+          coverPages: pageSplit.coverPages,
+          itemsPerSheet,
+          sidesMode: coverSides,
+        });
+        if (includeMaterialCost) {
+          const coverMaterialId = resolveCoverMaterialIdForPricing(multiPageStructure.cover, normalizedConfig as any);
+          if (coverMaterialId > 0) uses.push({ materialId: coverMaterialId, quantity: coverSheets });
+        }
+        const coverUsage = printUsageFromParams({
+          ...normalizedConfig,
+          print_technology:
+            (normalizedConfig as { cover_print_technology?: string }).cover_print_technology ||
+            multiPageStructure.cover?.print?.technology_code ||
+            normalizedConfig.print_technology,
+          print_sides_mode: coverSides,
+          uv_print: undefined,
+          sheetsNeeded: coverSheets,
+          sides: coverSides,
+          layout: { sheetsNeeded: coverSheets },
+        }, q, coverSheets, coverSides === 'duplex' ? 2 : 1);
+        total = materialDirectCost(uses, purchasePriceById) + printDirectCost(mainUsage, printRates) + printDirectCost(coverUsage, printRates);
+      }
+      return Math.round(total * 100) / 100;
+    };
+
     // 9. Множитель типа цены (priceType): standard, online, urgent, promo, special
     const priceTypeKey = String(
       (configuration as any).priceType ??
@@ -3429,48 +3585,46 @@ export class SimplifiedPricingService {
       sheetMultiplier ??
       (await PriceTypeService.getMultiplier(priceTypeKey));
     if (priceTypeMult !== 1) {
-      logger.info('Применяем множитель типа цены', { priceTypeKey, multiplier: priceTypeMult });
+      logger.info('Применяем множитель типа цены только к печати', { priceTypeKey, multiplier: priceTypeMult });
       printPrice *= priceTypeMult;
-      materialPrice *= priceTypeMult;
-      coverPrice *= priceTypeMult;
-      readyLidPrice *= priceTypeMult;
-      const scaledBindingPrice = bindingPrice * priceTypeMult;
-      const scaledOtherFinishingPrice = otherFinishingPrice * priceTypeMult;
-      subtotal *= priceTypeMult;
-      finalPrice *= priceTypeMult;
-      pricePerUnit *= priceTypeMult;
+      coverPrice += coverPrintPrice * (priceTypeMult - 1);
+      subtotal = printPrice + materialPrice + otherFinishingPrice + bindingPrice + coverPrice + readyLidPrice;
+      finalPrice = Math.round(subtotal * 100) / 100;
+      pricePerUnit = quantity > 0 ? Math.round((finalPrice / quantity) * 100) / 100 : 0;
       if (printDetails) {
         printDetails.tier = { ...printDetails.tier, price: printDetails.tier.price * priceTypeMult };
         printDetails.priceForQuantity *= priceTypeMult;
       }
-      if (materialDetails) {
-        materialDetails.tier = { ...materialDetails.tier, price: materialDetails.tier.price * priceTypeMult };
-        materialDetails.priceForQuantity *= priceTypeMult;
-      }
-      if (baseMaterialDetails) {
-        baseMaterialDetails.tier = { ...baseMaterialDetails.tier, price: baseMaterialDetails.tier.price * priceTypeMult };
-        baseMaterialDetails.priceForQuantity *= priceTypeMult;
-      }
-      bindingPrice = scaledBindingPrice;
-      const updatedOtherFinishingPrice = scaledOtherFinishingPrice;
-      finishingDetails.forEach((d) => {
-        d.tier = { ...d.tier, price: d.tier.price * priceTypeMult };
-        d.priceForQuantity *= priceTypeMult;
-      });
       tierPricesResult.forEach((t) => {
-        t.unit_price *= priceTypeMult;
-        if (t.total_price != null) t.total_price *= priceTypeMult;
+        t.total_price = Math.round((t.total_price + t.print_price * (priceTypeMult - 1)) * 100) / 100;
+        t.unit_price = t.min_qty > 0
+          ? Math.round((t.total_price / t.min_qty) * 10000) / 10000
+          : t.unit_price;
       });
-      // Округляем после множителя, чтобы избежать 24.497 вместо 24.50
-      finalPrice = Math.round(finalPrice * 100) / 100;
-      pricePerUnit = quantity > 0 ? Math.round((finalPrice / quantity) * 100) / 100 : 0;
-      tierPricesResult.forEach((t) => {
-        t.unit_price = Math.round(t.unit_price * 10000) / 10000;
-        if (t.total_price != null) t.total_price = Math.round(t.total_price * 100) / 100;
-      });
-      // Обновляем значения breakdown после применения множителя.
-      otherFinishingPrice = updatedOtherFinishingPrice;
     }
+    const directCostFloor = directCostFloorFor(quantity);
+    if (directCostFloor > finalPrice) {
+      const floorAdjustment = directCostFloor - finalPrice;
+      printPrice += floorAdjustment;
+      subtotal += floorAdjustment;
+      finalPrice = directCostFloor;
+      pricePerUnit = quantity > 0 ? Math.round((finalPrice / quantity) * 100) / 100 : 0;
+      if (printDetails) printDetails.priceForQuantity += floorAdjustment;
+      logger.warn('Итоговая цена поднята до полной себестоимости', {
+        productId,
+        quantity,
+        directCostFloor,
+        priceBeforeFloor: finalPrice - floorAdjustment,
+      });
+    }
+    tierPricesResult.forEach((t) => {
+      const tierFloor = directCostFloorFor(t.min_qty);
+      if (tierFloor > t.total_price) t.total_price = tierFloor;
+      t.unit_price = t.min_qty > 0
+        ? Math.round((t.total_price / t.min_qty) * 10000) / 10000
+        : t.unit_price;
+      delete t.print_price;
+    });
 
     return {
       productId,
@@ -3631,7 +3785,7 @@ export class SimplifiedPricingService {
       margins: { edgeMm: number; gapMm: number };
       rollWidthByFinKey: Map<string, number>;
     };
-  }): Array<{ min_qty: number; max_qty?: number; unit_price: number; total_price: number }> {
+  }): Array<{ min_qty: number; max_qty?: number; unit_price: number; total_price: number; print_price: number }> {
     // Диапазоны ТОЛЬКО по раскладке листа: 1 лист, 2 листа, 3 листа... (itemsPerSheet, 2*itemsPerSheet, ...)
     const ips = Math.max(1, ctx.itemsPerSheet || 1);
     const boundaries = new Set<number>();
@@ -3671,7 +3825,7 @@ export class SimplifiedPricingService {
     }
 
     const sorted = Array.from(boundaries).sort((a, b) => a - b);
-    const result: Array<{ min_qty: number; max_qty?: number; unit_price: number; total_price: number }> = [];
+    const result: Array<{ min_qty: number; max_qty?: number; unit_price: number; total_price: number; print_price: number }> = [];
 
     for (let i = 0; i < sorted.length; i++) {
       const q = sorted[i];
@@ -3888,6 +4042,7 @@ export class SimplifiedPricingService {
         max_qty: maxQty,
         unit_price: Math.round(unitPrice * 10000) / 10000,
         total_price: totalRounded,
+        print_price: printPrice,
       });
     }
     return result;

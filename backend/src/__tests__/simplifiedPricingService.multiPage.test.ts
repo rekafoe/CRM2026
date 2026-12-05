@@ -839,7 +839,11 @@ describe('SimplifiedPricingService multi_page cover/innerBlock', () => {
       },
     });
 
-    const mountNotebook = (cover: Record<string, unknown>, itemsPerSheet = 1) => {
+    const mountNotebook = (
+      cover: Record<string, unknown>,
+      itemsPerSheet = 1,
+      directCost?: { purchasePrice: number; printCostPerImpression: number },
+    ) => {
       templateConfigData = notebookTemplate(cover);
       (LayoutCalculationService.calculateLayout as jest.Mock).mockReturnValue(layoutMock(itemsPerSheet));
       (LayoutCalculationService.findOptimalSheetSize as jest.Mock).mockReturnValue(layoutMock(itemsPerSheet));
@@ -854,10 +858,10 @@ describe('SimplifiedPricingService multi_page cover/innerBlock', () => {
         units: request.quantity,
         total: Math.round(13.8 * request.quantity * 100) / 100,
       }));
-      const materials: Record<number, { name: string; sheet_price_single: number }> = {
-        11: { name: 'Полуматовая бумага 350', sheet_price_single: 1.2 },
-        12: { name: 'Офисная A4 80', sheet_price_single: 0.07 },
-        41: { name: 'Картон переплётный', sheet_price_single: BOARD_PRICE },
+      const materials: Record<number, { name: string; sheet_price_single: number; purchase_price?: number }> = {
+        11: { name: 'Полуматовая бумага 350', sheet_price_single: 1.2, purchase_price: directCost?.purchasePrice },
+        12: { name: 'Офисная A4 80', sheet_price_single: 0.07, purchase_price: directCost?.purchasePrice },
+        41: { name: 'Картон переплётный', sheet_price_single: BOARD_PRICE, purchase_price: directCost?.purchasePrice },
       };
       mockedGetDb.mockResolvedValue({
         get: jest.fn(async (query: string, params?: unknown[]) => {
@@ -885,7 +889,20 @@ describe('SimplifiedPricingService multi_page cover/innerBlock', () => {
           if (sql.includes('FROM materials')) return materials[Number(params?.[0])] ?? null;
           return null;
         }),
-        all: jest.fn(async () => []),
+        all: jest.fn(async (query: string) => {
+          const sql = String(query);
+          if (sql.includes('FROM materials') && sql.includes('purchase_price')) {
+            return Object.entries(materials).map(([id, row]) => ({ id: Number(id), ...row }));
+          }
+          if (sql.includes('FROM print_prices') && directCost) {
+            return [{
+              technology_code: 'laser_sheet',
+              counter_unit: 'sheets',
+              cost_per_impression: directCost.printCostPerImpression,
+            }];
+          }
+          return [];
+        }),
         run: jest.fn(),
       } as any);
     };
@@ -961,7 +978,7 @@ describe('SimplifiedPricingService multi_page cover/innerBlock', () => {
       expect(result.finalPrice).toBe(39.45);
     });
 
-    it('срочная цена — база, стандартная — скидка типа цены', async () => {
+    it('стандартная скидка уменьшает только печать обложки, не материалы и услуги', async () => {
       mountNotebook({ wrap: true, board_material_ids: [41], board_material_id: 41 });
 
       const urgent = await SimplifiedPricingService.calculatePrice(1, notebookRequest() as any, 1);
@@ -972,9 +989,12 @@ describe('SimplifiedPricingService multi_page cover/innerBlock', () => {
       );
 
       expect(urgent.finalPrice).toBe(39.45);
-      // 39.45 × 0.5 = 19.725, до копейки 19.73.
-      expect(standard.finalPrice).toBe(19.73);
-      expect(standard.breakdown?.bindingPrice).toBe(6.9);
+      expect(standard.materialPrice).toBe(urgent.materialPrice);
+      expect(standard.breakdown?.bindingPrice).toBe(13.8);
+      // Обложка: 2.75 печать + 2.4 бумага + 5 картон. Скидка только на 2.75.
+      expect(standard.breakdown?.coverPrice).toBe(8.78);
+      expect(standard.finalPrice).toBe(38.08);
+      expect(standard.tier_prices?.[0]).toMatchObject({ min_qty: 1, total_price: 38.08 });
 
       templateConfigData.simplified.price_type_multipliers = { standard: 0.8, urgent: 1 };
       const custom = await SimplifiedPricingService.calculatePrice(
@@ -982,7 +1002,34 @@ describe('SimplifiedPricingService multi_page cover/innerBlock', () => {
         notebookRequest({ priceType: 'standard' }) as any,
         1,
       );
-      expect(custom.finalPrice).toBe(31.56);
+      expect(custom.finalPrice).toBe(38.9);
+    });
+
+    it('на большом тираже поднимает итог до полной себестоимости', async () => {
+      mountNotebook(
+        { wrap: true, board_material_ids: [41], board_material_id: 41 },
+        1,
+        { purchasePrice: 0.2, printCostPerImpression: 0.6 },
+      );
+
+      const result = await SimplifiedPricingService.calculatePrice(
+        1,
+        notebookRequest({ priceType: 'standard' }) as any,
+        1000,
+      );
+
+      const requiredCost =
+        50 * 0.07 * 1000 +
+        2 * 1.2 * 1000 +
+        2 * BOARD_PRICE * 1000 +
+        2 * 6 * 1000 +
+        13.8 * 1000;
+      expect(result.materialPrice).toBeCloseTo(3500, 2);
+      expect(result.breakdown?.bindingPrice).toBe(13800);
+      expect(result.breakdown?.coverPrice).toBe(8025);
+      expect(result.finalPrice).toBe(42000);
+      expect(result.finalPrice).toBeGreaterThanOrEqual(requiredCost);
+      expect(result.tier_prices?.find((row) => row.min_qty === 1000)?.total_price).toBe(42000);
     });
 
     it('печать обложки с двух сторон не убавляет листы: картонов по-прежнему два', async () => {
