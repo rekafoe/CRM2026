@@ -936,11 +936,7 @@ export const OrderRepository = {
     if (rawQuery) {
       const clause = buildOrderQuerySearchClause(rawQuery)
       if (clause) {
-        if (
-          !searchParams.light &&
-          !isIdentifierQuery(rawQuery) &&
-          !exactOrderSearch
-        ) {
+        if (!isIdentifierQuery(rawQuery) && !exactOrderSearch) {
           const itemPattern = `%${escapeLikePattern(rawQuery)}%`
           clause.sql = `(${clause.sql} OR EXISTS (
             SELECT 1 FROM items i

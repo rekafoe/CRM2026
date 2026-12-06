@@ -171,6 +171,7 @@ export const DesignTemplatesPage: React.FC = () => {
   const [helpOpen, setHelpOpen] = useState(false);
   const [users, setUsers] = useState<UserRef[]>([]);
   const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [modalOpen, setModalOpen] = useState(false);
@@ -568,6 +569,8 @@ export const DesignTemplatesPage: React.FC = () => {
     const typeId = form.typeId.trim() ? parseInt(form.typeId, 10) : undefined;
     const sizeId = form.sizeId.trim() || undefined;
 
+    if (saving) return;
+    setSaving(true);
     try {
       setError(null);
       const spec = mergeSpecOnSave(existingSpec, {
@@ -606,8 +609,10 @@ export const DesignTemplatesPage: React.FC = () => {
       setModalOpen(false);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Ошибка сохранения');
+    } finally {
+      setSaving(false);
     }
-  }, [form, editingId, existingSpec, loadTemplates]);
+  }, [form, editingId, existingSpec, loadTemplates, saving]);
 
   const handleToggleActive = useCallback(async (t: DesignTemplate) => {
     try {
@@ -1290,6 +1295,7 @@ export const DesignTemplatesPage: React.FC = () => {
         size="xl"
       >
         <div className="design-template-form">
+          {error && <Alert type="error">{error}</Alert>}
           <div className="design-template-form-grid">
             <section className="design-template-form-section design-template-form-section--main">
               <header className="design-template-form-section__head">
@@ -1481,7 +1487,7 @@ export const DesignTemplatesPage: React.FC = () => {
           </div>
           <div className="form-actions">
             <button type="button" className="lg-btn" onClick={() =>setModalOpen(false)}>Отмена</button>
-            <button type="button" className="lg-btn lg-btn--primary" onClick={() =>void handleSave()}>Сохранить</button>
+            <button type="button" className="lg-btn lg-btn--primary" disabled={saving} aria-busy={saving} onClick={() =>void handleSave()}>{saving ? 'Сохранение…' : 'Сохранить'}</button>
           </div>
         </div>
       </Modal>

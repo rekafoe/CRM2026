@@ -270,7 +270,7 @@ const ServiceForm: React.FC<ServiceFormProps> = ({
               </div>
             )}
             {isBindingPerItemUnit(value.unit) && (
-              <p className="service-form-unit-fixed">За изделие. Сумма = ставка × тираж × норма.</p>
+              <p className="service-form-unit-fixed">За изделие. Сумма = ставка × тираж × количество переплётов из шаблона.</p>
             )}
           </FormField>
         ) : (

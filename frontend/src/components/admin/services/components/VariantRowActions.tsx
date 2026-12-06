@@ -49,7 +49,7 @@ export const VariantRowActions: React.FC<VariantRowActionsProps> = ({
                 onClick={onAddSibling}
                 title={bindingLabels ? 'Добавить соседнюю строку' : 'Добавить тип на том же уровне'}
               >
-                <span style={{ fontSize: '14px' }}>{bindingLabels ? '+ сосед' : '↓'}</span>
+                <span style={{ fontSize: '14px' }}>{bindingLabels ? '+ тип' : '↓'}</span>
               </button>
             </Slot>
             <Slot>
@@ -84,7 +84,7 @@ export const VariantRowActions: React.FC<VariantRowActionsProps> = ({
                 onClick={onAddSibling}
                 title={bindingLabels ? 'Добавить соседнюю строку' : 'Добавить строку на том же уровне'}
               >
-                <span style={{ fontSize: '14px' }}>{bindingLabels ? '+ сосед' : '↓'}</span>
+                <span style={{ fontSize: '14px' }}>{bindingLabels ? '+ тип' : '↓'}</span>
               </button>
             </Slot>
             <Slot>
@@ -110,7 +110,7 @@ export const VariantRowActions: React.FC<VariantRowActionsProps> = ({
                 onClick={onAddSibling}
                 title={bindingLabels ? 'Добавить соседнюю строку' : 'Добавить строку на том же уровне'}
               >
-                <span style={{ fontSize: '14px' }}>{bindingLabels ? '+ сосед' : '↓'}</span>
+                <span style={{ fontSize: '14px' }}>{bindingLabels ? '+ тип' : '↓'}</span>
               </button>
             </Slot>
             <Slot>
