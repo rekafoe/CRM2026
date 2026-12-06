@@ -1680,7 +1680,7 @@ export class PDFReportService {
               : '';
             html = templateRow.html_content
               .replace(/\{\{companyName\}\}/g, this.escapeHtml(org.name))
-              .replace(/\{\{unp\}\}/g, this.escapeHtml(org.unp))
+              .replace(/\{\{(?:unp|sellerUnp|UNP|taxId)\}\}/g, this.escapeHtml(org.unp))
               .replace(/\{\{legalAddress\}\}/g, this.escapeHtml(org.legal_address || ''))
               .replace(/\{\{phone\}\}/g, this.escapeHtml(org.phone || ''))
               .replace(/\{\{receiptNumber\}\}/g, this.escapeHtml(number))
@@ -1740,7 +1740,7 @@ export class PDFReportService {
           : '';
         html = templateRow.html_content
           .replace(/\{\{companyName\}\}/g, this.escapeHtml(org.name))
-          .replace(/\{\{unp\}\}/g, this.escapeHtml(org.unp))
+          .replace(/\{\{(?:unp|sellerUnp|UNP|taxId)\}\}/g, this.escapeHtml(org.unp))
           .replace(/\{\{legalAddress\}\}/g, this.escapeHtml(org.legal_address || ''))
           .replace(/\{\{phone\}\}/g, this.escapeHtml(org.phone || ''))
           .replace(/\{\{receiptNumber\}\}/g, '______')

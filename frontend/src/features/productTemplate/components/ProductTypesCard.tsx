@@ -2,7 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Modal } from '../../../components/common'
 import type { CalculatorMaterial } from '../../../services/calculatorMaterialService'
 import type { SimplifiedConfig, SimplifiedTypeConfig, ProductTypeVariant, ProductTypeId, SubtypeInitialDefaults, InitialOperation } from '../hooks/useProductTemplate'
-import { sortSizesByArea, getEffectiveAllowedMaterialIds } from '../hooks/useProductTemplate'
+import { sortSizesByArea, getEffectiveAllowedMaterialIds, generateSizeId } from '../hooks/useProductTemplate'
+import { cloneTypeConfigWithNewSizeIds } from '../utils/clonePrintConfig'
 import { uploadProductImage } from '../../../services/products'
 import { SubtypeAllowedPriceTypesField } from './SubtypeAllowedPriceTypesField'
 import { PlotterSubtypeSection } from './PlotterSubtypeSection'
@@ -469,6 +470,7 @@ export const ProductTypesCard: React.FC<ProductTypesCardProps> = ({
   const hasTypes = Boolean(value.types?.length)
   const types = value.types ?? []
   const [editingTypeId, setEditingTypeId] = useState<ProductTypeId | null>(null)
+  const [cloneSourceTypeId, setCloneSourceTypeId] = useState<ProductTypeId | null>(null)
   const [inlineEditingTypeId, setInlineEditingTypeId] = useState<ProductTypeId | null>(null)
   const [inlineNameDraft, setInlineNameDraft] = useState('')
   const [draftImageUrl, setDraftImageUrl] = useState('')
@@ -494,6 +496,8 @@ export const ProductTypesCard: React.FC<ProductTypesCardProps> = ({
     setDraftCharacteristicsText(arrayToText(editingType.characteristics))
     setDraftAdvantagesText(arrayToText(editingType.advantages))
     setDraftSubtypeKey(editingType.key ?? '')
+    const standardSource = types.find((type) => type.key === 'viz-standart' && String(type.id) !== String(editingType.id))
+    setCloneSourceTypeId(standardSource?.id ?? types.find((type) => String(type.id) !== String(editingType.id))?.id ?? null)
   }, [editingType?.id, editingType?.key, editingType?.name])
 
   const openEditType = (typeId: ProductTypeId) => {
@@ -524,6 +528,15 @@ export const ProductTypesCard: React.FC<ProductTypesCardProps> = ({
       setInlineNameDraft('')
     }
     closeEditType()
+  }
+
+  const cloneCalculatorConfig = () => {
+    if (!editingType || cloneSourceTypeId == null || String(cloneSourceTypeId) === String(editingType.id)) return
+    const source = value.typeConfigs?.[String(cloneSourceTypeId)]
+    if (!source) return
+    const sourceName = types.find((type) => String(type.id) === String(cloneSourceTypeId))?.name ?? 'другого подтипа'
+    if (!window.confirm(`Заменить калькулятор подтипа «${editingType.name}» конфигурацией из «${sourceName}»? Название, ключ и изображение сохранятся.`)) return
+    onChange(updateTypeConfig(value, editingType.id, cloneTypeConfigWithNewSizeIds(source, generateSizeId)))
   }
 
   const startInlineNameEdit = (typeId: ProductTypeId, currentName: string) => {
@@ -794,6 +807,35 @@ export const ProductTypesCard: React.FC<ProductTypesCardProps> = ({
               <section className="subtype-edit-panel">
                 <SubtypePanelHeader
                   step={2}
+                  title="Сборка калькулятора"
+                  lede="Скопируйте готовую конфигурацию и затем измените её под конкретный подтип."
+                />
+                <div className="subtype-edit-panel__body">
+                  <div className="simplified-template__type-website-field">
+                    <label>Источник конфигурации</label>
+                    <select
+                      className="form-input"
+                      value={cloneSourceTypeId ?? ''}
+                      onChange={(event) => setCloneSourceTypeId(event.target.value ? Number(event.target.value) : null)}
+                    >
+                      {types
+                        .filter((type) => String(type.id) !== String(editingType.id))
+                        .map((type) => (
+                          <option key={type.id} value={type.id}>{type.name}</option>
+                        ))}
+                    </select>
+                  </div>
+                  <Button type="button" variant="secondary" size="sm" onClick={cloneCalculatorConfig} disabled={!cloneSourceTypeId}>
+                    Скопировать калькулятор
+                  </Button>
+                  <p className="text-muted text-sm">
+                    Размеры, печать, материалы, отделка и начальные значения будут заменены. Проверьте специальные операции и цены после копирования.
+                  </p>
+                </div>
+              </section>
+              <section className="subtype-edit-panel">
+                <SubtypePanelHeader
+                  step={3}
                   title="Типы цен"
                   lede="Доступные варианты в калькуляторе для этого подтипа."
                   ledeTitle="Без отдельного списка действует набор у продукта (вкладка «Материалы»). Если там пусто — все активные типы из справочника."
@@ -810,7 +852,7 @@ export const ProductTypesCard: React.FC<ProductTypesCardProps> = ({
               </section>
               <section className="subtype-edit-panel">
                 <SubtypePanelHeader
-                  step={3}
+                  step={4}
                   title="Значения по умолчанию"
                   lede="Предзаполнение калькулятора на сайте при выборе этого подтипа."
                 />
@@ -827,7 +869,7 @@ export const ProductTypesCard: React.FC<ProductTypesCardProps> = ({
               </section>
               <section className="subtype-edit-panel">
                 <SubtypePanelHeader
-                  step={4}
+                  step={5}
                   title="Плоттерная резка"
                   lede="Рулон или лист. Ставки метра, выборка и накатка — в разделе «Плоттерная резка»."
                 />

@@ -160,8 +160,8 @@
 }
 
 .service-variants-grid {
-  --sv-name-col: 220px;
-  --sv-actions-col: 148px;
+  --sv-name-col: 360px;
+  --sv-actions-col: 160px;
 }
 
 /* Одна таблица: скролл у .table-container, имя и действия закреплены слева */
@@ -326,13 +326,13 @@
 }
 
 .variant-name-col {
-  width: 220px;
-  min-width: 220px;
+  width: 360px;
+  min-width: 360px;
 }
 
 .actions-col {
-  width: 148px;
-  min-width: 148px;
+  width: 160px;
+  min-width: 160px;
 }
 
 .range-col {

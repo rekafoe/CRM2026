@@ -1,4 +1,4 @@
-import type { SimplifiedSizeConfig } from '../hooks/useProductTemplate'
+import type { SimplifiedSizeConfig, SimplifiedTypeConfig } from '../hooks/useProductTemplate'
 
 /**
  * Копия только блока «Печать» с другого размера (технология по умолчанию + все строки print_prices с диапазонами).
@@ -21,4 +21,21 @@ export function clonePrintBlockFromSize(
     ? { ...source.default_print }
     : undefined
   return { default_print, print_prices }
+}
+
+export function cloneTypeConfigWithNewSizeIds(
+  source: SimplifiedTypeConfig,
+  createSizeId: () => number,
+): SimplifiedTypeConfig {
+  const cloned = JSON.parse(JSON.stringify(source)) as SimplifiedTypeConfig
+  const sizeIdMap = new Map<string, number>()
+  cloned.sizes = (cloned.sizes || []).map((size) => {
+    const id = createSizeId()
+    sizeIdMap.set(String(size.id), id)
+    return { ...size, id }
+  })
+  if (cloned.initial?.size_id != null) {
+    cloned.initial.size_id = sizeIdMap.get(String(cloned.initial.size_id))
+  }
+  return cloned
 }

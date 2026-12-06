@@ -1409,3 +1409,211 @@
 .sm-ui-modal * {
 }
 
+
+/* Рабочая область создания/редактирования: шапка и действия не обрезаются, прокрутка только в теле. */
+.sm-list-panel__head {
+  position: relative;
+}
+
+.sm-list-panel__help {
+  position: absolute;
+  top: 18px;
+  right: 24px;
+  min-width: 34px;
+  padding: 4px 8px;
+  font-weight: 700;
+}
+
+.modal-content.services-create-modal,
+.modal-content.services-edit-modal,
+.modal-content.services-help-modal {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.modal-content.services-create-modal {
+  max-width: min(56rem, calc(100vw - 24px));
+}
+
+.modal-content.services-edit-modal {
+  max-width: min(56rem, calc(100vw - 24px));
+}
+
+.modal-content.services-help-modal {
+  max-width: min(60rem, calc(100vw - 24px));
+}
+
+.services-create-modal .modal-header,
+.services-edit-modal .modal-header,
+.services-help-modal .modal-header {
+  flex-shrink: 0;
+  position: relative;
+  z-index: 2;
+  background: var(--bg-primary);
+}
+
+.services-create-modal .modal-body,
+.services-edit-modal .modal-body,
+.services-help-modal .modal-body {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.services-create-modal__form {
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 6px;
+}
+
+.services-create-modal__footer {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  padding-top: 12px;
+  padding-bottom: 2px;
+  background: var(--bg-primary);
+  border-top: 1px solid var(--border-color);
+}
+
+.services-help-intro {
+  margin-bottom: 20px;
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.services-help-intro p {
+  margin: 0 0 8px;
+}
+
+.services-help-intro p:last-child {
+  margin-bottom: 0;
+}
+
+.services-help-steps {
+  margin: 0;
+  padding-left: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.services-help-steps > li {
+  padding-left: 4px;
+}
+
+.services-help-steps > li > strong {
+  display: block;
+  margin-bottom: 4px;
+}
+
+.services-help-modal code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  font-size: 0.92em;
+  overflow-wrap: anywhere;
+}
+
+.services-help-example,
+.services-help-errors {
+  margin-top: 20px;
+  padding: 16px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-secondary);
+}
+
+.services-help-example h3,
+.services-help-errors h3 {
+  margin: 0 0 12px;
+  color: var(--text-primary);
+  font-size: 15px;
+}
+
+.services-help-example dl {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.services-help-example dl > div {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  gap: 12px;
+}
+
+.services-help-example dt {
+  font-weight: 600;
+}
+
+.services-help-example dd {
+  margin: 0;
+}
+
+.services-help-example__result {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 14px;
+}
+
+.services-help-formula {
+  margin: 20px 0 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  background: var(--bg-secondary);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 7px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.services-help-formula > code {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.services-help-errors ul {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  color: var(--text-primary);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+@media (max-width: 720px) {
+  .sm-list-panel__help {
+    position: static;
+    margin: 10px 0 0;
+  }
+
+  .services-create-modal .modal-header,
+  .services-edit-modal .modal-header,
+  .services-help-modal .modal-header {
+    flex-wrap: wrap;
+  }
+
+  .services-help-example dl > div {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+}

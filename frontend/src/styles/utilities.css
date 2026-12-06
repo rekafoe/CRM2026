@@ -583,3 +583,8 @@
   border-top: 1px solid var(--border-color);
   margin-top: 1rem;
 }
+.confirm-dialog .modal-content,
+.confirm-dialog .modal-body,
+.confirm-dialog .confirm-dialog__message {
+  color: var(--text-primary);
+}

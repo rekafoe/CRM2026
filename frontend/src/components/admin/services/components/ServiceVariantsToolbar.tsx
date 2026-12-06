@@ -71,7 +71,7 @@ export const ServiceVariantsToolbar: React.FC<ServiceVariantsToolbarProps> = ({
         onClick={onAddRangeClick}
       >
         <i className="el-icon-plus"></i>
-        <span>Диапазон</span>
+        <span>Добавить диапазон</span>
       </button>
     </div>
   </div>

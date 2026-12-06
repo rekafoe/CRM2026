@@ -1,3 +1,5 @@
+import { OrderRepository } from '../repositories/orderRepository'
+import { getDb } from '../config/database'
 import {
   buildOrderQuerySearchClause,
   digitsOnly,
@@ -7,6 +9,10 @@ import {
   likeCaseVariants,
   parseOrderLookupId,
 } from '../modules/orders/utils/orderSearchQuery'
+
+jest.mock('../config/database', () => ({
+  getDb: jest.fn(),
+}))
 
 describe('orderSearchQuery', () => {
   it('явный номер заказа ищет только id/number', () => {
@@ -50,6 +56,19 @@ describe('orderSearchQuery', () => {
     expect(clause!.sql).toContain('REPLACE')
     expect(clause!.params.some((p) => String(p).includes('291234567'))).toBe(true)
     expect(digitsOnly('+375 (29) 123-45-67')).toBe('375291234567')
+  })
+
+  it('поиск по типу и параметрам позиции остаётся включённым в light-режиме пула', async () => {
+    const all = jest.fn(async () => [])
+    ;(getDb as jest.Mock).mockResolvedValue({ all, get: jest.fn(async () => null), run: jest.fn() })
+
+    await OrderRepository.searchOrders(1, { query: 'Дипломы сертификаты', all: true, light: true })
+
+    expect(all).toHaveBeenCalled()
+    const firstCall = all.mock.calls[0] as unknown as [string, ...unknown[]]
+    const sql = firstCall[0]
+    expect(sql).toContain('i.type LIKE ? ESCAPE')
+    expect(sql).toContain('i.params LIKE ? ESCAPE')
   })
 
   it('имя клиента остаётся текстовым LIKE с вариантами регистра', () => {
