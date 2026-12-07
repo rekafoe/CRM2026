@@ -293,10 +293,11 @@ function compactPrintPrice(pp: any) {
   };
 }
 
-/** Компактный finishing: service_id, price_unit, units_per_item, variant_id, обязательность, охват нормы — без tiers. */
+/** Компактный finishing: service_id, price_unit, units_per_item, variant_id, обязательность, показ на сайте, охват нормы — без tiers. */
 function compactFinishingItem(f: any) {
   if (!f || typeof f.service_id !== 'number') return null;
   const required = f.is_required === true || f.is_required === 1 || f.is_required === '1';
+  const showOnSite = required && (f.show_on_site === true || f.show_on_site === 1 || f.show_on_site === '1');
   const quantityScope = f.quantity_scope === 'run' || f.quantity_scope === 'item' ? f.quantity_scope : undefined;
   return {
     service_id: f.service_id,
@@ -304,6 +305,7 @@ function compactFinishingItem(f: any) {
     units_per_item: f.units_per_item ?? 1,
     ...(f.variant_id != null ? { variant_id: f.variant_id } : {}),
     ...(required ? { is_required: true } : {}),
+    ...(showOnSite ? { show_on_site: true } : {}),
     ...(quantityScope ? { quantity_scope: quantityScope } : {}),
   };
 }

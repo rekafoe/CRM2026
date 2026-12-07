@@ -74,6 +74,7 @@ type FinishingRow = {
   units_per_item?: number;
   quantity_scope?: unknown;
   is_required?: unknown;
+  show_on_site?: unknown;
 };
 
 function templateUnits(raw: unknown): number | undefined {
@@ -120,6 +121,8 @@ export function enforceRequiredFinishing<T extends FinishingRow>(
     const serviceId = Number(row.service_id);
     if (!Number.isFinite(serviceId) || serviceId <= 0) continue;
     const variantId = variantIdOf(row.variant_id);
+    const allowSiteVariantChoice =
+      row.show_on_site === true || row.show_on_site === 1 || row.show_on_site === '1';
     const units = templateUnits(row.units_per_item);
     const quantityScope = readFinishingQuantityScope(row.quantity_scope);
     const index = next.findIndex((item) => Number(item.service_id) === serviceId);
@@ -134,9 +137,12 @@ export function enforceRequiredFinishing<T extends FinishingRow>(
       continue;
     }
     const prev = next[index];
+    const selectedVariantId = variantIdOf(prev.variant_id);
     next[index] = {
       ...prev,
-      ...(variantId != null ? { variant_id: variantId } : {}),
+      ...(variantId != null && (!allowSiteVariantChoice || selectedVariantId == null)
+        ? { variant_id: variantId }
+        : {}),
       ...(units != null ? { units_per_item: units } : {}),
       ...(quantityScope ? { quantity_scope: quantityScope } : {}),
     };
