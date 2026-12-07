@@ -1,26 +1,177 @@
-/* Только то, чего нет в subtype-designs (карточка продукта) */
 .design-bindings-filters {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) minmax(240px, 1fr) auto;
   gap: 12px;
-  align-items: flex-end;
-  margin-bottom: 16px;
+  align-items: end;
+  margin-bottom: 12px;
+  padding: 16px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
 }
 
-.design-bindings-filters label {
+.design-bindings-filter {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  font-size: 13px;
+  gap: 6px;
+  min-width: 0;
+}
+
+.design-bindings-filter__label {
   color: #475569;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
 }
 
 .design-bindings-filters select {
-  min-width: 200px;
-  padding: 8px 10px;
-  border: 1px solid #e2e8f0;
-  border-radius: 8px;
+  width: 100%;
+  min-width: 0;
+  height: 40px;
+  padding: 0 12px;
+  color: #0f172a;
   font-size: 14px;
+  background: #fff;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+}
+
+.design-bindings-filters select:focus {
+  border-color: #3b82f6;
+  outline: 3px solid rgba(59, 130, 246, 0.14);
+}
+
+.design-bindings-type-picker {
+  position: relative;
+  min-width: 0;
+}
+
+.design-bindings-type-picker summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 40px;
+  padding: 0 12px;
+  color: #0f172a;
+  background: #fff;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.design-bindings-type-picker summary::-webkit-details-marker {
+  display: none;
+}
+
+.design-bindings-type-picker[open] summary {
+  border-color: #3b82f6;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.14);
+}
+
+.design-bindings-type-picker__value {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #64748b;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.design-bindings-type-picker__value strong {
+  color: #1d4ed8;
+  font-weight: 600;
+}
+
+.design-bindings-type-picker__menu {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 6px);
+  right: 0;
+  left: 0;
+  max-height: 280px;
+  padding: 6px;
+  overflow-y: auto;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.14);
+}
+
+.design-bindings-type-option {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 9px;
+  color: #1e293b;
+  font-size: 13px;
+  line-height: 1.35;
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.design-bindings-type-option:hover {
+  background: #eff6ff;
+}
+
+.design-bindings-type-option input {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: #2563eb;
+}
+
+.design-bindings-product-link {
+  height: 40px;
+  padding: 0 14px;
+  color: #334155;
+  white-space: nowrap;
+  background: #fff;
+  border: 1px solid #cbd5e1;
+}
+
+.design-bindings-selected {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: -2px 0 14px;
+}
+
+.design-bindings-selected__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 4px 5px 4px 10px;
+  color: #1d4ed8;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.25;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 999px;
+}
+
+.design-bindings-selected__chip button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  color: #2563eb;
+  background: transparent;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.design-bindings-selected__chip button:hover {
+  background: #dbeafe;
 }
 
 .design-bindings-hint {
@@ -40,6 +191,14 @@
   color: #0f172a;
 }
 
+.design-bindings-status[role="status"] {
+  padding: 10px 12px;
+  color: #047857;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  border-radius: 8px;
+}
+
 .design-bindings-empty {
   padding: 32px 16px;
   text-align: center;
@@ -54,6 +213,7 @@
 }
 
 .design-bindings-modal-search {
+  box-sizing: border-box;
   width: 100%;
   margin-bottom: 12px;
   padding: 8px 10px;
@@ -68,9 +228,36 @@
 }
 
 .design-bindings-empty button.subtype-designs-card__matrix-link {
+  padding: 0;
   background: none;
   border: none;
-  padding: 0;
   cursor: pointer;
   font: inherit;
+}
+
+@media (max-width: 900px) {
+  .design-bindings-filters {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .design-bindings-product-link {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
+}
+
+@media (max-width: 600px) {
+  .design-bindings-filters {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 12px;
+  }
+
+  .design-bindings-product-link {
+    width: 100%;
+    justify-content: center;
+  }
+
+  .design-bindings-type-picker__menu {
+    max-height: 240px;
+  }
 }

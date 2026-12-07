@@ -214,13 +214,21 @@ export const DesignTemplateBindingsPanel: React.FC<BindingsPanelProps> = ({
     syncUrl(pid, []);
   };
 
-  const setTypes = (selected: HTMLSelectElement) => {
-    const ids = Array.from(selected.selectedOptions)
-      .map((option) => Number(option.value))
-      .filter((id) => Number.isFinite(id));
+  const updateTypeSelection = (ids: number[]) => {
     setSelectedTypeIds(ids);
     setActionNotice(null);
     if (typeof productId === 'number') syncUrl(productId, ids);
+  };
+
+  const toggleType = (typeId: number, checked: boolean) => {
+    const next = new Set(selectedTypeIds);
+    if (checked) next.add(typeId);
+    else next.delete(typeId);
+    updateTypeSelection(Array.from(next));
+  };
+
+  const removeType = (typeId: number) => {
+    updateTypeSelection(selectedTypeIds.filter((id) => id !== typeId));
   };
 
   const openModalForSize = useCallback(async (key: string) => {
@@ -322,40 +330,69 @@ export const DesignTemplateBindingsPanel: React.FC<BindingsPanelProps> = ({
       </p>
 
       <div className="design-bindings-filters">
-        <label>
-          Продукт
+        <label className="design-bindings-filter design-bindings-filter--product">
+          <span className="design-bindings-filter__label">Продукт</span>
           <select value={productId === '' ? '' : String(productId)} onChange={(e) => setProduct(e.target.value)}>
-            <option value="">—</option>
+            <option value="">— выберите продукт —</option>
             {products.map((p) => (
               <option key={p.id} value={p.id}>{p.name}</option>
             ))}
           </select>
         </label>
         {types.length > 0 && productId !== '' && (
-          <label>
-            Подтипы
-            <select
-              multiple
-              size={Math.min(6, Math.max(2, types.length))}
-              value={selectedTypeIds.map(String)}
-              onChange={(e) => setTypes(e.target)}
-            >
-              {types.map((t) => (
-                <option key={t.id} value={t.id}>{t.name}</option>
+          <details className="design-bindings-type-picker">
+            <summary>
+              <span className="design-bindings-filter__label">Подтипы</span>
+              <span className="design-bindings-type-picker__value">
+                <strong>{selectedTypeIds.length} из {types.length}</strong>
+                <AppIcon name="arrow-down" size="xs" />
+              </span>
+            </summary>
+            <div className="design-bindings-type-picker__menu">
+              {types.map((type) => (
+                <label key={type.id} className="design-bindings-type-option">
+                  <input
+                    type="checkbox"
+                    checked={selectedTypeIds.includes(Number(type.id))}
+                    onChange={(e) => toggleType(Number(type.id), e.target.checked)}
+                  />
+                  <span>{type.name}</span>
+                </label>
               ))}
-            </select>
-          </label>
+            </div>
+          </details>
         )}
         {productId !== '' && (
-          <Button variant="secondary" onClick={() => navigate(`/adminpanel/products/${productId}`)}>
+          <Button
+            variant="secondary"
+            className="design-bindings-product-link"
+            onClick={() => navigate(`/adminpanel/products/${productId}`)}
+          >
             Карточка продукта
           </Button>
         )}
       </div>
       {types.length > 1 && productId !== '' && (
-        <p className="subtype-designs-card__hint">
-          Можно выделить несколько подтипов: шаблон прикрепится сразу ко всем, у которых есть выбранный размер.
-        </p>
+        <>
+          <p className="subtype-designs-card__hint">
+            Выберите один или несколько подтипов: шаблон прикрепится сразу ко всем, у которых есть выбранный размер.
+          </p>
+          <div className="design-bindings-selected" aria-label="Выбранные подтипы">
+            {types.filter((type) => selectedTypeIds.includes(Number(type.id))).map((type) => (
+              <span key={type.id} className="design-bindings-selected__chip">
+                {type.name}
+                <button
+                  type="button"
+                  title={`Убрать «${type.name}»`}
+                  aria-label={`Убрать «${type.name}»`}
+                  onClick={() => removeType(Number(type.id))}
+                >
+                  <AppIcon name="x" size="xs" />
+                </button>
+              </span>
+            ))}
+          </div>
+        </>
       )}
 
       {configLoading && <p className="subtype-designs-card__hint">Загрузка…</p>}
