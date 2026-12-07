@@ -36,7 +36,16 @@ type BindingsPanelProps = {
   highlightTemplateId?: number;
 };
 
+type TypeSizeTarget = {
+  key: string;
+  typeId: number;
+  typeName: string;
+  size: SimplifiedSizeConfig;
+  pagesConfig?: ReturnType<typeof getEffectiveConfig>['pages'];
+};
+
 const LEGACY_SIZE_KEY = '';
+const targetKey = (typeId: number, sizeId: string) => `${typeId}:${sizeId}`;
 
 function parseSimplifiedFromConfig(configData: Record<string, unknown> | undefined): SimplifiedConfig | null {
   if (!configData?.simplified || typeof configData.simplified !== 'object') return null;
@@ -57,7 +66,7 @@ export const DesignTemplateBindingsPanel: React.FC<BindingsPanelProps> = ({
   const initializeDirectory = useProductDirectoryStore((s) => s.initialize);
 
   const [productId, setProductId] = useState<number | ''>(initialProductId ?? '');
-  const [typeId, setTypeId] = useState<number | ''>(initialTypeId ?? '');
+  const [selectedTypeIds, setSelectedTypeIds] = useState<number[]>(initialTypeId ? [initialTypeId] : []);
   const [simplified, setSimplified] = useState<SimplifiedConfig | null>(null);
   const [configLoading, setConfigLoading] = useState(false);
   const [configError, setConfigError] = useState<string | null>(null);
@@ -66,18 +75,19 @@ export const DesignTemplateBindingsPanel: React.FC<BindingsPanelProps> = ({
   const [linksLoading, setLinksLoading] = useState(false);
 
   const [modalOpen, setModalOpen] = useState(false);
-  const [modalSizeId, setModalSizeId] = useState<string | null>(null);
+  const [modalTargetKey, setModalTargetKey] = useState<string | null>(null);
   const [allTemplates, setAllTemplates] = useState<DesignTemplate[]>([]);
   const [loadingTemplates, setLoadingTemplates] = useState(false);
   const [adding, setAdding] = useState<number | null>(null);
   const [modalSearch, setModalSearch] = useState('');
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
 
-  const syncUrl = useCallback((pid: number | '', tid: number | '') => {
+  const syncUrl = useCallback((pid: number | '', typeIds: number[]) => {
     const next = new URLSearchParams(searchParams);
     next.set('tab', 'bindings');
     if (pid !== '') next.set('productId', String(pid));
     else next.delete('productId');
-    if (tid !== '') next.set('typeId', String(tid));
+    if (typeIds.length > 0) next.set('typeId', String(typeIds[0]));
     else next.delete('typeId');
     setSearchParams(next, { replace: true });
   }, [searchParams, setSearchParams]);
@@ -91,7 +101,7 @@ export const DesignTemplateBindingsPanel: React.FC<BindingsPanelProps> = ({
   }, [initialProductId]);
 
   useEffect(() => {
-    if (initialTypeId != null) setTypeId(initialTypeId);
+    if (initialTypeId != null) setSelectedTypeIds([initialTypeId]);
   }, [initialTypeId]);
 
   const loadConfig = useCallback(async (pid: number) => {
@@ -129,33 +139,46 @@ export const DesignTemplateBindingsPanel: React.FC<BindingsPanelProps> = ({
 
   useEffect(() => {
     if (types.length === 0) return;
-    if (typeId === '' || !types.some((t) => Number(t.id) === Number(typeId))) {
-      const def = types.find((t) => t.default) ?? types[0];
-      setTypeId(def.id);
-    }
-  }, [types, typeId]);
+    setSelectedTypeIds((current) => {
+      const valid = current.filter((id) => types.some((type) => Number(type.id) === Number(id)));
+      if (valid.length > 0) return valid;
+      const def = types.find((type) => type.default) ?? types[0];
+      return [def.id];
+    });
+  }, [types]);
 
-  const effectiveConfig = useMemo(() => {
-    if (!simplified) return null;
-    const tid = typeId === '' ? null : Number(typeId);
-    return getEffectiveConfig(simplified, simplified.types?.length ? tid : null);
-  }, [simplified, typeId]);
-
-  const subtypeSizes = effectiveConfig?.sizes ?? [];
-  const pagesConfig = effectiveConfig?.pages;
+  const typeSizeTargets = useMemo<TypeSizeTarget[]>(() => {
+    if (!simplified) return [];
+    return selectedTypeIds.flatMap((typeId) => {
+      const type = types.find((item) => Number(item.id) === Number(typeId));
+      const config = getEffectiveConfig(simplified, simplified.types?.length ? typeId : null);
+      return (config?.sizes ?? []).map((size) => ({
+        key: targetKey(typeId, String(size.id)),
+        typeId,
+        typeName: type?.name || `Подтип ${typeId}`,
+        size,
+        pagesConfig: config?.pages,
+      }));
+    });
+  }, [simplified, selectedTypeIds, types]);
 
   const loadLinks = useCallback(async () => {
-    if (typeof productId !== 'number' || typeId === '') return;
+    if (typeof productId !== 'number' || selectedTypeIds.length === 0) {
+      setLinks([]);
+      return;
+    }
     setLinksLoading(true);
     try {
-      const res = await getSubtypeDesigns(productId, Number(typeId));
-      setLinks(res.data);
+      const responses = await Promise.all(
+        selectedTypeIds.map((typeId) => getSubtypeDesigns(productId, Number(typeId))),
+      );
+      setLinks(responses.flatMap((response) => response.data));
     } catch {
       setLinks([]);
     } finally {
       setLinksLoading(false);
     }
-  }, [productId, typeId]);
+  }, [productId, selectedTypeIds]);
 
   useEffect(() => {
     void loadLinks();
@@ -164,7 +187,7 @@ export const DesignTemplateBindingsPanel: React.FC<BindingsPanelProps> = ({
   const linksBySize = useMemo(() => {
     const map = new Map<string, SubtypeDesignLink[]>();
     for (const link of links) {
-      const key = link.size_id?.trim() || LEGACY_SIZE_KEY;
+      const key = targetKey(Number(link.type_id), link.size_id?.trim() || LEGACY_SIZE_KEY);
       const list = map.get(key) ?? [];
       list.push(link);
       map.set(key, list);
@@ -173,25 +196,29 @@ export const DesignTemplateBindingsPanel: React.FC<BindingsPanelProps> = ({
   }, [links]);
 
   const sizesMissingDesigns = useMemo(
-    () => subtypeSizes.filter((size) => !(linksBySize.get(String(size.id))?.length)),
-    [subtypeSizes, linksBySize],
+    () => typeSizeTargets.filter((target) => !(linksBySize.get(target.key)?.length)),
+    [typeSizeTargets, linksBySize],
   );
 
   const setProduct = (value: string) => {
     const pid = value ? Number(value) : '';
     setProductId(pid);
-    setTypeId('');
-    syncUrl(pid, '');
+    setSelectedTypeIds([]);
+    setActionNotice(null);
+    syncUrl(pid, []);
   };
 
-  const setType = (value: string) => {
-    const tid = value ? Number(value) : '';
-    setTypeId(tid);
-    if (typeof productId === 'number') syncUrl(productId, tid);
+  const setTypes = (selected: HTMLSelectElement) => {
+    const ids = Array.from(selected.selectedOptions)
+      .map((option) => Number(option.value))
+      .filter((id) => Number.isFinite(id));
+    setSelectedTypeIds(ids);
+    setActionNotice(null);
+    if (typeof productId === 'number') syncUrl(productId, ids);
   };
 
-  const openModalForSize = useCallback(async (sizeId: string) => {
-    setModalSizeId(sizeId);
+  const openModalForSize = useCallback(async (key: string) => {
+    setModalTargetKey(key);
     setModalSearch('');
     setModalOpen(true);
     setLoadingTemplates(true);
@@ -207,31 +234,51 @@ export const DesignTemplateBindingsPanel: React.FC<BindingsPanelProps> = ({
 
   const handleAdd = useCallback(
     async (templateId: number, sizeId: string) => {
-      if (typeof productId !== 'number' || typeId === '') return;
-      const size = subtypeSizes.find((s) => String(s.id) === sizeId);
-      const t = allTemplates.find((x) => x.id === templateId);
-      if (t && size) {
-        const dim = parseDesignTemplateDimensions(t);
-        if (dim && !sizeMatchesTrimFormat(dim.width_mm, dim.height_mm, [size])) {
-          if (!window.confirm(`Размер макета не совпадает с форматом. Прикрепить всё равно?`)) return;
-        }
-        if (dim && pagesConfig?.options?.length && !pageCountAllowedForSubtype(dim.page_count, pagesConfig)) {
-          if (!window.confirm(`Число страниц в шаблоне не совпадает с подтипом. Прикрепить всё равно?`)) return;
+      if (typeof productId !== 'number') return;
+      const targets = typeSizeTargets.filter((target) => String(target.size.id) === sizeId);
+      if (targets.length === 0) return;
+      const template = allTemplates.find((item) => item.id === templateId);
+      if (template) {
+        const dim = parseDesignTemplateDimensions(template);
+        for (const target of targets) {
+          if (dim && !sizeMatchesTrimFormat(dim.width_mm, dim.height_mm, [target.size])) {
+            if (!window.confirm(`Размер макета не совпадает с форматом «${target.size.label}» (${target.typeName}). Прикрепить всё равно?`)) return;
+          }
+          if (dim && target.pagesConfig?.options?.length && !pageCountAllowedForSubtype(dim.page_count, target.pagesConfig)) {
+            if (!window.confirm(`Число страниц в шаблоне не совпадает с подтипом «${target.typeName}». Прикрепить всё равно?`)) return;
+          }
         }
       }
+
       setAdding(templateId);
+      let added = 0;
+      let alreadyLinked = 0;
+      const errors: string[] = [];
       try {
-        await addSubtypeDesign(productId, Number(typeId), templateId, sizeId);
+        for (const target of targets) {
+          try {
+            await addSubtypeDesign(productId, Number(target.typeId), templateId, sizeId);
+            added += 1;
+          } catch (err: unknown) {
+            const message = err instanceof Error ? err.message : String(err);
+            if (message.includes('409')) alreadyLinked += 1;
+            else errors.push(`${target.typeName}: ${message}`);
+          }
+        }
         await loadLinks();
         setModalOpen(false);
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        alert(msg.includes('409') ? 'Уже привязан' : msg);
+        const withoutSize = selectedTypeIds.length - targets.length;
+        const notice = [`Добавлено: ${added}`];
+        if (alreadyLinked > 0) notice.push(`уже было: ${alreadyLinked}`);
+        if (withoutSize > 0) notice.push(`без такого размера: ${withoutSize}`);
+        if (errors.length > 0) notice.push(`ошибки: ${errors.length}`);
+        setActionNotice(notice.join(' · '));
+        if (errors.length > 0) alert(errors.join('\n'));
       } finally {
         setAdding(null);
       }
     },
-    [productId, typeId, loadLinks, allTemplates, subtypeSizes, pagesConfig],
+    [productId, selectedTypeIds, typeSizeTargets, loadLinks, allTemplates],
   );
 
   const handleRemove = useCallback(
@@ -248,8 +295,10 @@ export const DesignTemplateBindingsPanel: React.FC<BindingsPanelProps> = ({
     [productId],
   );
 
-  const modalSize = modalSizeId ? subtypeSizes.find((s) => String(s.id) === modalSizeId) : null;
-  const modalLinks = modalSizeId ? linksBySize.get(modalSizeId) ?? [] : [];
+  const modalTarget = modalTargetKey
+    ? typeSizeTargets.find((target) => target.key === modalTargetKey) ?? null
+    : null;
+  const modalLinks = modalTarget ? linksBySize.get(modalTarget.key) ?? [] : [];
   const linkedIds = new Set(modalLinks.map((l) => l.design_template_id));
 
   const modalTemplates = useMemo(() => {
@@ -258,7 +307,7 @@ export const DesignTemplateBindingsPanel: React.FC<BindingsPanelProps> = ({
     return allTemplates.filter((t) => `${t.id} ${t.name}`.toLowerCase().includes(q));
   }, [allTemplates, modalSearch]);
 
-  const ready = typeof productId === 'number' && !configLoading && !configError && subtypeSizes.length > 0;
+  const ready = typeof productId === 'number' && !configLoading && !configError && typeSizeTargets.length > 0;
 
   return (
     <div className="subtype-designs-card">
@@ -278,8 +327,13 @@ export const DesignTemplateBindingsPanel: React.FC<BindingsPanelProps> = ({
         </label>
         {types.length > 0 && productId !== '' && (
           <label>
-            Подтип
-            <select value={typeId === '' ? '' : String(typeId)} onChange={(e) => setType(e.target.value)}>
+            Подтипы
+            <select
+              multiple
+              size={Math.min(6, Math.max(2, types.length))}
+              value={selectedTypeIds.map(String)}
+              onChange={(e) => setTypes(e.target)}
+            >
               {types.map((t) => (
                 <option key={t.id} value={t.id}>{t.name}</option>
               ))}
@@ -292,6 +346,11 @@ export const DesignTemplateBindingsPanel: React.FC<BindingsPanelProps> = ({
           </Button>
         )}
       </div>
+      {types.length > 1 && productId !== '' && (
+        <p className="subtype-designs-card__hint">
+          Можно выделить несколько подтипов: шаблон прикрепится сразу ко всем, у которых есть выбранный размер.
+        </p>
+      )}
 
       {configLoading && <p className="subtype-designs-card__hint">Загрузка…</p>}
       {configError && <p className="design-bindings-error">{configError}</p>}
@@ -300,7 +359,7 @@ export const DesignTemplateBindingsPanel: React.FC<BindingsPanelProps> = ({
         <p className="design-bindings-empty">Выберите продукт.</p>
       )}
 
-      {typeof productId === 'number' && !configLoading && !configError && subtypeSizes.length === 0 && (
+      {typeof productId === 'number' && !configLoading && !configError && typeSizeTargets.length === 0 && (
         <p className="design-bindings-empty">
           Нет размеров — добавьте в{' '}
           <button type="button" className="subtype-designs-card__matrix-link" onClick={() =>navigate(`/adminpanel/products/${productId}`)}>
@@ -312,17 +371,18 @@ export const DesignTemplateBindingsPanel: React.FC<BindingsPanelProps> = ({
 
       {ready && (
         <p className="design-bindings-status">
-          Размеров: <strong>{subtypeSizes.length}</strong>
+          Подтипов: <strong>{selectedTypeIds.length}</strong> · размеров: <strong>{typeSizeTargets.length}</strong>
           {sizesMissingDesigns.length > 0 && (
             <> · без макета: <strong>{sizesMissingDesigns.length}</strong></>
           )}
         </p>
       )}
+      {actionNotice && <p className="design-bindings-status" role="status">{actionNotice}</p>}
 
       {sizesMissingDesigns.length > 0 && ready && (
         <div className="subtype-designs-coverage-alert" role="alert">
           <strong>Нет дизайнов:</strong>{' '}
-          {sizesMissingDesigns.map((s) => s.label || String(s.id)).join(', ')}
+          {sizesMissingDesigns.map((target) => `${target.typeName} / ${target.size.label || target.size.id}`).join(', ')}
         </div>
       )}
 
@@ -330,23 +390,22 @@ export const DesignTemplateBindingsPanel: React.FC<BindingsPanelProps> = ({
 
       {ready && !linksLoading && (
         <div className="subtype-designs-by-size">
-          {subtypeSizes.map((size) => {
-            const sizeKey = String(size.id);
-            const sizeLinks = linksBySize.get(sizeKey) ?? [];
+          {typeSizeTargets.map((target) => {
+            const sizeLinks = linksBySize.get(target.key) ?? [];
             const missing = sizeLinks.length === 0;
             return (
               <section
-                key={sizeKey}
+                key={target.key}
                 className={`subtype-designs-size-block${missing ? ' subtype-designs-size-block--missing' : ''}`}
               >
                 <div className="subtype-designs-size-block__header">
                   <div>
-                    <h5>{size.label || sizeKey}</h5>
+                    <h5>{target.typeName} · {target.size.label || target.size.id}</h5>
                     <span className="subtype-designs-size-block__meta">
-                      {size.width_mm}×{size.height_mm} мм · <code>{sizeKey}</code>
+                      {target.size.width_mm}×{target.size.height_mm} мм · <code>{String(target.size.id)}</code>
                     </span>
                   </div>
-                  <Button variant="secondary" onClick={() => void openModalForSize(sizeKey)}>
+                  <Button variant="secondary" onClick={() => void openModalForSize(target.key)}>
                     <AppIcon name="plus" size="xs" /> Добавить
                   </Button>
                 </div>
@@ -395,17 +454,22 @@ export const DesignTemplateBindingsPanel: React.FC<BindingsPanelProps> = ({
         </div>
       )}
 
-      {modalOpen && modalSizeId && (
+      {modalOpen && modalTarget && (
         <div className="subtype-designs-modal-overlay" onClick={() =>setModalOpen(false)}>
           <div className="subtype-designs-modal" onClick={(e) =>e.stopPropagation()} role="dialog" aria-modal="true">
             <div className="subtype-designs-modal__header">
               <h3 className="subtype-designs-modal__title">
-                {modalSize?.label ?? modalSizeId}
+                {modalTarget.typeName} · {modalTarget.size.label || modalTarget.size.id}
               </h3>
               <button type="button" className="subtype-designs-modal__close" onClick={() =>setModalOpen(false)}>
                 <AppIcon name="x" size="sm" />
               </button>
             </div>
+            {selectedTypeIds.length > 1 && (
+              <p className="subtype-designs-modal__hint">
+                Шаблон будет прикреплён ко всем выбранным подтипам с размером «{modalTarget.size.label || modalTarget.size.id}».
+              </p>
+            )}
             <input
               type="search"
               className="design-bindings-modal-search"
@@ -437,7 +501,7 @@ export const DesignTemplateBindingsPanel: React.FC<BindingsPanelProps> = ({
                       <div className="subtype-designs-modal-item__name">{t.name}</div>
                       <Button
                         variant={alreadyLinked ? 'secondary' : 'primary'}
-                        onClick={() => !alreadyLinked && void handleAdd(t.id, modalSizeId)}
+                        onClick={() => !alreadyLinked && void handleAdd(t.id, String(modalTarget.size.id))}
                         disabled={alreadyLinked || adding === t.id}
                       >
                         {alreadyLinked ? 'Привязан' : adding === t.id ? '…' : 'Прикрепить'}
