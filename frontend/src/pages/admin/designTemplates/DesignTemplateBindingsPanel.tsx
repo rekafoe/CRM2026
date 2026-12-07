@@ -47,6 +47,12 @@ type TypeSizeTarget = {
 const LEGACY_SIZE_KEY = '';
 const targetKey = (typeId: number, sizeId: string) => `${typeId}:${sizeId}`;
 
+function targetsWithSameTrim(targets: TypeSizeTarget[], reference: TypeSizeTarget): TypeSizeTarget[] {
+  return targets.filter((target) =>
+    sizeMatchesTrimFormat(reference.size.width_mm, reference.size.height_mm, [target.size]),
+  );
+}
+
 function parseSimplifiedFromConfig(configData: Record<string, unknown> | undefined): SimplifiedConfig | null {
   if (!configData?.simplified || typeof configData.simplified !== 'object') return null;
   return configData.simplified as SimplifiedConfig;
@@ -236,11 +242,7 @@ export const DesignTemplateBindingsPanel: React.FC<BindingsPanelProps> = ({
     async (templateId: number, sizeId: string) => {
       if (typeof productId !== 'number') return;
       const reference = typeSizeTargets.find((target) => String(target.size.id) === sizeId);
-      const targets = reference
-        ? typeSizeTargets.filter((target) =>
-            sizeMatchesTrimFormat(reference.size.width_mm, reference.size.height_mm, [target.size]),
-          )
-        : [];
+      const targets = reference ? targetsWithSameTrim(typeSizeTargets, reference) : [];
       if (targets.length === 0) return;
       const template = allTemplates.find((item) => item.id === templateId);
       if (template) {
@@ -303,8 +305,7 @@ export const DesignTemplateBindingsPanel: React.FC<BindingsPanelProps> = ({
   const modalTarget = modalTargetKey
     ? typeSizeTargets.find((target) => target.key === modalTargetKey) ?? null
     : null;
-  const modalLinks = modalTarget ? linksBySize.get(modalTarget.key) ?? [] : [];
-  const linkedIds = new Set(modalLinks.map((l) => l.design_template_id));
+  const modalTargets = modalTarget ? targetsWithSameTrim(typeSizeTargets, modalTarget) : [];
 
   const modalTemplates = useMemo(() => {
     const q = modalSearch.trim().toLowerCase();
@@ -491,7 +492,9 @@ export const DesignTemplateBindingsPanel: React.FC<BindingsPanelProps> = ({
             ) : (
               <div className="subtype-designs-modal-grid">
                 {modalTemplates.map((t) => {
-                  const alreadyLinked = linkedIds.has(t.id);
+                  const alreadyLinked = modalTargets.length > 0 && modalTargets.every((target) =>
+                    (linksBySize.get(target.key) ?? []).some((link) => link.design_template_id === t.id),
+                  );
                   return (
                     <div key={t.id} className={`subtype-designs-modal-item${alreadyLinked ? ' is-linked' : ''}`}>
                       <div className="subtype-designs-modal-item__preview">
