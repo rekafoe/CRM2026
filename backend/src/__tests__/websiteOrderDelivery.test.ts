@@ -3,6 +3,7 @@ import {
   formatWebsiteDeliverySummary,
   parseWebsiteOrderDelivery,
   parseWebsiteOrderDeliveryJson,
+  shortPickupPointName,
 } from '../types/websiteOrderDelivery'
 
 describe('websiteOrderDelivery', () => {
@@ -15,8 +16,7 @@ describe('websiteOrderDelivery', () => {
       cost: 0,
     })
     expect(d?.providerId).toBe('pickup-dzerzhinskogo-3b')
-    expect(formatWebsiteDeliverySummary(d!)).toContain('Самовывоз')
-    expect(formatWebsiteDeliverySummary(d!)).toContain('пр. Дзержинского 3Б')
+    expect(formatWebsiteDeliverySummary(d!)).toBe('Самовывоз · Океан')
   })
 
   it('includes courier destination in summary', () => {
@@ -47,11 +47,20 @@ describe('websiteOrderDelivery', () => {
     expect(parsed?.kind).toBe('pickup_point')
   })
 
+  it('maps both pickup addresses to short pavilion names', () => {
+    expect(shortPickupPointName('г. Минск, пр. Дзержинского 104')).toBe('Титан')
+    expect(shortPickupPointName('Проспект Дзержинского 3б')).toBe('Океан')
+    expect(shortPickupPointName('ул. Независимости 10')).toBeNull()
+  })
+
   it('uses the fulfillment department as pickup point when delivery is absent', () => {
     expect(formatOrderPickupPoint({
       fulfillment_department_name: 'ТРЦ «Титан»',
       fulfillment_department_code: 'titan',
-    })).toBe('Самовывоз · ТРЦ «Титан» (titan)')
+    })).toBe('Самовывоз · Титан')
+    expect(formatOrderPickupPoint({
+      fulfillment_department_name: 'Проспект Дзержинского 3Б',
+    })).toBe('Самовывоз · Океан')
     expect(formatOrderPickupPoint({})).toBe('')
   })
 })

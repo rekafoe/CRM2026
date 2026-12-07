@@ -10,6 +10,7 @@ import {
   getPoolFulfillmentChip,
   getSourceStamp,
   poolFulfillmentShowsBanner,
+  shortPickupPointName,
 } from './orderPoolUtils';
 import { OrderPoolFulfillmentBanner } from './OrderPoolFulfillmentBanner';
 import { isPoolOrderStatusId } from '../../hooks/useOrderStatuses';
@@ -232,7 +233,7 @@ export const OrderPoolDetailHeader: React.FC<OrderPoolDetailHeaderProps> = ({
             ) : null}
             {showFulfillmentPoint ? (
               <div className="order-pool-fulfillment__point">
-                Точка выдачи: <strong>{order.fulfillment_department_name}</strong>
+                Точка выдачи: <strong>{shortPickupPointName(order.fulfillment_department_name, order.fulfillment_department_code) ?? order.fulfillment_department_name}</strong>
                 {order.fulfillment_department_code
                   ? ` (${order.fulfillment_department_code})`
                   : ''}

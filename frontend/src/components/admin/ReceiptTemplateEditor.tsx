@@ -68,7 +68,7 @@ const ORDER_BLANK_SAMPLE = {
   orderNumber: 'Заказ-456',
   createdDate: '30.01.2025',
   readyDate: '02.02.2025',
-  pickupPoint: 'Самовывоз · ТЦ «Ocean»',
+  pickupPoint: 'Самовывоз · Океан',
   customerName: 'Иванов Иван Иванович',
   customerPhone: '+375 29 765-43-21',
   cost: '1 170.00',

@@ -1,4 +1,5 @@
 import type { WebsiteOrderDelivery } from '../../types/websiteOrderDelivery';
+import { shortPickupPointName } from '../orderPool/orderPoolUtils';
 import './OrderDeliveryBlock.css';
 
 const KIND_LABELS: Record<string, string> = {
@@ -54,7 +55,10 @@ export function OrderDeliveryBlock({ delivery, compact, title = 'Получен�
   const label = sanitizeDeliveryLabel(delivery.label);
   const kindLabel = KIND_LABELS[delivery.kind] ?? delivery.kind;
   const cost = formatCost(delivery);
-  const location = resolveLocation(delivery, label);
+  const shortLocation = delivery.kind === 'pickup'
+    ? shortPickupPointName(delivery.providerId, delivery.label, delivery.address)
+    : null;
+  const location = shortLocation ?? resolveLocation(delivery, label);
   const showVariant =
     delivery.kind !== 'pickup'
     && Boolean(label)
