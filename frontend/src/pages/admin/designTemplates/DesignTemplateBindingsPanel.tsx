@@ -233,7 +233,7 @@ export const DesignTemplateBindingsPanel: React.FC<BindingsPanelProps> = ({
 
   const openModalForSize = useCallback(async (key: string) => {
     setModalTargetKey(key);
-    setModalSearch('');
+    setModalSearch(highlightTemplateId ? String(highlightTemplateId) : '');
     setModalOpen(true);
     setLoadingTemplates(true);
     try {
@@ -244,7 +244,7 @@ export const DesignTemplateBindingsPanel: React.FC<BindingsPanelProps> = ({
     } finally {
       setLoadingTemplates(false);
     }
-  }, [catalogUser]);
+  }, [catalogUser, highlightTemplateId]);
 
   const handleAdd = useCallback(
     async (templateId: number, sizeId: string) => {

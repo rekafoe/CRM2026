@@ -899,6 +899,16 @@ export const DesignTemplatesPage: React.FC = () => {
                     <AppIcon name="edit" size="xs" />
                   </button>
                 )}
+                {canEditFamily && (
+                  <button
+                    type="button"
+                    className="lg-btn"
+                    onClick={() => openBindingsForTemplate(t)}
+                    title="Привязать шаблон сразу к нескольким подтипам продукта"
+                  >
+                    <AppIcon name="link" size="xs" /> Привязать
+                  </button>
+                )}
                 <button type="button" className="lg-btn lg-btn--icon" onClick={() =>setInfoTemplate(t)} title="Импорт и метаданные" aria-label="Инфо">
                   <AppIcon name="info" size="xs" />
                 </button>
@@ -1705,11 +1715,9 @@ export const DesignTemplatesPage: React.FC = () => {
                 Редактировать макет
               </button>
               <button type="button" className="lg-btn" onClick={() =>{ setInfoTemplate(null); openEdit(infoTemplate); }}>Редактировать карточку</button>
-              {(infoParsed.productId != null || infoParsed.typeId != null) && (
-                <button type="button" className="lg-btn" onClick={() =>{ setInfoTemplate(null); openBindingsForTemplate(infoTemplate); }}>
-                  Привязки к продукту
-                </button>
-              )}
+              <button type="button" className="lg-btn" onClick={() =>{ setInfoTemplate(null); openBindingsForTemplate(infoTemplate); }}>
+                Привязать к подтипам
+              </button>
               <button
                 type="button"
                 className="lg-btn"
