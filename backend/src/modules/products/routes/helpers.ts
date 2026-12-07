@@ -727,18 +727,18 @@ export function collectTierBoundariesFromSimplified(simplified: any): number[] {
   return Array.from(values).sort((a, b) => a - b);
 }
 
-/** Собирает уникальные service_id из finishing (по всем размерам simplified). */
+/** Собирает уникальные service_id из finishing размеров и общих списков подтипов simplified. */
 export function collectServiceIdsFromSimplified(simplified: any): number[] {
   if (!simplified || typeof simplified !== 'object') return [];
   const ids = new Set<number>();
 
+  const addFromFinishing = (finishing: any) => {
+    const sid = finishing?.service_id;
+    if (sid != null && Number.isFinite(Number(sid))) ids.add(Number(sid));
+  };
+
   const addFromSize = (size: any) => {
-    if (Array.isArray(size?.finishing)) {
-      size.finishing.forEach((f: any) => {
-        const sid = f?.service_id;
-        if (sid != null && Number.isFinite(Number(sid))) ids.add(Number(sid));
-      });
-    }
+    if (Array.isArray(size?.finishing)) size.finishing.forEach(addFromFinishing);
   };
 
   if (Array.isArray(simplified.sizes)) {
@@ -747,6 +747,7 @@ export function collectServiceIdsFromSimplified(simplified: any): number[] {
   if (simplified.typeConfigs && typeof simplified.typeConfigs === 'object') {
     for (const cfg of Object.values(simplified.typeConfigs) as any[]) {
       if (Array.isArray(cfg?.sizes)) cfg.sizes.forEach(addFromSize);
+      if (Array.isArray(cfg?.common_finishing)) cfg.common_finishing.forEach(addFromFinishing);
     }
   }
 

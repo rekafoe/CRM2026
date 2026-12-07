@@ -1,4 +1,4 @@
-import { compactSimplifiedForSite } from '../modules/products/routes/helpers'
+import { collectServiceIdsFromSimplified, compactSimplifiedForSite } from '../modules/products/routes/helpers'
 
 describe('compact material-driven schema', () => {
   it('keeps client print modes but hides technology codes and prices', () => {
@@ -158,6 +158,18 @@ describe('compact material-driven schema', () => {
       { service_id: 6, price_unit: 'per_sheet', units_per_item: 1 },
     ])
   })
+
+  it('собирает варианты не только услуг размеров, но и общих услуг подтипа', () => {
+    expect(collectServiceIdsFromSimplified({
+      typeConfigs: {
+        '1': {
+          common_finishing: [{ service_id: 50 }],
+          sizes: [{ finishing: [{ service_id: 19 }] }],
+        },
+      },
+      sizes: [{ finishing: [{ service_id: 8 }] }],
+    })).toEqual([8, 19, 50]);
+  });
 
   it('отдаёт общие услуги типа и флаг своих услуг размера', () => {
     const compact = compactSimplifiedForSite({
