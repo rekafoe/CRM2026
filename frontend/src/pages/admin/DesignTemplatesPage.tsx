@@ -6,6 +6,7 @@ import { BynSymbol } from '../../components/ui/BynSymbol';
 import { Alert, Modal } from '../../components/common';
 import {
   getDesignTemplates,
+  getDesignTemplate,
   getDesignTemplateCategories,
   createDesignTemplateCategory,
   createDesignTemplate,
@@ -492,11 +493,18 @@ export const DesignTemplatesPage: React.FC = () => {
     setImportModalOpen(true);
   }, [currentUser?.id, defaultCategoryId, templates.length]);
 
-  const openEdit = (t: DesignTemplate) => {
-    const parsed = parseTemplateSpec(t);
+  const openEdit = async (t: DesignTemplate) => {
+    let fullTemplate = t;
+    try {
+      fullTemplate = (await getDesignTemplate(t.id)).data ?? t;
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Не удалось загрузить шаблон');
+      return;
+    }
+    const parsed = parseTemplateSpec(fullTemplate);
     let spec: Record<string, unknown> = {};
     try {
-      if (t.spec) spec = typeof t.spec === 'string' ? JSON.parse(t.spec) : (t.spec as object);
+      if (fullTemplate.spec) spec = typeof fullTemplate.spec === 'string' ? JSON.parse(fullTemplate.spec) : (fullTemplate.spec as object);
     } catch {
       spec = {};
     }
@@ -625,9 +633,16 @@ export const DesignTemplatesPage: React.FC = () => {
   }, [loadTemplates]);
 
   const handleDuplicate = useCallback(async (t: DesignTemplate) => {
+    let fullTemplate = t;
+    try {
+      fullTemplate = (await getDesignTemplate(t.id)).data ?? t;
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Не удалось загрузить шаблон');
+      return;
+    }
     let spec: Record<string, unknown> = {};
     try {
-      if (t.spec) spec = typeof t.spec === 'string' ? JSON.parse(t.spec) : { ...(t.spec as object) };
+      if (fullTemplate.spec) spec = typeof fullTemplate.spec === 'string' ? JSON.parse(fullTemplate.spec) : { ...(fullTemplate.spec as object) };
     } catch {
       return;
     }

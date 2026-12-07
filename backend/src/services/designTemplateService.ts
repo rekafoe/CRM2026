@@ -246,6 +246,39 @@ function mapListRow(row: Record<string, unknown>): DesignTemplateListRow {
   }
 }
 
+export function toCatalogListSpec(spec: string | null): string | null {
+  if (!spec) return spec
+  try {
+    const parsed = JSON.parse(spec) as Record<string, unknown>
+    const designState = parsed.designState
+    if (!designState || typeof designState !== 'object' || Array.isArray(designState)) return spec
+
+    const state = designState as Record<string, unknown>
+    const pageCount = Math.max(
+      Array.isArray(state.pages) ? state.pages.length : 0,
+      Math.floor(Number(state.pageCount)) || 0,
+      Math.floor(Number(parsed.page_count)) || 0,
+    )
+    const { designState: _fullDesignState, ...metadata } = parsed
+    return JSON.stringify({
+      ...metadata,
+      designState: {
+        pageWidth: state.pageWidth,
+        pageHeight: state.pageHeight,
+        pageCount,
+        pages: Array.from({ length: pageCount }, () => ({})),
+      },
+    })
+  } catch {
+    return spec
+  }
+}
+
+function mapCatalogListRow(row: Record<string, unknown>): DesignTemplateListRow {
+  const mapped = mapListRow(row)
+  return { ...mapped, spec: toCatalogListSpec(mapped.spec) }
+}
+
 const CATALOG_ACTOR_JOINS = `
   LEFT JOIN users u ON u.id = dt.author_user_id
   LEFT JOIN users uploader ON uploader.id = dt.uploaded_by_user_id
@@ -458,7 +491,7 @@ export async function getAllDesignTemplates(): Promise<DesignTemplateListRow[]> 
      ${CATALOG_ACTOR_JOINS}
      ORDER BY dt.sort_order ASC, dt.name ASC`,
   ) as Record<string, unknown>[]
-  return rows.map(mapListRow)
+  return rows.map(mapCatalogListRow)
 }
 
 export async function getDesignTemplatesByCategory(category: string): Promise<DesignTemplateListRow[]> {

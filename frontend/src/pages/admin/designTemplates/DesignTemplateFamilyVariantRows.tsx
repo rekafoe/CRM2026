@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AppIcon } from '../../../components/ui/AppIcon';
 import { addSubtypeDesign, updateDesignTemplate, type DesignTemplate } from '../../../api';
-import { DesignTemplateProductBindField } from './DesignTemplateProductBindField';
-import { type ProductBindValue } from './designTemplateProductConfig';
+import {
+  DesignTemplateMultiProductBindField,
+  type MultiProductBindValue,
+} from './DesignTemplateMultiProductBindField';
 import {
   formatTemplateSize,
   getTemplateCatalogStatus,
@@ -50,12 +52,15 @@ type Props = {
   onDelete: (id: number, label?: string) => void | Promise<void>;
 };
 
-function bindValueFromTemplate(t: DesignTemplate): ProductBindValue {
+function bindValueFromTemplate(t: DesignTemplate): MultiProductBindValue {
   const p = parseTemplateSpec(t);
+  const typeId = p.typeId != null ? String(p.typeId) : '';
+  const sizeId = p.sizeId != null ? String(p.sizeId) : '';
   return {
     productId: p.productId != null ? String(p.productId) : '',
-    typeId: p.typeId != null ? String(p.typeId) : '',
-    sizeId: p.sizeId != null ? String(p.sizeId) : '',
+    typeIds: typeId ? [typeId] : [],
+    sizeId,
+    sizeIdsByType: typeId && sizeId ? { [typeId]: sizeId } : {},
   };
 }
 
@@ -83,7 +88,7 @@ function VariantRow({
   const bindingLabel = formatBinding(parsed);
   const linked = (variant.subtype_link_count ?? 0) > 0 || Boolean(parsed.productId && parsed.sizeId);
 
-  const [bind, setBind] = useState<ProductBindValue>(() => bindValueFromTemplate(variant));
+  const [bind, setBind] = useState<MultiProductBindValue>(() => bindValueFromTemplate(variant));
   const [saving, setSaving] = useState(false);
   const [rowError, setRowError] = useState<string | null>(null);
   const [rowOk, setRowOk] = useState<string | null>(null);
@@ -117,42 +122,61 @@ function VariantRow({
 
   const canBind =
     Boolean(bind.productId.trim())
-    && Boolean(bind.typeId.trim())
+    && bind.typeIds.length > 0
     && Boolean(bind.sizeId.trim());
 
   const handleBind = useCallback(async () => {
     const productId = Number(bind.productId);
-    const typeId = Number(bind.typeId);
-    const sizeId = bind.sizeId.trim();
-    if (!Number.isFinite(productId) || !Number.isFinite(typeId) || !sizeId) {
-      setRowError('Укажите продукт, подтип и размер калькулятора');
+    if (!Number.isFinite(productId) || bind.typeIds.length === 0 || !bind.sizeId.trim()) {
+      setRowError('Укажите продукт, подтипы и размер калькулятора');
       return;
     }
+
     setSaving(true);
     setRowError(null);
     setRowOk(null);
+    let added = 0;
+    let alreadyLinked = 0;
+    let withoutSize = 0;
+    const errors: string[] = [];
+
     try {
-      await addSubtypeDesign(productId, typeId, variant.id, sizeId);
-      await updateDesignTemplate(variant.id, {
-        spec: mergeProductBindIntoSpec(variant, { productId, typeId, sizeId }),
-      });
-      setRowOk('Привязано');
-      await onBound();
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Не удалось привязать';
-      if (msg.includes('UNIQUE') || msg.includes('уже') || msg.includes('409')) {
-        try {
-          await updateDesignTemplate(variant.id, {
-            spec: mergeProductBindIntoSpec(variant, { productId, typeId, sizeId }),
-          });
-        } catch {
-          /* ignore — линк уже есть */
+      for (const typeId of bind.typeIds) {
+        const sizeId = bind.sizeIdsByType[typeId];
+        if (!sizeId) {
+          withoutSize += 1;
+          continue;
         }
-        setRowOk('Уже привязан к этому размеру');
-        await onBound();
-      } else {
-        setRowError(msg.replace(/^\d{3}:\s*/, ''));
+        try {
+          await addSubtypeDesign(productId, Number(typeId), variant.id, sizeId);
+          added += 1;
+        } catch (err: unknown) {
+          const message = err instanceof Error ? err.message : String(err);
+          if (message.includes('UNIQUE') || message.includes('уже') || message.includes('409')) {
+            alreadyLinked += 1;
+          } else {
+            errors.push(`Подтип ${typeId}: ${message.replace(/^\d{3}:\s*/, '')}`);
+          }
+        }
       }
+
+      await updateDesignTemplate(variant.id, {
+        spec: mergeProductBindIntoSpec(variant, {
+          productId,
+          typeId: Number(bind.typeIds[0]),
+          sizeId: bind.sizeId,
+        }),
+      });
+
+      const notice = [`Добавлено: ${added}`];
+      if (alreadyLinked > 0) notice.push(`уже было: ${alreadyLinked}`);
+      if (withoutSize > 0) notice.push(`без размера: ${withoutSize}`);
+      if (errors.length > 0) notice.push(`ошибки: ${errors.length}`);
+      setRowOk(notice.join(' · '));
+      if (errors.length > 0) setRowError(errors.join('\n'));
+      await onBound();
+    } catch (err) {
+      setRowError(err instanceof Error ? err.message : 'Не удалось привязать');
     } finally {
       setSaving(false);
     }
@@ -227,11 +251,9 @@ function VariantRow({
         </div>
         {canEdit ? (
           <div className="design-family-variant-row__bind-controls">
-            <DesignTemplateProductBindField
+            <DesignTemplateMultiProductBindField
               value={bind}
               onChange={setBind}
-              requiredSize
-              compact
             />
             <button
               type="button"
