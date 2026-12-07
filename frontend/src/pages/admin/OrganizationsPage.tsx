@@ -23,7 +23,7 @@ const RECEIPT_PLACEHOLDERS = [
 ];
 const ORDER_BLANK_PLACEHOLDERS = [
   '{{logo}}', '{{companyName}}', '{{companyPhone}}', '{{companyAddress}}', '{{companySchedule}}',
-  '{{orderNumber}}', '{{createdDate}}', '{{readyDate}}', '{{customerName}}', '{{customerPhone}}',
+  '{{orderNumber}}', '{{createdDate}}', '{{readyDate}}', '{{pickupPoint}}', '{{customerName}}', '{{customerPhone}}',
   '{{cost}}', '{{prepaymentAmount}}', '{{debt}}', '{{totalAmount}}', '{{itemsTable}}', '{{executedBy}}',
 ];
 

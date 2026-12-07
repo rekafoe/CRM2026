@@ -104,3 +104,15 @@ export function formatWebsiteDeliverySummary(delivery: WebsiteOrderDelivery): st
   if (costPart) parts.push(costPart)
   return parts.filter(Boolean).join(' · ')
 }
+
+export function formatOrderPickupPoint(input: {
+  delivery?: WebsiteOrderDelivery | null
+  fulfillment_department_name?: string | null
+  fulfillment_department_code?: string | null
+}): string {
+  if (input.delivery) return formatWebsiteDeliverySummary(input.delivery)
+  const name = String(input.fulfillment_department_name ?? '').trim()
+  if (!name) return ''
+  const code = String(input.fulfillment_department_code ?? '').trim()
+  return `Самовывоз · ${name}${code ? ` (${code})` : ''}`
+}

@@ -19,13 +19,14 @@ export function finishingServiceDisplayName(
   serviceName: string,
   variantId: number | undefined,
   paramsById: Map<number, Record<string, unknown>>,
+  variantName?: string,
 ): string {
   const base = serviceName.trim() || 'Услуга';
   if (variantId == null) return base;
   const params = paramsById.get(variantId);
   const parentId = Number(params?.parentVariantId);
   const parent = Number.isFinite(parentId) && parentId > 0 ? paramsById.get(parentId) : undefined;
-  const caption = finishingServiceCaption(params, parent);
+  const caption = finishingServiceCaption(params, parent) || text(variantName);
   if (!caption || base.toLowerCase().includes(caption.toLowerCase())) return base;
   return `${base} — ${caption}`;
 }

@@ -13,6 +13,7 @@ import { getDb } from '../config/database';
 import { hasColumn } from '../utils/tableSchemaCache';
 import { buildOrderNumberFromSourceAndId } from '../utils/orderNumberGenerator';
 import { computeItemLineTotal, computeOrderAmounts, discountedItemAmounts } from '../utils/orderAmounts';
+import { formatOrderPickupPoint, parseWebsiteOrderDeliveryJson } from '../types/websiteOrderDelivery';
 import * as fs from 'fs';
 import * as path from 'path';
 import { launchPuppeteerBrowser } from '../utils/puppeteerLaunch';
@@ -402,9 +403,12 @@ export class PDFReportService {
       const order: any = await db.get(`
         SELECT 
           orders.*,
-          users.name as executedByName
+          users.name as executedByName,
+          departments.name as fulfillment_department_name,
+          departments.code as fulfillment_department_code
         FROM orders 
         LEFT JOIN users ON users.id = orders.userId
+        LEFT JOIN departments ON departments.id = orders.fulfillment_department_id
         WHERE orders.id = ?
       `, [orderId]);
 
@@ -501,6 +505,11 @@ export class PDFReportService {
 
       const resolvedExecutedBy = order.executedByName || executedBy || undefined;
       const orderNumber = order.number || buildOrderNumberFromSourceAndId((order as { source?: string | null }).source, order.id);
+      const pickupPoint = formatOrderPickupPoint({
+        delivery: parseWebsiteOrderDeliveryJson(order.delivery_json),
+        fulfillment_department_name: order.fulfillment_department_name,
+        fulfillment_department_code: order.fulfillment_department_code,
+      });
       const mappedItems = blankItems.map((item, itemIndex) => {
           let params: any = {};
           try {
@@ -665,6 +674,7 @@ export class PDFReportService {
             .replace(/\{\{readyDate\}\}/g, this.escapeHtml(readyDateFormatted))
             .replace(/\{\{customerName\}\}/g, this.escapeHtml(order.customerName || ''))
             .replace(/\{\{customerPhone\}\}/g, this.escapeHtml(order.customerPhone || ''))
+            .replace(/\{\{pickupPoint\}\}/g, this.escapeHtml(pickupPoint))
             .replace(/\{\{cost\}\}/g, calculatedTotalAmount.toFixed(2))
             .replace(/\{\{prepaymentAmount\}\}/g, prepaymentAmount.toFixed(2))
             .replace(/\{\{debt\}\}/g, debt.toFixed(2))
@@ -683,6 +693,7 @@ export class PDFReportService {
             readyDate: readyDateFormatted,
             customerName: order.customerName || '',
             customerPhone: order.customerPhone || '',
+            pickupPoint,
             cost: calculatedTotalAmount,
             prepaymentAmount,
             debt,
@@ -703,6 +714,7 @@ export class PDFReportService {
           readyDate: readyDateFormatted,
           customerName: order.customerName || '',
           customerPhone: order.customerPhone || '',
+          pickupPoint,
           cost: calculatedTotalAmount,
           prepaymentAmount,
           debt,
@@ -740,6 +752,7 @@ export class PDFReportService {
     readyDate: string;
     customerName: string;
     customerPhone: string;
+    pickupPoint?: string;
     cost: number;
     prepaymentAmount: number;
     debt: number;
@@ -757,7 +770,7 @@ export class PDFReportService {
     companySchedule?: string;
     executedBy?: string;
   }): string {
-    const { orderNumber, createdDate, readyDate, customerName, customerPhone, cost, prepaymentAmount, debt, items, totalAmount, companyPhone: companyPhoneValue, companyName: companyNameVal, companyAddress: companyAddressVal, companySchedule: companyScheduleVal, executedBy } = data;
+    const { orderNumber, createdDate, readyDate, customerName, customerPhone, pickupPoint = '', cost, prepaymentAmount, debt, items, totalAmount, companyPhone: companyPhoneValue, companyName: companyNameVal, companyAddress: companyAddressVal, companySchedule: companyScheduleVal, executedBy } = data;
     const companyPhone = companyPhoneValue;
     const companyAddress = companyAddressVal || 'г. Минск, пр-т Дзержинского, 3Б';
     const companySchedule = companyScheduleVal || 'пн-пт: 9:00 - 20:00, сб-вс: 10:00-19:00';
@@ -1126,6 +1139,12 @@ export class PDFReportService {
                 <div class="tear-off-date-label">Готовность:</div>
                 <div class="tear-off-date-value">${readyDate}</div>
             </div>
+            ${pickupPoint ? `
+            <div class="tear-off-date-item">
+                <div class="tear-off-date-label">Точка выдачи:</div>
+                <div class="tear-off-date-value">${this.escapeHtml(pickupPoint)}</div>
+            </div>
+            ` : ''}
             ${customerName ? `
             <div class="tear-off-date-item">
                 <div class="tear-off-date-label">Клиент:</div>
@@ -1213,6 +1232,12 @@ export class PDFReportService {
                     <div class="order-header-label">Готово к:</div>
                     <div class="order-header-value">${readyDate}</div>
                 </div>
+                ${pickupPoint ? `
+                <div class="order-header-item">
+                    <div class="order-header-label">Точка выдачи:</div>
+                    <div class="order-header-value">${this.escapeHtml(pickupPoint)}</div>
+                </div>
+                ` : ''}
                 <div class="order-header-item">
                     <div class="order-header-label">Заказ №:</div>
                     <div class="order-header-value">${orderNumber}</div>

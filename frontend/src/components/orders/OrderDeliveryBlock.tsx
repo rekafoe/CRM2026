@@ -12,6 +12,7 @@ const KIND_LABELS: Record<string, string> = {
 type Props = {
   delivery: WebsiteOrderDelivery;
   compact?: boolean;
+  title?: string;
 };
 
 function sanitizeDeliveryLabel(value: string | null | undefined): string {
@@ -49,7 +50,7 @@ function resolveLocation(delivery: WebsiteOrderDelivery, label: string): string 
   return null;
 }
 
-export function OrderDeliveryBlock({ delivery, compact }: Props) {
+export function OrderDeliveryBlock({ delivery, compact, title = 'Получение' }: Props) {
   const label = sanitizeDeliveryLabel(delivery.label);
   const kindLabel = KIND_LABELS[delivery.kind] ?? delivery.kind;
   const cost = formatCost(delivery);
@@ -71,7 +72,7 @@ export function OrderDeliveryBlock({ delivery, compact }: Props) {
 
   return (
     <div className="order-delivery-block">
-      <div className="order-delivery-block__title">Получение</div>
+      <div className="order-delivery-block__title">{title}</div>
       <dl className="order-delivery-block__list">
         <div className="order-delivery-block__row">
           <dt>Способ</dt>

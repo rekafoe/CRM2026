@@ -21,6 +21,12 @@ describe('finishingServiceCaption', () => {
     ).toBe('SOFT-TOUCH, 75 мк');
   });
 
+  it('использует название простого варианта без type и subType', () => {
+    expect(finishingServiceDisplayName('Торцы холста', 244, new Map(), 'Белые')).toBe(
+      'Торцы холста — Белые',
+    );
+  });
+
   it('добавляет подпись к имени услуги', () => {
     const params = new Map<number, Record<string, unknown>>([
       [156, { type: 'Матовая', density: '30 ', subType: '30 мк', parentVariantId: 154 }],

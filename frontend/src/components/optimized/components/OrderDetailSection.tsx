@@ -112,6 +112,13 @@ export const OrderDetailSection: React.FC<OrderDetailSectionProps> = React.memo(
   }, []);
 
   const items = selectedOrder.items ?? [];
+  const fulfillmentName = String(selectedOrder.fulfillment_department_name ?? '').trim();
+  const fulfillmentCode = String(selectedOrder.fulfillment_department_code ?? '').trim();
+  const orderDelivery = selectedOrder.delivery ?? (fulfillmentName ? {
+    kind: 'pickup' as const,
+    providerId: fulfillmentCode || String(selectedOrder.fulfillment_department_id ?? 'department'),
+    label: fulfillmentName,
+  } : undefined);
   const lineAccess = websiteWaitingLineAccess(selectedOrder, statuses);
   const [expandedItemId, setExpandedItemId] = useState<number | null>(null);
   const freshItemId = useFreshOrderItem(
