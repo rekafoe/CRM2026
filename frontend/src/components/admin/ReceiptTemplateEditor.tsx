@@ -68,6 +68,7 @@ const ORDER_BLANK_SAMPLE = {
   orderNumber: 'Заказ-456',
   createdDate: '30.01.2025',
   readyDate: '02.02.2025',
+  pickupPoint: 'Самовывоз · ТЦ «Ocean»',
   customerName: 'Иванов Иван Иванович',
   customerPhone: '+375 29 765-43-21',
   cost: '1 170.00',
@@ -191,6 +192,7 @@ const DEFAULT_ORDER_BLANK_TEMPLATE = `<!DOCTYPE html>
     <div class="dates-block">
       <div class="dates-item"><div class="dates-label">Заказ поступил:</div><div class="dates-value">{{createdDate}}</div></div>
       <div class="dates-item"><div class="dates-label">Готовность:</div><div class="dates-value">{{readyDate}}</div></div>
+      <div class="dates-item"><div class="dates-label">Точка выдачи:</div><div class="dates-value">{{pickupPoint}}</div></div>
       <div class="dates-item"><div class="dates-label">Клиент:</div><div class="dates-value">{{customerName}}</div></div>
       <div class="dates-item"><div class="dates-label">Телефон:</div><div class="dates-value">{{customerPhone}}</div></div>
     </div>
@@ -229,6 +231,7 @@ const DEFAULT_ORDER_BLANK_TEMPLATE = `<!DOCTYPE html>
     <div class="dates-block">
       <div class="dates-item"><div class="dates-label">Заказ принят:</div><div class="dates-value">{{createdDate}}</div></div>
       <div class="dates-item"><div class="dates-label">Готово к:</div><div class="dates-value">{{readyDate}}</div></div>
+      <div class="dates-item"><div class="dates-label">Точка выдачи:</div><div class="dates-value">{{pickupPoint}}</div></div>
     </div>
     <div class="items-title">Позиции заказа:</div>
     <table class="items-table">
@@ -295,6 +298,7 @@ export const ReceiptTemplateEditor: React.FC<ReceiptTemplateEditorProps> = ({
       orderNumber: ob.orderNumber,
       createdDate: ob.createdDate,
       readyDate: ob.readyDate,
+      pickupPoint: ob.pickupPoint,
       customerName: ob.customerName,
       customerPhone: ob.customerPhone,
       cost: ob.cost,

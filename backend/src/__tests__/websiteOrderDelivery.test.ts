@@ -1,4 +1,5 @@
 import {
+  formatOrderPickupPoint,
   formatWebsiteDeliverySummary,
   parseWebsiteOrderDelivery,
   parseWebsiteOrderDeliveryJson,
@@ -44,5 +45,13 @@ describe('websiteOrderDelivery', () => {
     }
     const parsed = parseWebsiteOrderDeliveryJson(JSON.stringify(raw))
     expect(parsed?.kind).toBe('pickup_point')
+  })
+
+  it('uses the fulfillment department as pickup point when delivery is absent', () => {
+    expect(formatOrderPickupPoint({
+      fulfillment_department_name: 'ТРЦ «Титан»',
+      fulfillment_department_code: 'titan',
+    })).toBe('Самовывоз · ТРЦ «Титан» (titan)')
+    expect(formatOrderPickupPoint({})).toBe('')
   })
 })

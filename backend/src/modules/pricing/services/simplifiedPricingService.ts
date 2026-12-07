@@ -1721,6 +1721,7 @@ export class SimplifiedPricingService {
     let serviceConsumptionModeMap: Map<number, 'fixed' | 'roll_feed'> = new Map();
     let variantConsumptionModeMap: Map<number, 'fixed' | 'roll_feed'> = new Map();
     const variantParamsById = new Map<number, Record<string, unknown>>();
+    const variantNamesById = new Map<number, string>();
     let variantMeterBasisMap: Map<number, 'knife_path' | 'feed'> = new Map();
     let variantPriceUnitMap: Map<number, string> = new Map();
     /** finKey → ширина рулона мм (для per_m2) */
@@ -2289,12 +2290,13 @@ export class SimplifiedPricingService {
           const rows = await db.all<
             Array<{
               id: number;
+              variant_name?: string | null;
               parameters?: string | null;
               consumption_mode?: string | null;
               meter_basis?: string | null;
             }>
           >(
-            `SELECT id, parameters${hasVariantConsumptionMode ? ', consumption_mode' : ''}${
+            `SELECT id, variant_name, parameters${hasVariantConsumptionMode ? ', consumption_mode' : ''}${
               hasVariantMeterBasis ? ', meter_basis' : ''
             }
              FROM service_variants
@@ -2315,6 +2317,7 @@ export class SimplifiedPricingService {
             const paramsMeterBasis = typeof params.meter_basis === 'string' ? params.meter_basis : undefined;
             const paramsPriceUnit = typeof params.price_unit === 'string' ? params.price_unit : undefined;
             variantParamsById.set(Number(row.id), params);
+            if (row.variant_name?.trim()) variantNamesById.set(Number(row.id), row.variant_name.trim());
             const fallbackMeterBasis = parseServiceMeterBasis(row.parameters ?? null);
             variantConsumptionModeMap.set(
               row.id,
@@ -2638,6 +2641,7 @@ export class SimplifiedPricingService {
                 serviceNamesMap.get(finConfig.service_id) || `Service #${finConfig.service_id}`,
                 variantId,
                 variantParamsById,
+                variantNamesById.get(variantId),
               ),
               tier: { ...tier, price: effectivePriceForTier },
               units_needed: totalUnits,
@@ -2697,6 +2701,7 @@ export class SimplifiedPricingService {
               serviceNamesMap.get(finConfig.service_id) || `Service #${finConfig.service_id}`,
               variantId,
               variantParamsById,
+              variantNamesById.get(variantId),
             ),
             tier: { ...tier, price: effectivePriceForTier },
             units_needed: totalUnits,
