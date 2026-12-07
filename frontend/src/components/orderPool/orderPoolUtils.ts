@@ -73,21 +73,23 @@ function sanitizeDeliveryLabel(value: string | null | undefined): string {
   return raw;
 }
 
-function shortPavilionName(...candidates: Array<string | null | undefined>): string | null {
+export function shortPickupPointName(...candidates: Array<string | null | undefined>): string | null {
   for (const raw of candidates) {
-    const lower = String(raw || '').trim().toLowerCase();
+    const lower = String(raw || '').trim().toLowerCase().replace(/ё/g, 'е');
     if (!lower) continue;
     if (
       lower.includes('океан') ||
-      lower === 'ocean' ||
-      lower.includes('pickup-dzerzhinskogo-3b')
+      lower.includes('ocean') ||
+      lower.includes('pickup-dzerzhinskogo-3b') ||
+      /дзержинского\D*3\s*б/.test(lower)
     ) {
       return 'Океан';
     }
     if (
       lower.includes('титан') ||
-      lower === 'titan' ||
-      lower.includes('pickup-dzerzhinskogo-104')
+      lower.includes('titan') ||
+      lower.includes('pickup-dzerzhinskogo-104') ||
+      /дзержинского\D*104/.test(lower)
     ) {
       return 'Титан';
     }
@@ -121,7 +123,7 @@ export function getPoolFulfillmentChip(order: Order): PoolFulfillmentChip | null
   const address = typeof delivery?.address === 'string' ? delivery.address.trim() : '';
   const deliveryHaystack = `${kind} ${labelRaw} ${providerId}`.toLowerCase();
   const haystack = `${deliveryHaystack} ${deptName} ${deptCode}`.toLowerCase();
-  const pavilion = shortPavilionName(deptName, deptCode, labelDisplay, providerId, address);
+  const pavilion = shortPickupPointName(deptName, deptCode, labelDisplay, providerId, address);
   const pickupPointName = pavilion || deptName || labelDisplay || address;
   const title =
     address ||

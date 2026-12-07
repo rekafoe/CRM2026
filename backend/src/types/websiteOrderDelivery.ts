@@ -83,12 +83,43 @@ const KIND_LABELS: Record<string, string> = {
   other: 'Доставка',
 }
 
+export function shortPickupPointName(...candidates: Array<string | null | undefined>): string | null {
+  for (const candidate of candidates) {
+    const lower = String(candidate ?? '').trim().toLowerCase().replace(/ё/g, 'е')
+    if (!lower) continue
+    if (
+      lower.includes('океан') ||
+      lower.includes('ocean') ||
+      lower.includes('pickup-dzerzhinskogo-3b') ||
+      /дзержинского\D*3\s*б/.test(lower)
+    ) {
+      return 'Океан'
+    }
+    if (
+      lower.includes('титан') ||
+      lower.includes('titan') ||
+      lower.includes('pickup-dzerzhinskogo-104') ||
+      /дзержинского\D*104/.test(lower)
+    ) {
+      return 'Титан'
+    }
+  }
+  return null
+}
+
 export function formatWebsiteDeliverySummary(delivery: WebsiteOrderDelivery): string {
   const kindLabel = KIND_LABELS[delivery.kind] ?? delivery.kind
   const costPart =
     delivery.cost != null && Number.isFinite(delivery.cost)
       ? `${delivery.cost.toFixed(2)} BYN`
       : delivery.costLabel ?? null
+  if (delivery.kind === 'pickup') {
+    const shortName = shortPickupPointName(delivery.providerId, delivery.label, delivery.address)
+    if (shortName) {
+      const shortCost = delivery.cost != null && delivery.cost > 0 ? costPart : delivery.costLabel
+      return [`Самовывоз · ${shortName}`, shortCost].filter(Boolean).join(' · ')
+    }
+  }
   const address = typeof delivery.address === 'string' ? delivery.address.trim() : ''
   const location =
     address ||
@@ -114,5 +145,6 @@ export function formatOrderPickupPoint(input: {
   const name = String(input.fulfillment_department_name ?? '').trim()
   if (!name) return ''
   const code = String(input.fulfillment_department_code ?? '').trim()
-  return `Самовывоз · ${name}${code ? ` (${code})` : ''}`
+  const shortName = shortPickupPointName(name, code)
+  return `Самовывоз · ${shortName ?? `${name}${code ? ` (${code})` : ''}`}`
 }
