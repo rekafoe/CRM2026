@@ -2,6 +2,7 @@ import {
   itemsPerSheetForDerive,
   mergeCentralSheetTierLists,
   perItemPriceFromSheet,
+  prioritizeRangedCentralSheetTierLists,
   resolveCentralSheetTiers,
   toProductQtyTiers,
 } from '../modules/pricing/utils/deriveSheetPrintTiers'
@@ -107,6 +108,29 @@ describe('deriveSheetPrintTiers', () => {
       { fillZeroSlots: true },
     )
     expect(merged.tiers.map((tier) => tier.price_per_sheet)).toEqual([3, 1.5])
+  })
+
+  it('keeps detailed ranges when a newer book has only a flat tier', () => {
+    const flat = [{ min_sheets: 1, max_sheets: null, price_per_sheet: 0.5 }]
+    const detailed = [
+      { min_sheets: 1, max_sheets: 1, price_per_sheet: 10.5 },
+      { min_sheets: 2, max_sheets: 4, price_per_sheet: 6.6 },
+      { min_sheets: 5, max_sheets: null, price_per_sheet: 2.5 },
+    ]
+    const prioritized = prioritizeRangedCentralSheetTierLists([flat, detailed])
+
+    expect(prioritized[0]).toBe(detailed)
+    const merged = mergeCentralSheetTierLists([prioritized[0]], 0)
+    expect(merged.tiers).toEqual(detailed)
+  })
+
+  it('keeps the newest detailed book ahead of older flat and detailed books', () => {
+    const newest = [{ min_sheets: 1, max_sheets: 9, price_per_sheet: 2 }]
+    const olderFlat = [{ min_sheets: 1, max_sheets: null, price_per_sheet: 0.5 }]
+    const olderDetailed = [{ min_sheets: 1, max_sheets: 4, price_per_sheet: 3 }]
+    const lists = [newest, olderFlat, olderDetailed]
+
+    expect(prioritizeRangedCentralSheetTierLists(lists)).toBe(lists)
   })
 
   it('collapses duplicate quantity breaks and keeps the positive unit price', () => {

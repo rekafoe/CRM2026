@@ -42,6 +42,24 @@ function normalizedMaxSheets(value: unknown): number | null {
   return Number.isFinite(max) ? max : null
 }
 
+export function prioritizeRangedCentralSheetTierLists(
+  tierListsNewestFirst: Array<CentralSheetTier[] | null | undefined>,
+): Array<CentralSheetTier[] | null | undefined> {
+  const hasDetailedRanges = (list: CentralSheetTier[] | null | undefined) =>
+    Array.isArray(list) && list.some((tier) =>
+      (normalizedMinSheets(tier?.min_sheets) ?? 1) > 1 || normalizedMaxSheets(tier?.max_sheets) != null,
+    )
+
+  if (hasDetailedRanges(tierListsNewestFirst[0])) return tierListsNewestFirst
+  const detailedIndex = tierListsNewestFirst.findIndex((list, index) => index > 0 && hasDetailedRanges(list))
+  if (detailedIndex < 1) return tierListsNewestFirst
+  return [
+    tierListsNewestFirst[detailedIndex],
+    ...tierListsNewestFirst.slice(0, detailedIndex),
+    ...tierListsNewestFirst.slice(detailedIndex + 1),
+  ]
+}
+
 /**
  * Склеивает списки диапазонов одной цветности.
  * Списки идут от новой записи к старой.

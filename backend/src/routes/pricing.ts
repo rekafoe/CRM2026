@@ -29,6 +29,7 @@ import {
 import {
   itemsPerSheetForDerive,
   mergeCentralSheetTierLists,
+  prioritizeRangedCentralSheetTierLists,
   toProductQtyTiers,
   type CentralSheetTier,
 } from '../modules/pricing/utils/deriveSheetPrintTiers'
@@ -840,11 +841,14 @@ router.get('/print-prices/derive', asyncHandler(async (req, res) => {
     const flatOf = (row: any) => Number(flatField ? row?.[flatField] : 0)
     // Только односторонний цвет: со второго диапазона в базе часто 0,
     // хотя ставка есть на более старой записи или в плоской цене принтера.
-    // Остальные режимы читаем как раньше — с самой новой записи, нули не подменяем.
+    // Остальные режимы читают первую запись после приоритета подробных диапазонов, нули не подменяем.
     const fillZeroSlots = priceMode === 'color_single'
+    const prioritizedTierLists = prioritizeRangedCentralSheetTierLists(
+      sheetIds.map((id) => tiersByPriceId.get(id) ?? []),
+    )
     const tierLists = fillZeroSlots
-      ? sheetIds.map((id) => tiersByPriceId.get(id) ?? [])
-      : [tiersByPriceId.get(sheetIds[0]) ?? []]
+      ? prioritizedTierLists
+      : [prioritizedTierLists[0] ?? []]
     const flatPrice = fillZeroSlots
       ? rows.map(flatOf).find((price) => Number.isFinite(price) && price > 0) ?? 0
       : flatOf(rows[0])
