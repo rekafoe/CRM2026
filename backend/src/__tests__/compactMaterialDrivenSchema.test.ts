@@ -120,16 +120,18 @@ describe('compact material-driven schema', () => {
           width_mm: 105,
           height_mm: 148,
           finishing: [
-            { service_id: 12, price_unit: 'per_hour', units_per_item: 5 / 60, is_required: true, tiers: [{ min_qty: 1, unit_price: 9 }] },
+            { service_id: 12, price_unit: 'per_hour', units_per_item: 5 / 60, is_required: true, show_on_site: true, tiers: [{ min_qty: 1, unit_price: 9 }] },
             { service_id: 13, price_unit: 'per_item', units_per_item: 1, is_required: false },
+            { service_id: 14, price_unit: 'per_item', units_per_item: 1, is_required: true },
           ],
         },
       ],
     })
 
     expect(compact.sizes[0].finishing).toEqual([
-      { service_id: 12, price_unit: 'per_hour', units_per_item: 5 / 60, is_required: true },
+      { service_id: 12, price_unit: 'per_hour', units_per_item: 5 / 60, is_required: true, show_on_site: true },
       { service_id: 13, price_unit: 'per_item', units_per_item: 1 },
+      { service_id: 14, price_unit: 'per_item', units_per_item: 1, is_required: true },
     ])
   })
 

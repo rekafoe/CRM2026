@@ -40,6 +40,18 @@ describe('finishing quantity', () => {
     expect(result).toEqual([{ service_id: 9, units_per_item: 5, variant_id: 3 }]);
   });
 
+  it('сохраняет выбранный вариант видимой обязательной услуги, но подменяет его у скрытой', () => {
+    expect(enforceRequiredFinishing(
+      [{ service_id: 9, units_per_item: 1, variant_id: 8 }],
+      [{ service_id: 9, is_required: true, show_on_site: true, units_per_item: 5, variant_id: 3 }],
+    )).toEqual([{ service_id: 9, units_per_item: 5, variant_id: 8 }]);
+
+    expect(enforceRequiredFinishing(
+      [{ service_id: 9, units_per_item: 1, variant_id: 8 }],
+      [{ service_id: 9, is_required: true, units_per_item: 5, variant_id: 3 }],
+    )).toEqual([{ service_id: 9, units_per_item: 5, variant_id: 3 }]);
+  });
+
   it('сохраняет нулевую норму обязательной услуги', () => {
     const result = enforceRequiredFinishing(
       [{ service_id: 9, units_per_item: 5 }],

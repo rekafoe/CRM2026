@@ -122,6 +122,7 @@ function finishingListKey(rows: SimplifiedSizeConfig['finishing'] | undefined): 
         row.variant_id ?? '',
         row.units_per_item ?? '',
         row.is_required ? 1 : 0,
+        row.show_on_site ? 1 : 0,
         row.price_unit ?? '',
         row.quantity_scope ?? '',
       ].join(':'),

@@ -253,7 +253,7 @@ export const FinishingCard: React.FC<FinishingCardProps> = ({
             <strong>Услуги</strong>
             <span
               className="simplified-label-hint"
-              title="Цены берутся из справочника услуг. Обязательная услуга всегда входит в расчёт с указанным количеством."
+              title="Цены берутся из справочника услуг. Обязательная услуга всегда входит в расчёт. По умолчанию она скрыта на сайте; флаг «Выбор на сайте» показывает её и доступные варианты клиенту."
             >
               ?
             </span>
@@ -278,8 +278,8 @@ export const FinishingCard: React.FC<FinishingCardProps> = ({
         )}
         <p className="text-muted text-sm simplified-finishing-lead">
           {hasCommonFinishingFeature && !useOwnFinishing
-            ? 'Эти услуги общие для всех размеров типа. Обязательная считается всегда и с заданным количеством. Остальные в калькуляторе включаются отдельно. Норму можно считать на весь тираж или на каждое изделие.'
-            : 'Подключите услуги этого размера. Обязательная считается всегда и с заданным количеством. Остальные в калькуляторе включаются отдельно. Норму можно считать на весь тираж или на каждое изделие.'}
+            ? 'Эти услуги общие для всех размеров типа. Обязательная считается всегда и с заданным количеством. На сайте она скрыта, пока не включён «Выбор на сайте». Остальные в калькуляторе включаются отдельно. Норму можно считать на весь тираж или на каждое изделие.'
+            : 'Подключите услуги этого размера. Обязательная считается всегда и с заданным количеством. На сайте она скрыта, пока не включён «Выбор на сайте». Остальные в калькуляторе включаются отдельно. Норму можно считать на весь тираж или на каждое изделие.'}
         </p>
         {loadingLists ? (
           <div className="text-muted">Загрузка услуг...</div>
@@ -462,11 +462,30 @@ export const FinishingCard: React.FC<FinishingCardProps> = ({
                           type="checkbox"
                           checked={row.is_required === true}
                           onChange={(event) =>
-                            patchRow(Number(row.service_id), { is_required: event.target.checked, price_unit: priceUnit })
+                            patchRow(Number(row.service_id), {
+                              is_required: event.target.checked,
+                              show_on_site: event.target.checked ? row.show_on_site === true : false,
+                              price_unit: priceUnit,
+                            })
                           }
                         />
                         <span>Обязательная</span>
                       </label>
+                      {row.is_required === true && (
+                        <label
+                          className="simplified-finishing-item__required"
+                          title="Услуга останется в заказе всегда, а клиент сможет выбрать доступный вариант"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={row.show_on_site === true}
+                            onChange={(event) =>
+                              patchRow(Number(row.service_id), { show_on_site: event.target.checked })
+                            }
+                          />
+                          <span>Выбор на сайте</span>
+                        </label>
+                      )}
                     </div>
                     <p className="simplified-finishing-item__hint">{scopeHint}</p>
                   </div>

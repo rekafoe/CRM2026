@@ -364,6 +364,8 @@ interface SimplifiedSizeConfig {
     quantity_scope?: FinishingQuantityScope;
     variant_id?: number; //  ID варианта для услуг с вариантами (например, ламинация)
     is_required?: boolean | number | string;
+    /** Видимый обязательный выбор на сайте; без флага услуга скрыта и добавляется автоматически. */
+    show_on_site?: boolean | number | string;
     //  tiers больше не храним в шаблоне - цены берутся из централизованной системы услуг
     // tiers оставлен только для обратной совместимости со старыми данными
     tiers?: SimplifiedQtyTier[]; // Опционально, только для чтения старых данных
