@@ -235,7 +235,12 @@ export const DesignTemplateBindingsPanel: React.FC<BindingsPanelProps> = ({
   const handleAdd = useCallback(
     async (templateId: number, sizeId: string) => {
       if (typeof productId !== 'number') return;
-      const targets = typeSizeTargets.filter((target) => String(target.size.id) === sizeId);
+      const reference = typeSizeTargets.find((target) => String(target.size.id) === sizeId);
+      const targets = reference
+        ? typeSizeTargets.filter((target) =>
+            sizeMatchesTrimFormat(reference.size.width_mm, reference.size.height_mm, [target.size]),
+          )
+        : [];
       if (targets.length === 0) return;
       const template = allTemplates.find((item) => item.id === templateId);
       if (template) {
@@ -257,7 +262,7 @@ export const DesignTemplateBindingsPanel: React.FC<BindingsPanelProps> = ({
       try {
         for (const target of targets) {
           try {
-            await addSubtypeDesign(productId, Number(target.typeId), templateId, sizeId);
+            await addSubtypeDesign(productId, Number(target.typeId), templateId, String(target.size.id));
             added += 1;
           } catch (err: unknown) {
             const message = err instanceof Error ? err.message : String(err);
