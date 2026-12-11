@@ -65,6 +65,9 @@ export const deleteAiChatSession = (sessionId: number) =>
 export const cancelAiChatGeneration = (sessionId: number) =>
   api.post<{ cancelled: boolean }>(`/ai-chat/sessions/${sessionId}/cancel`);
 
+export const deleteAiChatMessage = (sessionId: number, messageId: number) =>
+  api.delete<void>(`/ai-chat/sessions/${sessionId}/messages/${messageId}`);
+
 export const sendAiChatMessage = (sessionId: number, text: string) =>
   api.post<{
     session: AiChatSession;

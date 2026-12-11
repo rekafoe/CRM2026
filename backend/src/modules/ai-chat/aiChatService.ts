@@ -400,16 +400,35 @@ export class AiChatService {
     recentGenerationErrors.delete(sessionId)
   }
 
+  static async deleteMessage(actor: AiChatActor, sessionId: number, messageId: number): Promise<void> {
+    const db = await getDb()
+    const sessionRow = actor.role === 'admin'
+      ? await db.get<any>('SELECT id FROM ai_chat_sessions WHERE id = ?', [sessionId])
+      : await db.get<any>(
+          'SELECT id FROM ai_chat_sessions WHERE id = ? AND user_id = ?',
+          [sessionId, actor.id],
+        )
+    if (!sessionRow) throw new AiChatError(404, 'Сессия AI-чата не найдена')
+
+    const res = await db.run(
+      `DELETE FROM ai_chat_messages WHERE id = ? AND session_id = ? AND model = 'error'`,
+      [messageId, sessionId],
+    )
+    if (!res.changes) throw new AiChatError(404, 'Сообщение об ошибке не найдено')
+  }
+
   private static async runBackgroundGeneration(
     sessionId: number,
     cfg: { apiKey: string; model: string; thinkingLevel: string; baseUrl: string },
     abortController: AbortController,
   ): Promise<void> {
+    const toolTraces: AiChatToolTrace[] = []
     try {
       const db = await getDb()
       const historyRows = await db.all<any[]>(
         `SELECT role, content FROM ai_chat_messages
          WHERE session_id = ?
+           AND COALESCE(model, '') != 'error'
          ORDER BY id DESC
          LIMIT ?`,
         [sessionId, MAX_HISTORY_MESSAGES],
@@ -421,7 +440,6 @@ export class AiChatService {
         parts: [{ text: String(m.content || '') }],
       }))
 
-      const toolTraces: AiChatToolTrace[] = []
       let finalAssistantText = ''
       let usedModel = cfg.model
 
@@ -512,6 +530,27 @@ export class AiChatService {
       const message = err instanceof Error ? err.message : 'Ошибка при обращении к Gemini API'
       logger.error('Background AI chat generation failed', { sessionId, error: message })
       recentGenerationErrors.set(sessionId, { message, at: Date.now() })
+      try {
+        const db = await getDb()
+        const stillExists = await db.get<{ id: number }>('SELECT id FROM ai_chat_sessions WHERE id = ?', [sessionId])
+        if (stillExists) {
+          await db.run(
+            `INSERT INTO ai_chat_messages (session_id, role, content, tool_calls_json, model, created_at)
+             VALUES (?, 'assistant', ?, ?, 'error', datetime('now'))`,
+            [
+              sessionId,
+              message,
+              toolTraces.length > 0 ? JSON.stringify(toolTraces) : null,
+            ],
+          )
+          await db.run(
+            `UPDATE ai_chat_sessions SET updated_at = datetime('now') WHERE id = ?`,
+            [sessionId],
+          )
+        }
+      } catch (persistErr) {
+        logger.error('Failed to persist AI chat error message', { sessionId, error: persistErr })
+      }
     } finally {
       if (activeGenerations.get(sessionId)?.abortController === abortController) {
         activeGenerations.delete(sessionId)

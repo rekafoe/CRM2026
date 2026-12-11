@@ -5,6 +5,7 @@ import { getErrorMessage } from '../../utils/errorUtils';
 import {
   cancelAiChatGeneration,
   createAiChatSession,
+  deleteAiChatMessage,
   deleteAiChatSession,
   getAiChatSession,
   getAiChatStatus,
@@ -229,6 +230,20 @@ export const AiChatPage: React.FC = () => {
     const timer = window.setInterval(tick, 1000);
     return () => window.clearInterval(timer);
   }, [generation?.startedAt, isBusy]);
+
+  const handleDismissErrorMessage = useCallback(
+    async (messageId: number) => {
+      if (activeSessionId == null) return;
+      setMessages((prev) => prev.filter((m) => m.id !== messageId));
+      try {
+        await deleteAiChatMessage(activeSessionId, messageId);
+      } catch (err) {
+        setError(getErrorMessage(err, 'Не удалось закрыть сообщение об ошибке'));
+        void loadSessionMessages(activeSessionId, true);
+      }
+    },
+    [activeSessionId, loadSessionMessages],
+  );
 
   const handleCancelGeneration = useCallback(async () => {
     if (activeSessionId == null || cancelling) return;
@@ -547,42 +562,68 @@ export const AiChatPage: React.FC = () => {
                 </div>
               </div>
             ) : (
-              messages.map((msg) => (
-                <div
-                  key={msg.id}
-                  className={`ai-chat__msg ai-chat__msg--${msg.role}`}
-                >
-                  <div className="ai-chat__msg-bubble">
-                    {msg.toolCalls.length > 0 ? (
-                      <div className="ai-chat__tools" aria-label="Использованные данные CRM">
-                        {msg.toolCalls.map((tc, idx) => (
-                          <span
-                            key={`${tc.name}-${idx}`}
-                            className={`ai-chat__tool-chip ${tc.ok ? '' : 'is-err'}`}
-                            title={tc.summary || tc.name}
-                          >
-                            {TOOL_LABELS[tc.name] || tc.name}
-                            {tc.summary ? `: ${tc.summary}` : ''}
+              messages.map((msg) => {
+                const isErrorMsg = msg.model === 'error';
+                return (
+                  <div
+                    key={msg.id}
+                    className={`ai-chat__msg ai-chat__msg--${msg.role}`}
+                  >
+                    <div
+                      className={`ai-chat__msg-bubble ${
+                        isErrorMsg ? 'ai-chat__msg-bubble--error' : ''
+                      }`}
+                    >
+                      {isErrorMsg ? (
+                        <div className="ai-chat__msg-error-head">
+                          <span className="ai-chat__msg-error-title">
+                            <AppIcon name="warning" size="xs" />
+                            <span>Ошибка получения ответа</span>
                           </span>
-                        ))}
+                          <button
+                            type="button"
+                            className="ai-chat__msg-error-close"
+                            title="Закрыть ошибку"
+                            aria-label="Закрыть ошибку"
+                            onClick={() => void handleDismissErrorMessage(msg.id)}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      ) : null}
+                      {msg.toolCalls.length > 0 ? (
+                        <div className="ai-chat__tools" aria-label="Использованные данные CRM">
+                          {msg.toolCalls.map((tc, idx) => (
+                            <span
+                              key={`${tc.name}-${idx}`}
+                              className={`ai-chat__tool-chip ${tc.ok ? '' : 'is-err'}`}
+                              title={tc.summary || tc.name}
+                            >
+                              {TOOL_LABELS[tc.name] || tc.name}
+                              {tc.summary ? `: ${tc.summary}` : ''}
+                            </span>
+                          ))}
+                        </div>
+                      ) : null}
+                      <div className="ai-chat__msg-text">
+                        {renderFormattedText(msg.content)}
                       </div>
-                    ) : null}
-                    <div className="ai-chat__msg-text">
-                      {renderFormattedText(msg.content)}
-                    </div>
-                    <div className="ai-chat__msg-meta">
-                      <span>
-                        {msg.role === 'user'
-                          ? isReadOnlyForeignChat && activeSession?.userName
-                            ? activeSession.userName
-                            : 'Вы'
-                          : msg.model || 'Gemini'}
-                      </span>
-                      <span>{formatTime(msg.createdAt)}</span>
+                      <div className="ai-chat__msg-meta">
+                        <span>
+                          {msg.role === 'user'
+                            ? isReadOnlyForeignChat && activeSession?.userName
+                              ? activeSession.userName
+                              : 'Вы'
+                            : isErrorMsg
+                              ? 'Система'
+                              : msg.model || 'Gemini'}
+                        </span>
+                        <span>{formatTime(msg.createdAt)}</span>
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))
+                );
+              })
             )}
 
             {isBusy ? (

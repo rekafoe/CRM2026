@@ -75,4 +75,15 @@ router.post('/sessions/:id/cancel', asyncHandler(async (req: AuthenticatedReques
   res.json(result)
 }))
 
+router.delete('/sessions/:id/messages/:messageId', asyncHandler(async (req: AuthenticatedRequest, res) => {
+  const actor = await requireActor(req)
+  const sessionId = parseSessionId(req.params.id)
+  const messageId = Number(req.params.messageId)
+  if (!Number.isInteger(messageId) || messageId <= 0) {
+    throw new AiChatError(400, 'Некорректный ID сообщения')
+  }
+  await AiChatService.deleteMessage(actor, sessionId, messageId)
+  res.status(204).send()
+}))
+
 export default router
