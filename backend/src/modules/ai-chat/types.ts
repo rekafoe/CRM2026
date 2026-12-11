@@ -1,0 +1,40 @@
+export type AiChatRole = 'user' | 'assistant'
+
+export interface AiChatToolTrace {
+  name: string
+  args: Record<string, unknown>
+  ok: boolean
+  summary?: string
+}
+
+export interface AiChatSession {
+  id: number
+  userId: number
+  title: string
+  model: string
+  createdAt: string
+  updatedAt: string
+  messageCount?: number
+}
+
+export interface AiChatMessage {
+  id: number
+  sessionId: number
+  role: AiChatRole
+  content: string
+  toolCalls: AiChatToolTrace[]
+  model: string | null
+  createdAt: string
+}
+
+export interface AiChatStatus {
+  configured: boolean
+  model: string
+  thinkingLevel: string
+}
+
+export interface AiChatActor {
+  id: number
+  role: string
+  name: string
+}

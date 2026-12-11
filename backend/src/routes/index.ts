@@ -46,6 +46,7 @@ import postalCarriersRoutes from './postalCarriers'
 import supportCustomerRoutes from './supportCustomer'
 import supportChatsRoutes from './supportChats'
 import { taskRoutes } from '../modules/tasks'
+import { aiChatRoutes } from '../modules/ai-chat'
 
 const router = Router()
 
@@ -94,6 +95,7 @@ router.use('/knowledge', knowledgeBaseRoutes)
 router.use('/support', supportCustomerRoutes)
 router.use('/chats', supportChatsRoutes)
 router.use('/tasks', taskRoutes)
+router.use('/ai-chat', aiChatRoutes)
 router.use('/products/:productId/subtype-designs', subtypeDesignsRoutes)
 
 console.log('Routes setup complete')

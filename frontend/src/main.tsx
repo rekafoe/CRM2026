@@ -70,6 +70,9 @@ const LazyDesignTemplatesPage = React.lazy(() =>
 const LazyTasksPage = React.lazy(() =>
   import('./features/tasks/TasksPage').then((m) => ({ default: m.TasksPage }))
 );
+const LazyAiChatPage = React.lazy(() =>
+  import('./features/aiChat/AiChatPage').then((m) => ({ default: m.AiChatPage }))
+);
 
 function RequireAuth({ children }: { children: JSX.Element }) {
   const token = typeof window !== 'undefined' ? localStorage.getItem(APP_CONFIG.storage.token) : null;
@@ -153,6 +156,7 @@ root.render(
           />
           <Route path="/order-pool" element={<RequireAuth><OrderPoolPageWrapper /></RequireAuth>} />
           <Route path="/tasks" element={<RequireAuth><React.Suspense fallback={<LoadingFallback />}><LazyTasksPage /></React.Suspense></RequireAuth>} />
+          <Route path="/ai-chat" element={<RequireAuth><React.Suspense fallback={<LoadingFallback />}><LazyAiChatPage /></React.Suspense></RequireAuth>} />
           <Route path="/knowledge" element={<RequireAuth><React.Suspense fallback={<LoadingFallback />}><LazyKnowledgeCatalogPage /></React.Suspense></RequireAuth>} />
           <Route path="/knowledge/new" element={<RequireAuth><React.Suspense fallback={<LoadingFallback />}><LazyKnowledgeEditorPage /></React.Suspense></RequireAuth>} />
           <Route path="/knowledge/articles/:id" element={<RequireAuth><React.Suspense fallback={<LoadingFallback />}><LazyKnowledgeArticlePage /></React.Suspense></RequireAuth>} />

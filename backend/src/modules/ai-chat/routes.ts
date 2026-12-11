@@ -1,0 +1,71 @@
+import { Router } from 'express'
+import { asyncHandler, AuthenticatedRequest } from '../../middleware'
+import { rateLimiter } from '../../middleware/rateLimiter'
+import { getDb } from '../../db'
+import { AiChatError, AiChatService } from './aiChatService'
+import type { AiChatActor } from './types'
+
+const router = Router()
+
+const aiChatMessageLimit = rateLimiter.middleware({
+  windowMs: 60 * 1000,
+  max: 30,
+  message: 'Слишком много сообщений в AI-чат, подождите минуту',
+})
+
+async function requireActor(req: AuthenticatedRequest): Promise<AiChatActor> {
+  if (!req.user) throw new AiChatError(401, 'Нужна авторизация')
+  const db = await getDb()
+  const row = await db.get<{ name?: string }>('SELECT name FROM users WHERE id = ?', [req.user.id])
+  return {
+    id: req.user.id,
+    role: req.user.role || 'user',
+    name: row?.name || 'Сотрудник',
+  }
+}
+
+function parseSessionId(raw: string): number {
+  const id = Number(raw)
+  if (!Number.isInteger(id) || id <= 0) {
+    throw new AiChatError(400, 'Некорректный ID сессии')
+  }
+  return id
+}
+
+router.get('/status', asyncHandler(async (req: AuthenticatedRequest, res) => {
+  await requireActor(req)
+  res.json(AiChatService.getStatus())
+}))
+
+router.get('/sessions', asyncHandler(async (req: AuthenticatedRequest, res) => {
+  const actor = await requireActor(req)
+  const items = await AiChatService.listSessions(actor)
+  res.json({ items })
+}))
+
+router.post('/sessions', asyncHandler(async (req: AuthenticatedRequest, res) => {
+  const actor = await requireActor(req)
+  const title = typeof req.body?.title === 'string' ? req.body.title : undefined
+  const session = await AiChatService.createSession(actor, title)
+  res.status(201).json(session)
+}))
+
+router.get('/sessions/:id', asyncHandler(async (req: AuthenticatedRequest, res) => {
+  const actor = await requireActor(req)
+  const result = await AiChatService.getSession(actor, parseSessionId(req.params.id))
+  res.json(result)
+}))
+
+router.delete('/sessions/:id', asyncHandler(async (req: AuthenticatedRequest, res) => {
+  const actor = await requireActor(req)
+  await AiChatService.deleteSession(actor, parseSessionId(req.params.id))
+  res.status(204).send()
+}))
+
+router.post('/sessions/:id/messages', aiChatMessageLimit, asyncHandler(async (req: AuthenticatedRequest, res) => {
+  const actor = await requireActor(req)
+  const result = await AiChatService.sendMessage(actor, parseSessionId(req.params.id), req.body?.text)
+  res.status(201).json(result)
+}))
+
+export default router

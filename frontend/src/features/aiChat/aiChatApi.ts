@@ -1,0 +1,55 @@
+import { api } from '../../api';
+
+export interface AiChatToolTrace {
+  name: string;
+  args: Record<string, unknown>;
+  ok: boolean;
+  summary?: string;
+}
+
+export interface AiChatSession {
+  id: number;
+  userId: number;
+  title: string;
+  model: string;
+  createdAt: string;
+  updatedAt: string;
+  messageCount?: number;
+}
+
+export interface AiChatMessage {
+  id: number;
+  sessionId: number;
+  role: 'user' | 'assistant';
+  content: string;
+  toolCalls: AiChatToolTrace[];
+  model: string | null;
+  createdAt: string;
+}
+
+export interface AiChatStatus {
+  configured: boolean;
+  model: string;
+  thinkingLevel: string;
+}
+
+export const getAiChatStatus = () => api.get<AiChatStatus>('/ai-chat/status');
+
+export const listAiChatSessions = () =>
+  api.get<{ items: AiChatSession[] }>('/ai-chat/sessions');
+
+export const createAiChatSession = (title?: string) =>
+  api.post<AiChatSession>('/ai-chat/sessions', title ? { title } : {});
+
+export const getAiChatSession = (sessionId: number) =>
+  api.get<{ session: AiChatSession; messages: AiChatMessage[] }>(`/ai-chat/sessions/${sessionId}`);
+
+export const deleteAiChatSession = (sessionId: number) =>
+  api.delete<void>(`/ai-chat/sessions/${sessionId}`);
+
+export const sendAiChatMessage = (sessionId: number, text: string) =>
+  api.post<{
+    session: AiChatSession;
+    userMessage: AiChatMessage;
+    assistantMessage: AiChatMessage;
+  }>(`/ai-chat/sessions/${sessionId}/messages`, { text }, { timeout: 120000 });

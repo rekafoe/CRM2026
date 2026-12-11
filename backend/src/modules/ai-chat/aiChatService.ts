@@ -1,0 +1,341 @@
+import { getDb } from '../../db'
+import { logger } from '../../utils/logger'
+import { CRM_TOOL_DECLARATIONS, executeCrmTool } from './crmTools'
+import type { AiChatActor, AiChatMessage, AiChatSession, AiChatStatus, AiChatToolTrace } from './types'
+
+const DEFAULT_GEMINI_MODEL = 'gemini-4-neon'
+const DEFAULT_THINKING_LEVEL = 'medium'
+const MAX_TOOL_ROUNDS = 8
+const MAX_HISTORY_MESSAGES = 30
+const MESSAGE_MAX_LEN = 8000
+
+const SYSTEM_INSTRUCTION = `Ты — встроенный AI-ассистент PrintCore CRM для менеджеров типографии.
+Твоя задача — помогать менеджерам быстро консультироваться по продуктам, уточнять недостающие параметры заказа и делать точные просчёты цен по актуальным данным CRM.
+
+Правила работы:
+1. НИКОГДА не выдумывай цены, материалы, размеры или сроки из головы. Всегда используй инструменты CRM:
+   - Сначала найди продукт через search_products.
+   - Затем получи его актуальную схему через get_product_schema (чтобы знать точные size_id, type_id, material_id, варианты печати, отделки и активные типы цен).
+   - Для расчёта цены вызывай calculate_price_matrix (он считает через официальный UnifiedPricingService сразу по всем типам цен).
+   - При необходимости подсмотри популярные реальные заказы через get_popular_order_configs или регламенты через search_knowledge_base.
+2. Если клиент/менеджер указал не все обязательные параметры (например, не указал размер, плотность бумаги, односторонняя/двусторонняя печать, нужна ли ламинация):
+   - Задай короткий, структурированный список уточняющих вопросов (2–4 пункта).
+   - Если запрос типа «по лучшей цене» и часть параметров понятна — можешь сразу предложить самый популярный/экономичный вариант по умолчанию или просчитать 1–2 базовых варианта и уточнить детали.
+3. Когда делаешь просчёт, показывай результат компактно и наглядно:
+   - Выбранная конфигурация (продукт, тираж, размер, материал, печать, отделка).
+   - Сравнение по доступным типам цен (название тарифа, срок в днях, итоговая сумма и цена за штуку).
+   - Если в tier_prices видно, что при чуть большем тираже цена за штуку заметно выгоднее — коротко подскажи это.
+4. Отвечай на русском языке, лаконично и по делу, в стиле опытного технолога/менеджера типографии.`
+
+export class AiChatError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+    this.name = 'AiChatError'
+  }
+}
+
+function getGeminiConfig(): { apiKey: string; model: string; thinkingLevel: string; baseUrl: string } {
+  const apiKey = String(process.env.GEMINI_API_KEY || '').trim()
+  const model = String(process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim() || DEFAULT_GEMINI_MODEL
+  const thinkingLevel = String(process.env.GEMINI_THINKING_LEVEL || DEFAULT_THINKING_LEVEL).trim().toLowerCase() || DEFAULT_THINKING_LEVEL
+  const baseUrl = String(process.env.GEMINI_API_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/$/, '')
+  return { apiKey, model, thinkingLevel, baseUrl }
+}
+
+function mapSession(row: any): AiChatSession {
+  return {
+    id: Number(row.id),
+    userId: Number(row.user_id),
+    title: String(row.title || 'Новый чат'),
+    model: String(row.model || DEFAULT_GEMINI_MODEL),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+    messageCount: row.message_count != null ? Number(row.message_count) : undefined,
+  }
+}
+
+function mapMessage(row: any): AiChatMessage {
+  let toolCalls: AiChatToolTrace[] = []
+  if (row.tool_calls_json) {
+    try {
+      const parsed = JSON.parse(row.tool_calls_json)
+      if (Array.isArray(parsed)) toolCalls = parsed
+    } catch {}
+  }
+  return {
+    id: Number(row.id),
+    sessionId: Number(row.session_id),
+    role: row.role === 'assistant' ? 'assistant' : 'user',
+    content: String(row.content || ''),
+    toolCalls,
+    model: row.model ? String(row.model) : null,
+    createdAt: String(row.created_at),
+  }
+}
+
+interface GeminiPart {
+  text?: string
+  thought?: boolean
+  functionCall?: {
+    name: string
+    args?: Record<string, unknown>
+  }
+  functionResponse?: {
+    name: string
+    response: Record<string, unknown>
+  }
+}
+
+interface GeminiContent {
+  role: 'user' | 'model'
+  parts: GeminiPart[]
+}
+
+async function callGeminiGenerateContent(
+  contents: GeminiContent[],
+  cfg: { apiKey: string; model: string; thinkingLevel: string; baseUrl: string },
+): Promise<{ parts: GeminiPart[]; rawError?: string }> {
+  const url = `${cfg.baseUrl}/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`
+
+  const body: Record<string, unknown> = {
+    systemInstruction: {
+      parts: [{ text: SYSTEM_INSTRUCTION }],
+    },
+    contents,
+    tools: [
+      {
+        functionDeclarations: CRM_TOOL_DECLARATIONS,
+      },
+    ],
+    generationConfig: {
+      thinkingConfig: {
+        thinkingLevel: cfg.thinkingLevel,
+      },
+      maxOutputTokens: 16384,
+    },
+  }
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+
+  const rawText = await response.text()
+  let data: any = null
+  try {
+    data = JSON.parse(rawText)
+  } catch {
+    // non-json error
+  }
+
+  if (!response.ok) {
+    const errMessage = data?.error?.message || rawText.slice(0, 300) || `HTTP ${response.status}`
+    logger.error('Gemini API request failed', { status: response.status, model: cfg.model, errMessage })
+    throw new AiChatError(
+      response.status === 401 || response.status === 403 ? 502 : 502,
+      `Ошибка Gemini API (${cfg.model}): ${errMessage}`,
+    )
+  }
+
+  const parts: GeminiPart[] = data?.candidates?.[0]?.content?.parts ?? []
+  return { parts }
+}
+
+export class AiChatService {
+  static getStatus(): AiChatStatus {
+    const cfg = getGeminiConfig()
+    return {
+      configured: cfg.apiKey.length > 0,
+      model: cfg.model,
+      thinkingLevel: cfg.thinkingLevel,
+    }
+  }
+
+  static async listSessions(actor: AiChatActor): Promise<AiChatSession[]> {
+    const db = await getDb()
+    const rows = await db.all<any[]>(
+      `SELECT s.*,
+              (SELECT COUNT(*) FROM ai_chat_messages m WHERE m.session_id = s.id) AS message_count
+       FROM ai_chat_sessions s
+       WHERE s.user_id = ?
+       ORDER BY s.updated_at DESC, s.id DESC
+       LIMIT 50`,
+      [actor.id],
+    )
+    return rows.map(mapSession)
+  }
+
+  static async createSession(actor: AiChatActor, title?: string): Promise<AiChatSession> {
+    const db = await getDb()
+    const cfg = getGeminiConfig()
+    const cleanTitle = String(title || '').trim().slice(0, 80) || 'Новый чат'
+    const res = await db.run(
+      `INSERT INTO ai_chat_sessions (user_id, title, model, created_at, updated_at)
+       VALUES (?, ?, ?, datetime('now'), datetime('now'))`,
+      [actor.id, cleanTitle, cfg.model],
+    )
+    const row = await db.get<any>('SELECT * FROM ai_chat_sessions WHERE id = ?', [(res as any).lastID])
+    return mapSession(row)
+  }
+
+  static async getSession(actor: AiChatActor, sessionId: number): Promise<{ session: AiChatSession; messages: AiChatMessage[] }> {
+    const db = await getDb()
+    const row = await db.get<any>(
+      'SELECT * FROM ai_chat_sessions WHERE id = ? AND user_id = ?',
+      [sessionId, actor.id],
+    )
+    if (!row) throw new AiChatError(404, 'Сессия AI-чата не найдена')
+
+    const msgRows = await db.all<any[]>(
+      'SELECT * FROM ai_chat_messages WHERE session_id = ? ORDER BY id ASC',
+      [sessionId],
+    )
+    return {
+      session: mapSession(row),
+      messages: msgRows.map(mapMessage),
+    }
+  }
+
+  static async deleteSession(actor: AiChatActor, sessionId: number): Promise<void> {
+    const db = await getDb()
+    const res = await db.run(
+      'DELETE FROM ai_chat_sessions WHERE id = ? AND user_id = ?',
+      [sessionId, actor.id],
+    )
+    if (!res.changes) throw new AiChatError(404, 'Сессия AI-чата не найдена')
+  }
+
+  static async sendMessage(
+    actor: AiChatActor,
+    sessionId: number,
+    rawText: unknown,
+  ): Promise<{ session: AiChatSession; userMessage: AiChatMessage; assistantMessage: AiChatMessage }> {
+    const text = String(rawText ?? '').trim()
+    if (!text) throw new AiChatError(400, 'Введите сообщение')
+    if (text.length > MESSAGE_MAX_LEN) {
+      throw new AiChatError(400, `Сообщение слишком длинное (макс. ${MESSAGE_MAX_LEN} символов)`)
+    }
+
+    const cfg = getGeminiConfig()
+    if (!cfg.apiKey) {
+      throw new AiChatError(
+        503,
+        'GEMINI_API_KEY не настроен на сервере. Добавьте переменную GEMINI_API_KEY в backend/.env и перезапустите backend.',
+      )
+    }
+
+    const db = await getDb()
+    const sessionRow = await db.get<any>(
+      'SELECT * FROM ai_chat_sessions WHERE id = ? AND user_id = ?',
+      [sessionId, actor.id],
+    )
+    if (!sessionRow) throw new AiChatError(404, 'Сессия AI-чата не найдена')
+
+    const userInsert = await db.run(
+      `INSERT INTO ai_chat_messages (session_id, role, content, created_at)
+       VALUES (?, 'user', ?, datetime('now'))`,
+      [sessionId, text],
+    )
+    const userMsgRow = await db.get<any>('SELECT * FROM ai_chat_messages WHERE id = ?', [(userInsert as any).lastID])
+
+    // Автоматически задаём понятный заголовок по первому сообщению
+    if (sessionRow.title === 'Новый чат') {
+      const autoTitle = text.replace(/\s+/g, ' ').slice(0, 52)
+      await db.run(
+        `UPDATE ai_chat_sessions SET title = ?, updated_at = datetime('now') WHERE id = ?`,
+        [autoTitle, sessionId],
+      )
+    }
+
+    const historyRows = await db.all<any[]>(
+      `SELECT role, content FROM ai_chat_messages
+       WHERE session_id = ?
+       ORDER BY id DESC
+       LIMIT ?`,
+      [sessionId, MAX_HISTORY_MESSAGES],
+    )
+    historyRows.reverse()
+
+    const contents: GeminiContent[] = historyRows.map((m) => ({
+      role: m.role === 'assistant' ? 'model' : 'user',
+      parts: [{ text: String(m.content || '') }],
+    }))
+
+    const toolTraces: AiChatToolTrace[] = []
+    let finalAssistantText = ''
+
+    for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+      const { parts } = await callGeminiGenerateContent(contents, cfg)
+
+      const functionCalls = parts.filter((p) => p.functionCall && p.functionCall.name)
+      const visibleTextParts = parts
+        .filter((p) => typeof p.text === 'string' && !p.thought)
+        .map((p) => p.text as string)
+
+      if (functionCalls.length === 0) {
+        finalAssistantText = visibleTextParts.join('\n').trim()
+        break
+      }
+
+      // Добавляем ход модели с вызовами функций
+      contents.push({
+        role: 'model',
+        parts,
+      })
+
+      const functionResponses: GeminiPart[] = []
+      for (const callPart of functionCalls) {
+        const fc = callPart.functionCall!
+        const executed = await executeCrmTool(fc.name, fc.args)
+        toolTraces.push({
+          name: fc.name,
+          args: fc.args && typeof fc.args === 'object' ? fc.args : {},
+          ok: executed.ok,
+          summary: executed.summary,
+        })
+        functionResponses.push({
+          functionResponse: {
+            name: fc.name,
+            response: { result: executed.result },
+          },
+        })
+      }
+
+      contents.push({
+        role: 'user',
+        parts: functionResponses,
+      })
+    }
+
+    if (!finalAssistantText) {
+      finalAssistantText = 'Не удалось сформировать ответ. Попробуйте уточнить запрос.'
+    }
+
+    const assistantInsert = await db.run(
+      `INSERT INTO ai_chat_messages (session_id, role, content, tool_calls_json, model, created_at)
+       VALUES (?, 'assistant', ?, ?, ?, datetime('now'))`,
+      [
+        sessionId,
+        finalAssistantText,
+        toolTraces.length > 0 ? JSON.stringify(toolTraces) : null,
+        `${cfg.model} (${cfg.thinkingLevel})`,
+      ],
+    )
+    await db.run(
+      `UPDATE ai_chat_sessions SET updated_at = datetime('now'), model = ? WHERE id = ?`,
+      [cfg.model, sessionId],
+    )
+
+    const updatedSession = await db.get<any>('SELECT * FROM ai_chat_sessions WHERE id = ?', [sessionId])
+    const assistantMsgRow = await db.get<any>('SELECT * FROM ai_chat_messages WHERE id = ?', [(assistantInsert as any).lastID])
+
+    return {
+      session: mapSession(updatedSession),
+      userMessage: mapMessage(userMsgRow),
+      assistantMessage: mapMessage(assistantMsgRow),
+    }
+  }
+}
