@@ -15,6 +15,8 @@ export interface AiChatGenerationProgress {
 export interface AiChatSession {
   id: number;
   userId: number;
+  userName?: string;
+  isOwn?: boolean;
   title: string;
   model: string;
   createdAt: string;
@@ -37,12 +39,13 @@ export interface AiChatStatus {
   configured: boolean;
   model: string;
   thinkingLevel: string;
+  isAdmin?: boolean;
 }
 
 export const getAiChatStatus = () => api.get<AiChatStatus>('/ai-chat/status');
 
-export const listAiChatSessions = () =>
-  api.get<{ items: AiChatSession[] }>('/ai-chat/sessions');
+export const listAiChatSessions = (scope: 'mine' | 'all' = 'mine') =>
+  api.get<{ items: AiChatSession[] }>('/ai-chat/sessions', { params: { scope } });
 
 export const createAiChatSession = (title?: string) =>
   api.post<AiChatSession>('/ai-chat/sessions', title ? { title } : {});

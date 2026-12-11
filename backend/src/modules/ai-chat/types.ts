@@ -15,6 +15,8 @@ export interface AiChatGenerationProgress {
 export interface AiChatSession {
   id: number
   userId: number
+  userName?: string
+  isOwn?: boolean
   title: string
   model: string
   createdAt: string
@@ -37,6 +39,7 @@ export interface AiChatStatus {
   configured: boolean
   model: string
   thinkingLevel: string
+  isAdmin?: boolean
 }
 
 export interface AiChatActor {

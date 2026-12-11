@@ -116,10 +116,13 @@ function getGeminiConfig(): { apiKey: string; model: string; thinkingLevel: stri
   return { apiKey, model, thinkingLevel, baseUrl }
 }
 
-function mapSession(row: any): AiChatSession {
+function mapSession(row: any, viewerUserId?: number): AiChatSession {
+  const userId = Number(row.user_id)
   return {
     id: Number(row.id),
-    userId: Number(row.user_id),
+    userId,
+    userName: row.user_name ? String(row.user_name) : undefined,
+    isOwn: viewerUserId != null ? userId === viewerUserId : undefined,
     title: String(row.title || 'Новый чат'),
     model: String(row.model || DEFAULT_GEMINI_MODEL),
     createdAt: String(row.created_at),
@@ -264,28 +267,42 @@ async function callGeminiGenerateContent(
 }
 
 export class AiChatService {
-  static getStatus(): AiChatStatus {
+  static getStatus(actor?: AiChatActor): AiChatStatus {
     const cfg = getGeminiConfig()
     return {
       configured: cfg.apiKey.length > 0,
       model: cfg.model,
       thinkingLevel: cfg.thinkingLevel,
+      isAdmin: actor ? actor.role === 'admin' : false,
     }
   }
 
-  static async listSessions(actor: AiChatActor): Promise<AiChatSession[]> {
+  static async listSessions(actor: AiChatActor, scope: 'mine' | 'all' = 'mine'): Promise<AiChatSession[]> {
     const db = await getDb()
-    const rows = await db.all<any[]>(
-      `SELECT s.*,
-              (SELECT COUNT(*) FROM ai_chat_messages m WHERE m.session_id = s.id) AS message_count
-       FROM ai_chat_sessions s
-       WHERE s.user_id = ?
-       ORDER BY s.updated_at DESC, s.id DESC
-       LIMIT 50`,
-      [actor.id],
-    )
+    const showAll = scope === 'all' && actor.role === 'admin'
+    const rows = showAll
+      ? await db.all<any[]>(
+          `SELECT s.*,
+                  u.name AS user_name,
+                  (SELECT COUNT(*) FROM ai_chat_messages m WHERE m.session_id = s.id) AS message_count
+           FROM ai_chat_sessions s
+           LEFT JOIN users u ON u.id = s.user_id
+           ORDER BY s.updated_at DESC, s.id DESC
+           LIMIT 100`,
+        )
+      : await db.all<any[]>(
+          `SELECT s.*,
+                  u.name AS user_name,
+                  (SELECT COUNT(*) FROM ai_chat_messages m WHERE m.session_id = s.id) AS message_count
+           FROM ai_chat_sessions s
+           LEFT JOIN users u ON u.id = s.user_id
+           WHERE s.user_id = ?
+           ORDER BY s.updated_at DESC, s.id DESC
+           LIMIT 50`,
+          [actor.id],
+        )
     return rows.map((row) => ({
-      ...mapSession(row),
+      ...mapSession(row, actor.id),
       isGenerating: isSessionGenerating(Number(row.id)),
     }))
   }
@@ -299,8 +316,14 @@ export class AiChatService {
        VALUES (?, ?, ?, datetime('now'), datetime('now'))`,
       [actor.id, cleanTitle, cfg.model],
     )
-    const row = await db.get<any>('SELECT * FROM ai_chat_sessions WHERE id = ?', [(res as any).lastID])
-    return mapSession(row)
+    const row = await db.get<any>(
+      `SELECT s.*, u.name AS user_name
+       FROM ai_chat_sessions s
+       LEFT JOIN users u ON u.id = s.user_id
+       WHERE s.id = ?`,
+      [(res as any).lastID],
+    )
+    return mapSession(row, actor.id)
   }
 
   static async getSession(
@@ -314,10 +337,21 @@ export class AiChatService {
     lastError: string | null
   }> {
     const db = await getDb()
-    const row = await db.get<any>(
-      'SELECT * FROM ai_chat_sessions WHERE id = ? AND user_id = ?',
-      [sessionId, actor.id],
-    )
+    const row = actor.role === 'admin'
+      ? await db.get<any>(
+          `SELECT s.*, u.name AS user_name
+           FROM ai_chat_sessions s
+           LEFT JOIN users u ON u.id = s.user_id
+           WHERE s.id = ?`,
+          [sessionId],
+        )
+      : await db.get<any>(
+          `SELECT s.*, u.name AS user_name
+           FROM ai_chat_sessions s
+           LEFT JOIN users u ON u.id = s.user_id
+           WHERE s.id = ? AND s.user_id = ?`,
+          [sessionId, actor.id],
+        )
     if (!row) throw new AiChatError(404, 'Сессия AI-чата не найдена')
 
     const msgRows = await db.all<any[]>(
@@ -327,7 +361,7 @@ export class AiChatService {
     const generation = getGenerationProgress(sessionId)
     const generating = generation !== null
     return {
-      session: { ...mapSession(row), isGenerating: generating },
+      session: { ...mapSession(row, actor.id), isGenerating: generating },
       messages: msgRows.map(mapMessage),
       generating,
       generation,
@@ -353,10 +387,12 @@ export class AiChatService {
 
   static async deleteSession(actor: AiChatActor, sessionId: number): Promise<void> {
     const db = await getDb()
-    const res = await db.run(
-      'DELETE FROM ai_chat_sessions WHERE id = ? AND user_id = ?',
-      [sessionId, actor.id],
-    )
+    const res = actor.role === 'admin'
+      ? await db.run('DELETE FROM ai_chat_sessions WHERE id = ?', [sessionId])
+      : await db.run(
+          'DELETE FROM ai_chat_sessions WHERE id = ? AND user_id = ?',
+          [sessionId, actor.id],
+        )
     if (!res.changes) throw new AiChatError(404, 'Сессия AI-чата не найдена')
     const state = activeGenerations.get(sessionId)
     if (state) state.abortController.abort()
@@ -541,10 +577,16 @@ export class AiChatService {
     })
     void this.runBackgroundGeneration(sessionId, cfg, abortController)
 
-    const updatedSession = await db.get<any>('SELECT * FROM ai_chat_sessions WHERE id = ?', [sessionId])
+    const updatedSession = await db.get<any>(
+      `SELECT s.*, u.name AS user_name
+       FROM ai_chat_sessions s
+       LEFT JOIN users u ON u.id = s.user_id
+       WHERE s.id = ?`,
+      [sessionId],
+    )
 
     return {
-      session: { ...mapSession(updatedSession), isGenerating: true },
+      session: { ...mapSession(updatedSession, actor.id), isGenerating: true },
       userMessage: mapMessage(userMsgRow),
       generating: true,
     }

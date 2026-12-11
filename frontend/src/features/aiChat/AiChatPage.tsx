@@ -70,6 +70,7 @@ function renderFormattedText(text: string): React.ReactNode {
 
 export const AiChatPage: React.FC = () => {
   const [status, setStatus] = useState<AiChatStatus | null>(null);
+  const [scope, setScope] = useState<'mine' | 'all'>('mine');
   const [sessions, setSessions] = useState<AiChatSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<number | null>(null);
   const [messages, setMessages] = useState<AiChatMessage[]>([]);
@@ -86,6 +87,8 @@ export const AiChatPage: React.FC = () => {
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
+  const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
+  const isReadOnlyForeignChat = Boolean(activeSession && activeSession.isOwn === false);
   const isBusy = sending || generating;
 
   const persistActiveSessionId = useCallback((id: number | null) => {
@@ -244,6 +247,33 @@ export const AiChatPage: React.FC = () => {
     }
   }, [activeSessionId, cancelling]);
 
+  const handleScopeChange = useCallback(
+    async (nextScope: 'mine' | 'all') => {
+      if (nextScope === scope) return;
+      setScope(nextScope);
+      setError(null);
+      try {
+        const res = await listAiChatSessions(nextScope);
+        const list = res.data.items ?? [];
+        setSessions(list);
+        if (list.length > 0) {
+          const keepCurrent = activeSessionId != null && list.some((s) => s.id === activeSessionId);
+          if (!keepCurrent) {
+            await loadSessionMessages(list[0].id);
+          }
+        } else {
+          setActiveSessionId(null);
+          setMessages([]);
+          setGenerating(false);
+          setGeneration(null);
+        }
+      } catch (err) {
+        setError(getErrorMessage(err, 'Не удалось загрузить список чатов'));
+      }
+    },
+    [activeSessionId, loadSessionMessages, scope],
+  );
+
   const handleNewChat = useCallback(async () => {
     setError(null);
     try {
@@ -254,6 +284,7 @@ export const AiChatPage: React.FC = () => {
       persistActiveSessionId(created.id);
       setMessages([]);
       setGenerating(false);
+      setGeneration(null);
       textareaRef.current?.focus();
     } catch (err) {
       setError(getErrorMessage(err, 'Не удалось создать чат'));
@@ -414,6 +445,29 @@ export const AiChatPage: React.FC = () => {
             <span>Новый чат</span>
           </button>
 
+          {status?.isAdmin ? (
+            <div className="ai-chat__scope-tabs" role="tablist" aria-label="Фильтр чатов">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={scope === 'mine'}
+                className={`ai-chat__scope-tab ${scope === 'mine' ? 'is-active' : ''}`}
+                onClick={() => void handleScopeChange('mine')}
+              >
+                Мои
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={scope === 'all'}
+                className={`ai-chat__scope-tab ${scope === 'all' ? 'is-active' : ''}`}
+                onClick={() => void handleScopeChange('all')}
+              >
+                Все чаты
+              </button>
+            </div>
+          ) : null}
+
           <div className="ai-chat__sessions">
             {loadingInit ? (
               <div className="ai-chat__sidebar-empty">Загрузка чатов...</div>
@@ -438,9 +492,16 @@ export const AiChatPage: React.FC = () => {
                     }
                   }}
                 >
-                  <div className="ai-chat__session-title" title={s.title}>
-                    {s.isGenerating ? <span className="ai-chat__session-busy" title="AI думает в фоне" /> : null}
-                    <span>{s.title}</span>
+                  <div className="ai-chat__session-info">
+                    <div className="ai-chat__session-title" title={s.title}>
+                      {s.isGenerating ? <span className="ai-chat__session-busy" title="AI думает в фоне" /> : null}
+                      <span>{s.title}</span>
+                    </div>
+                    {scope === 'all' && s.userName ? (
+                      <div className="ai-chat__session-author">
+                        {s.isOwn ? `${s.userName} (вы)` : s.userName}
+                      </div>
+                    ) : null}
                   </div>
                   <button
                     type="button"
@@ -510,7 +571,13 @@ export const AiChatPage: React.FC = () => {
                       {renderFormattedText(msg.content)}
                     </div>
                     <div className="ai-chat__msg-meta">
-                      <span>{msg.role === 'user' ? 'Вы' : msg.model || 'Gemini'}</span>
+                      <span>
+                        {msg.role === 'user'
+                          ? isReadOnlyForeignChat && activeSession?.userName
+                            ? activeSession.userName
+                            : 'Вы'
+                          : msg.model || 'Gemini'}
+                      </span>
                       <span>{formatTime(msg.createdAt)}</span>
                     </div>
                   </div>
@@ -531,7 +598,7 @@ export const AiChatPage: React.FC = () => {
                       Можно закрыть вкладку — ответ сохранится в этом чате
                     </div>
                   </div>
-                  {generating ? (
+                  {generating && !isReadOnlyForeignChat ? (
                     <button
                       type="button"
                       className="ai-chat__cancel-btn"
@@ -547,31 +614,38 @@ export const AiChatPage: React.FC = () => {
             <div ref={messagesEndRef} />
           </div>
 
-          <form
-            className="ai-chat__composer"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void handleSend();
-            }}
-          >
-            <textarea
-              ref={textareaRef}
-              className="ai-chat__input"
-              rows={2}
-              placeholder="Например: клиент хочет 1000 визиток по лучшей цене, двусторонние, плотная бумага..."
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={handleKeyDown}
-              disabled={isBusy}
-            />
-            <button
-              type="submit"
-              className="ai-chat__send-btn"
-              disabled={isBusy || !input.trim()}
+          {isReadOnlyForeignChat ? (
+            <div className="ai-chat__readonly-bar">
+              Просмотр чата сотрудника <strong>{activeSession?.userName || 'пользователя'}</strong> (только чтение).
+              Чтобы задать свой вопрос, нажмите «Новый чат» слева.
+            </div>
+          ) : (
+            <form
+              className="ai-chat__composer"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleSend();
+              }}
             >
-              {isBusy ? 'Думаю...' : 'Отправить'}
-            </button>
-          </form>
+              <textarea
+                ref={textareaRef}
+                className="ai-chat__input"
+                rows={2}
+                placeholder="Например: клиент хочет 1000 визиток по лучшей цене, двусторонние, плотная бумага..."
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={handleKeyDown}
+                disabled={isBusy}
+              />
+              <button
+                type="submit"
+                className="ai-chat__send-btn"
+                disabled={isBusy || !input.trim()}
+              >
+                {isBusy ? 'Думаю...' : 'Отправить'}
+              </button>
+            </form>
+          )}
         </section>
       </div>
     </AdminPageLayout>

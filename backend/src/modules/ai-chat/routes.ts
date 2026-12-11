@@ -33,13 +33,14 @@ function parseSessionId(raw: string): number {
 }
 
 router.get('/status', asyncHandler(async (req: AuthenticatedRequest, res) => {
-  await requireActor(req)
-  res.json(AiChatService.getStatus())
+  const actor = await requireActor(req)
+  res.json(AiChatService.getStatus(actor))
 }))
 
 router.get('/sessions', asyncHandler(async (req: AuthenticatedRequest, res) => {
   const actor = await requireActor(req)
-  const items = await AiChatService.listSessions(actor)
+  const scope = req.query.scope === 'all' ? 'all' : 'mine'
+  const items = await AiChatService.listSessions(actor, scope)
   res.json({ items })
 }))
 
