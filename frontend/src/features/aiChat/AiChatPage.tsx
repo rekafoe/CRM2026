@@ -15,6 +15,9 @@ import {
 } from './aiChatApi';
 import './aiChat.css';
 
+const ACTIVE_SESSION_STORAGE_KEY = 'crmAiChatActiveSessionId';
+const POLL_INTERVAL_MS = 1500;
+
 const STARTER_PROMPTS = [
   'Клиент хочет 1000 визиток по лучшей цене, двусторонние, плотная бумага. Какие параметры уточнить и какие варианты цены есть?',
   'Какие типы цен и сроки производства сейчас активны в CRM?',
@@ -72,10 +75,23 @@ export const AiChatPage: React.FC = () => {
   const [loadingInit, setLoadingInit] = useState(true);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [sending, setSending] = useState(false);
+  const [generating, setGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const isBusy = sending || generating;
+
+  const persistActiveSessionId = useCallback((id: number | null) => {
+    try {
+      if (id != null) {
+        localStorage.setItem(ACTIVE_SESSION_STORAGE_KEY, String(id));
+      } else {
+        localStorage.removeItem(ACTIVE_SESSION_STORAGE_KEY);
+      }
+    } catch {}
+  }, []);
 
   const scrollToBottom = useCallback(() => {
     requestAnimationFrame(() => {
@@ -83,20 +99,34 @@ export const AiChatPage: React.FC = () => {
     });
   }, []);
 
-  const loadSessionMessages = useCallback(async (sessionId: number) => {
-    setLoadingMessages(true);
-    setError(null);
+  const loadSessionMessages = useCallback(async (sessionId: number, silent = false) => {
+    if (!silent) {
+      setLoadingMessages(true);
+      setError(null);
+    }
     try {
       const res = await getAiChatSession(sessionId);
       setMessages(res.data.messages ?? []);
       setActiveSessionId(sessionId);
-      scrollToBottom();
+      persistActiveSessionId(sessionId);
+      setGenerating(Boolean(res.data.generating));
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === sessionId
+            ? { ...s, ...res.data.session, isGenerating: Boolean(res.data.generating) }
+            : s,
+        ),
+      );
+      if (res.data.lastError) {
+        setError(res.data.lastError);
+      }
+      if (!silent) scrollToBottom();
     } catch (err) {
-      setError(getErrorMessage(err, 'Не удалось загрузить переписку'));
+      if (!silent) setError(getErrorMessage(err, 'Не удалось загрузить переписку'));
     } finally {
-      setLoadingMessages(false);
+      if (!silent) setLoadingMessages(false);
     }
-  }, [scrollToBottom]);
+  }, [persistActiveSessionId, scrollToBottom]);
 
   useEffect(() => {
     let cancelled = false;
@@ -113,7 +143,15 @@ export const AiChatPage: React.FC = () => {
         const list = sessionsRes.data.items ?? [];
         setSessions(list);
         if (list.length > 0) {
-          await loadSessionMessages(list[0].id);
+          let initialId = list[0].id;
+          try {
+            const savedRaw = localStorage.getItem(ACTIVE_SESSION_STORAGE_KEY);
+            const savedId = savedRaw ? Number(savedRaw) : NaN;
+            if (Number.isInteger(savedId) && list.some((s) => s.id === savedId)) {
+              initialId = savedId;
+            }
+          } catch {}
+          await loadSessionMessages(initialId);
         }
       } catch (err) {
         if (!cancelled) setError(getErrorMessage(err, 'Не удалось инициализировать AI Chat'));
@@ -127,6 +165,45 @@ export const AiChatPage: React.FC = () => {
     };
   }, [loadSessionMessages]);
 
+  // Фоновый опрос активной сессии, пока Gemini думает на сервере (работает даже после возврата на вкладку)
+  useEffect(() => {
+    if (!generating || activeSessionId == null) return;
+    let cancelled = false;
+    const sessionId = activeSessionId;
+    const timer = window.setInterval(() => {
+      if (cancelled) return;
+      void getAiChatSession(sessionId)
+        .then((res) => {
+          if (cancelled) return;
+          setMessages((prev) => {
+            const next = res.data.messages ?? [];
+            if (next.length !== prev.length) scrollToBottom();
+            return next;
+          });
+          const stillGenerating = Boolean(res.data.generating);
+          setGenerating(stillGenerating);
+          setSessions((prev) =>
+            prev.map((s) =>
+              s.id === sessionId
+                ? { ...s, ...res.data.session, isGenerating: stillGenerating }
+                : s,
+            ),
+          );
+          if (!stillGenerating && res.data.lastError) {
+            setError(res.data.lastError);
+          }
+        })
+        .catch(() => {
+          // Сетевой сбой при опросе — попробуем на следующем тике
+        });
+    }, POLL_INTERVAL_MS);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [activeSessionId, generating, scrollToBottom]);
+
   const handleNewChat = useCallback(async () => {
     setError(null);
     try {
@@ -134,12 +211,14 @@ export const AiChatPage: React.FC = () => {
       const created = res.data;
       setSessions((prev) => [created, ...prev]);
       setActiveSessionId(created.id);
+      persistActiveSessionId(created.id);
       setMessages([]);
+      setGenerating(false);
       textareaRef.current?.focus();
     } catch (err) {
       setError(getErrorMessage(err, 'Не удалось создать чат'));
     }
-  }, []);
+  }, [persistActiveSessionId]);
 
   const handleDeleteSession = useCallback(
     async (e: React.MouseEvent, sessionId: number) => {
@@ -150,10 +229,12 @@ export const AiChatPage: React.FC = () => {
         setSessions((prev) => {
           const next = prev.filter((s) => s.id !== sessionId);
           if (activeSessionId === sessionId) {
+            setGenerating(false);
             if (next.length > 0) {
               void loadSessionMessages(next[0].id);
             } else {
               setActiveSessionId(null);
+              persistActiveSessionId(null);
               setMessages([]);
             }
           }
@@ -163,13 +244,13 @@ export const AiChatPage: React.FC = () => {
         setError(getErrorMessage(err, 'Не удалось удалить чат'));
       }
     },
-    [activeSessionId, loadSessionMessages],
+    [activeSessionId, loadSessionMessages, persistActiveSessionId],
   );
 
   const handleSend = useCallback(
     async (overrideText?: string) => {
       const text = (overrideText ?? input).trim();
-      if (!text || sending) return;
+      if (!text || isBusy) return;
 
       setError(null);
       setSending(true);
@@ -181,6 +262,7 @@ export const AiChatPage: React.FC = () => {
           targetSessionId = createdRes.data.id;
           setSessions((prev) => [createdRes.data, ...prev]);
           setActiveSessionId(targetSessionId);
+          persistActiveSessionId(targetSessionId);
         }
 
         const optimisticUserMsg: AiChatMessage = {
@@ -197,17 +279,17 @@ export const AiChatPage: React.FC = () => {
         scrollToBottom();
 
         const res = await sendAiChatMessage(targetSessionId, text);
-        const { session: updatedSession, userMessage, assistantMessage } = res.data;
+        const { session: updatedSession, userMessage, generating: isGen } = res.data;
 
         setMessages((prev) => [
           ...prev.filter((m) => m.id !== optimisticUserMsg.id),
           userMessage,
-          assistantMessage,
         ]);
         setSessions((prev) => {
           const others = prev.filter((s) => s.id !== updatedSession.id);
-          return [updatedSession, ...others];
+          return [{ ...updatedSession, isGenerating: isGen }, ...others];
         });
+        setGenerating(Boolean(isGen));
         scrollToBottom();
       } catch (err) {
         setMessages((prev) => prev.filter((m) => m.id > 0));
@@ -217,7 +299,7 @@ export const AiChatPage: React.FC = () => {
         textareaRef.current?.focus();
       }
     },
-    [activeSessionId, input, scrollToBottom, sending],
+    [activeSessionId, input, isBusy, persistActiveSessionId, scrollToBottom],
   );
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -307,7 +389,8 @@ export const AiChatPage: React.FC = () => {
                   }}
                 >
                   <div className="ai-chat__session-title" title={s.title}>
-                    {s.title}
+                    {s.isGenerating ? <span className="ai-chat__session-busy" title="AI думает в фоне" /> : null}
+                    <span>{s.title}</span>
                   </div>
                   <button
                     type="button"
@@ -345,7 +428,7 @@ export const AiChatPage: React.FC = () => {
                       type="button"
                       className="ai-chat__starter-btn"
                       onClick={() => void handleSend(prompt)}
-                      disabled={sending}
+                      disabled={isBusy}
                     >
                       {prompt}
                     </button>
@@ -385,11 +468,11 @@ export const AiChatPage: React.FC = () => {
               ))
             )}
 
-            {sending ? (
+            {isBusy ? (
               <div className="ai-chat__msg ai-chat__msg--assistant">
                 <div className="ai-chat__msg-bubble ai-chat__thinking">
                   <span className="ai-chat__dot-pulse" />
-                  <span>Gemini проверяет каталог и считает цены в CRM...</span>
+                  <span>Gemini проверяет каталог и считает цены в CRM (можно закрыть вкладку — ответ сохранится)...</span>
                 </div>
               </div>
             ) : null}
@@ -411,14 +494,14 @@ export const AiChatPage: React.FC = () => {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
-              disabled={sending}
+              disabled={isBusy}
             />
             <button
               type="submit"
               className="ai-chat__send-btn"
-              disabled={sending || !input.trim()}
+              disabled={isBusy || !input.trim()}
             >
-              {sending ? 'Думаю...' : 'Отправить'}
+              {isBusy ? 'Думаю...' : 'Отправить'}
             </button>
           </form>
         </section>

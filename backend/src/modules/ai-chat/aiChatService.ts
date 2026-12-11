@@ -40,6 +40,28 @@ export class AiChatError extends Error {
   }
 }
 
+interface ActiveGenerationState {
+  startedAt: number
+}
+
+const activeGenerations = new Map<number, ActiveGenerationState>()
+const recentGenerationErrors = new Map<number, { message: string; at: number }>()
+const RECENT_ERROR_TTL_MS = 10 * 60 * 1000
+
+function isSessionGenerating(sessionId: number): boolean {
+  return activeGenerations.has(sessionId)
+}
+
+function getRecentGenerationError(sessionId: number): string | null {
+  const entry = recentGenerationErrors.get(sessionId)
+  if (!entry) return null
+  if (Date.now() - entry.at > RECENT_ERROR_TTL_MS) {
+    recentGenerationErrors.delete(sessionId)
+    return null
+  }
+  return entry.message
+}
+
 function getGeminiConfig(): { apiKey: string; model: string; thinkingLevel: string; baseUrl: string } {
   const apiKey = String(process.env.GEMINI_API_KEY || '').trim()
   const model = String(process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim() || DEFAULT_GEMINI_MODEL
@@ -190,7 +212,10 @@ export class AiChatService {
        LIMIT 50`,
       [actor.id],
     )
-    return rows.map(mapSession)
+    return rows.map((row) => ({
+      ...mapSession(row),
+      isGenerating: isSessionGenerating(Number(row.id)),
+    }))
   }
 
   static async createSession(actor: AiChatActor, title?: string): Promise<AiChatSession> {
@@ -206,7 +231,10 @@ export class AiChatService {
     return mapSession(row)
   }
 
-  static async getSession(actor: AiChatActor, sessionId: number): Promise<{ session: AiChatSession; messages: AiChatMessage[] }> {
+  static async getSession(
+    actor: AiChatActor,
+    sessionId: number,
+  ): Promise<{ session: AiChatSession; messages: AiChatMessage[]; generating: boolean; lastError: string | null }> {
     const db = await getDb()
     const row = await db.get<any>(
       'SELECT * FROM ai_chat_sessions WHERE id = ? AND user_id = ?',
@@ -218,9 +246,12 @@ export class AiChatService {
       'SELECT * FROM ai_chat_messages WHERE session_id = ? ORDER BY id ASC',
       [sessionId],
     )
+    const generating = isSessionGenerating(sessionId)
     return {
-      session: mapSession(row),
+      session: { ...mapSession(row), isGenerating: generating },
       messages: msgRows.map(mapMessage),
+      generating,
+      lastError: generating ? null : getRecentGenerationError(sessionId),
     }
   }
 
@@ -231,13 +262,114 @@ export class AiChatService {
       [sessionId, actor.id],
     )
     if (!res.changes) throw new AiChatError(404, 'Сессия AI-чата не найдена')
+    activeGenerations.delete(sessionId)
+    recentGenerationErrors.delete(sessionId)
+  }
+
+  private static async runBackgroundGeneration(
+    sessionId: number,
+    cfg: { apiKey: string; model: string; thinkingLevel: string; baseUrl: string },
+  ): Promise<void> {
+    try {
+      const db = await getDb()
+      const historyRows = await db.all<any[]>(
+        `SELECT role, content FROM ai_chat_messages
+         WHERE session_id = ?
+         ORDER BY id DESC
+         LIMIT ?`,
+        [sessionId, MAX_HISTORY_MESSAGES],
+      )
+      historyRows.reverse()
+
+      const contents: GeminiContent[] = historyRows.map((m) => ({
+        role: m.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: String(m.content || '') }],
+      }))
+
+      const toolTraces: AiChatToolTrace[] = []
+      let finalAssistantText = ''
+      let usedModel = cfg.model
+
+      for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+        const { parts, usedModel: roundModel } = await callGeminiGenerateContent(contents, cfg)
+        usedModel = roundModel
+
+        const functionCalls = parts.filter((p) => p.functionCall && p.functionCall.name)
+        const visibleTextParts = parts
+          .filter((p) => typeof p.text === 'string' && !p.thought)
+          .map((p) => p.text as string)
+
+        if (functionCalls.length === 0) {
+          finalAssistantText = visibleTextParts.join('\n').trim()
+          break
+        }
+
+        contents.push({
+          role: 'model',
+          parts,
+        })
+
+        const functionResponses: GeminiPart[] = []
+        for (const callPart of functionCalls) {
+          const fc = callPart.functionCall!
+          const executed = await executeCrmTool(fc.name, fc.args)
+          toolTraces.push({
+            name: fc.name,
+            args: fc.args && typeof fc.args === 'object' ? fc.args : {},
+            ok: executed.ok,
+            summary: executed.summary,
+          })
+          functionResponses.push({
+            functionResponse: {
+              name: fc.name,
+              response: { result: executed.result },
+            },
+          })
+        }
+
+        contents.push({
+          role: 'user',
+          parts: functionResponses,
+        })
+      }
+
+      if (!finalAssistantText) {
+        finalAssistantText = 'Не удалось сформировать ответ. Попробуйте уточнить запрос.'
+      }
+
+      // Проверяем, что сессию не удалили пока модель думала
+      const stillExists = await db.get<{ id: number }>('SELECT id FROM ai_chat_sessions WHERE id = ?', [sessionId])
+      if (!stillExists) return
+
+      await db.run(
+        `INSERT INTO ai_chat_messages (session_id, role, content, tool_calls_json, model, created_at)
+         VALUES (?, 'assistant', ?, ?, ?, datetime('now'))`,
+        [
+          sessionId,
+          finalAssistantText,
+          toolTraces.length > 0 ? JSON.stringify(toolTraces) : null,
+          usedModel.startsWith('gemini-4-') ? `${usedModel} (${cfg.thinkingLevel})` : usedModel,
+        ],
+      )
+      await db.run(
+        `UPDATE ai_chat_sessions SET updated_at = datetime('now'), model = ? WHERE id = ?`,
+        [usedModel, sessionId],
+      )
+      recentGenerationErrors.delete(sessionId)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Ошибка при обращении к Gemini API'
+      logger.error('Background AI chat generation failed', { sessionId, error: message })
+      recentGenerationErrors.set(sessionId, { message, at: Date.now() })
+    } finally {
+      activeGenerations.delete(sessionId)
+    }
   }
 
   static async sendMessage(
     actor: AiChatActor,
     sessionId: number,
     rawText: unknown,
-  ): Promise<{ session: AiChatSession; userMessage: AiChatMessage; assistantMessage: AiChatMessage }> {
+  ): Promise<{ session: AiChatSession; userMessage: AiChatMessage; generating: boolean }> {
     const text = String(rawText ?? '').trim()
     if (!text) throw new AiChatError(400, 'Введите сообщение')
     if (text.length > MESSAGE_MAX_LEN) {
@@ -250,6 +382,10 @@ export class AiChatService {
         503,
         'GEMINI_API_KEY не настроен на сервере. Добавьте переменную GEMINI_API_KEY в backend/.env и перезапустите backend.',
       )
+    }
+
+    if (isSessionGenerating(sessionId)) {
+      throw new AiChatError(409, 'Ассистент ещё готовит ответ в этом чате. Дождитесь завершения.')
     }
 
     const db = await getDb()
@@ -273,96 +409,20 @@ export class AiChatService {
         `UPDATE ai_chat_sessions SET title = ?, updated_at = datetime('now') WHERE id = ?`,
         [autoTitle, sessionId],
       )
+    } else {
+      await db.run(`UPDATE ai_chat_sessions SET updated_at = datetime('now') WHERE id = ?`, [sessionId])
     }
 
-    const historyRows = await db.all<any[]>(
-      `SELECT role, content FROM ai_chat_messages
-       WHERE session_id = ?
-       ORDER BY id DESC
-       LIMIT ?`,
-      [sessionId, MAX_HISTORY_MESSAGES],
-    )
-    historyRows.reverse()
-
-    const contents: GeminiContent[] = historyRows.map((m) => ({
-      role: m.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: String(m.content || '') }],
-    }))
-
-    const toolTraces: AiChatToolTrace[] = []
-    let finalAssistantText = ''
-    let usedModel = cfg.model
-
-    for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-      const { parts, usedModel: roundModel } = await callGeminiGenerateContent(contents, cfg)
-      usedModel = roundModel
-
-      const functionCalls = parts.filter((p) => p.functionCall && p.functionCall.name)
-      const visibleTextParts = parts
-        .filter((p) => typeof p.text === 'string' && !p.thought)
-        .map((p) => p.text as string)
-
-      if (functionCalls.length === 0) {
-        finalAssistantText = visibleTextParts.join('\n').trim()
-        break
-      }
-
-      // Добавляем ход модели с вызовами функций
-      contents.push({
-        role: 'model',
-        parts,
-      })
-
-      const functionResponses: GeminiPart[] = []
-      for (const callPart of functionCalls) {
-        const fc = callPart.functionCall!
-        const executed = await executeCrmTool(fc.name, fc.args)
-        toolTraces.push({
-          name: fc.name,
-          args: fc.args && typeof fc.args === 'object' ? fc.args : {},
-          ok: executed.ok,
-          summary: executed.summary,
-        })
-        functionResponses.push({
-          functionResponse: {
-            name: fc.name,
-            response: { result: executed.result },
-          },
-        })
-      }
-
-      contents.push({
-        role: 'user',
-        parts: functionResponses,
-      })
-    }
-
-    if (!finalAssistantText) {
-      finalAssistantText = 'Не удалось сформировать ответ. Попробуйте уточнить запрос.'
-    }
-
-    const assistantInsert = await db.run(
-      `INSERT INTO ai_chat_messages (session_id, role, content, tool_calls_json, model, created_at)
-       VALUES (?, 'assistant', ?, ?, ?, datetime('now'))`,
-      [
-        sessionId,
-        finalAssistantText,
-        toolTraces.length > 0 ? JSON.stringify(toolTraces) : null,
-        usedModel.startsWith('gemini-4-') ? `${usedModel} (${cfg.thinkingLevel})` : usedModel,
-      ],
-    )
-    await db.run(
-      `UPDATE ai_chat_sessions SET updated_at = datetime('now'), model = ? WHERE id = ?`,
-      [usedModel, sessionId],
-    )
+    recentGenerationErrors.delete(sessionId)
+    activeGenerations.set(sessionId, { startedAt: Date.now() })
+    void this.runBackgroundGeneration(sessionId, cfg)
 
     const updatedSession = await db.get<any>('SELECT * FROM ai_chat_sessions WHERE id = ?', [sessionId])
-    const assistantMsgRow = await db.get<any>('SELECT * FROM ai_chat_messages WHERE id = ?', [(assistantInsert as any).lastID])
 
     return {
-      session: mapSession(updatedSession),
+      session: { ...mapSession(updatedSession), isGenerating: true },
       userMessage: mapMessage(userMsgRow),
-      assistantMessage: mapMessage(assistantMsgRow),
+      generating: true,
     }
   }
 }

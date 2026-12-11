@@ -15,6 +15,7 @@ export interface AiChatSession {
   createdAt: string;
   updatedAt: string;
   messageCount?: number;
+  isGenerating?: boolean;
 }
 
 export interface AiChatMessage {
@@ -42,7 +43,12 @@ export const createAiChatSession = (title?: string) =>
   api.post<AiChatSession>('/ai-chat/sessions', title ? { title } : {});
 
 export const getAiChatSession = (sessionId: number) =>
-  api.get<{ session: AiChatSession; messages: AiChatMessage[] }>(`/ai-chat/sessions/${sessionId}`);
+  api.get<{
+    session: AiChatSession;
+    messages: AiChatMessage[];
+    generating: boolean;
+    lastError?: string | null;
+  }>(`/ai-chat/sessions/${sessionId}`);
 
 export const deleteAiChatSession = (sessionId: number) =>
   api.delete<void>(`/ai-chat/sessions/${sessionId}`);
@@ -51,5 +57,5 @@ export const sendAiChatMessage = (sessionId: number, text: string) =>
   api.post<{
     session: AiChatSession;
     userMessage: AiChatMessage;
-    assistantMessage: AiChatMessage;
-  }>(`/ai-chat/sessions/${sessionId}/messages`, { text }, { timeout: 120000 });
+    generating: boolean;
+  }>(`/ai-chat/sessions/${sessionId}/messages`, { text });

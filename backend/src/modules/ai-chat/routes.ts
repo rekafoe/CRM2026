@@ -65,7 +65,7 @@ router.delete('/sessions/:id', asyncHandler(async (req: AuthenticatedRequest, re
 router.post('/sessions/:id/messages', aiChatMessageLimit, asyncHandler(async (req: AuthenticatedRequest, res) => {
   const actor = await requireActor(req)
   const result = await AiChatService.sendMessage(actor, parseSessionId(req.params.id), req.body?.text)
-  res.status(201).json(result)
+  res.status(202).json(result)
 }))
 
 export default router

@@ -15,6 +15,7 @@ export interface AiChatSession {
   createdAt: string
   updatedAt: string
   messageCount?: number
+  isGenerating?: boolean
 }
 
 export interface AiChatMessage {
