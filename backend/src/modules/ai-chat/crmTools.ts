@@ -77,7 +77,7 @@ export const CRM_TOOL_DECLARATIONS: GeminiFunctionDeclaration[] = [
         configuration: {
           type: 'OBJECT',
           description:
-            'Конфигурация параметров продукта из get_product_schema: size_id, type_id, trim_size ({width, height}), material_id, base_material_id, print_technology, print_color_mode (color|bw), print_sides_mode (single|duplex|duplex_bw_back), sides (1|2), cutting (boolean), pages (integer), finishing ([{service_id, variant_id?, price_unit?, units_per_item?}]).',
+            'Конфигурация параметров продукта из get_product_schema: size_id, type_id, trim_size ({width, height}), material_id, base_material_id, print_technology, print_color_mode (color|bw), print_sides_mode (single|duplex|duplex_bw_back), sides (1|2), cutting (boolean — ОБЯЗАТЕЛЬНО ставь true для листовой продукции с резкой: визитки, листовки, флаеры, открытки, бирки, сертификаты, если не указано "без резки" и не используется плоттерная резка), pages (integer), finishing ([{service_id, variant_id?, price_unit?, units_per_item?}]).',
         },
         priceTypes: {
           type: 'ARRAY',
@@ -335,6 +335,7 @@ async function execGetProductSchema(args: Record<string, unknown>) {
       ? simplified.types.map((t: any) => ({
           type_id: t.id,
           name: t.name,
+          plotter_enabled: simplified.typeConfigs?.[String(t.id)]?.plotter?.enabled === true,
           sizes: Array.isArray(simplified.typeConfigs?.[String(t.id)]?.sizes)
             ? simplified.typeConfigs[String(t.id)].sizes.map(summarizeSize)
             : [],
@@ -450,8 +451,12 @@ async function execCalculatePriceMatrix(args: Record<string, unknown>) {
         quantity: res.quantity,
         finalPrice: res.finalPrice,
         pricePerUnit: res.pricePerUnit,
+        materialCost: res.materialCost,
+        operationsCost: res.operationsCost,
         sheetsNeeded: res.sheetsNeeded,
         itemsPerSheet: res.itemsPerSheet,
+        cutsPerSheet: res.cutsPerSheet,
+        cuttingIncluded: Boolean((baseConfig as any).cutting === true || res.operations.some((o) => o.operationType === 'cut')),
         materials: res.materials.map((m) => ({
           name: m.materialName,
           quantity: m.quantity,
