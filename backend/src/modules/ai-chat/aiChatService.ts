@@ -3,8 +3,9 @@ import { logger } from '../../utils/logger'
 import { CRM_TOOL_DECLARATIONS, executeCrmTool } from './crmTools'
 import type { AiChatActor, AiChatMessage, AiChatSession, AiChatStatus, AiChatToolTrace } from './types'
 
-const DEFAULT_GEMINI_MODEL = 'gemini-4-neon'
+const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen'
 const DEFAULT_THINKING_LEVEL = 'medium'
+const FREE_TIER_FALLBACK_MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']
 const MAX_TOOL_ROUNDS = 8
 const MAX_HISTORY_MESSAGES = 30
 const MESSAGE_MAX_LEN = 8000
@@ -96,52 +97,73 @@ interface GeminiContent {
 async function callGeminiGenerateContent(
   contents: GeminiContent[],
   cfg: { apiKey: string; model: string; thinkingLevel: string; baseUrl: string },
-): Promise<{ parts: GeminiPart[]; rawError?: string }> {
-  const url = `${cfg.baseUrl}/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`
+): Promise<{ parts: GeminiPart[]; usedModel: string }> {
+  const candidates = [
+    cfg.model,
+    ...FREE_TIER_FALLBACK_MODELS.filter((m) => m !== cfg.model),
+  ]
 
-  const body: Record<string, unknown> = {
-    systemInstruction: {
-      parts: [{ text: SYSTEM_INSTRUCTION }],
-    },
-    contents,
-    tools: [
-      {
-        functionDeclarations: CRM_TOOL_DECLARATIONS,
-      },
-    ],
-    generationConfig: {
-      thinkingConfig: {
-        thinkingLevel: cfg.thinkingLevel,
-      },
+  let lastError: AiChatError | null = null
+
+  for (const modelName of candidates) {
+    const url = `${cfg.baseUrl}/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`
+
+    const generationConfig: Record<string, unknown> = {
       maxOutputTokens: 16384,
-    },
-  }
+    }
+    if (modelName.startsWith('gemini-4-')) {
+      generationConfig.thinkingConfig = {
+        thinkingLevel: cfg.thinkingLevel,
+      }
+    }
 
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  })
+    const body: Record<string, unknown> = {
+      systemInstruction: {
+        parts: [{ text: SYSTEM_INSTRUCTION }],
+      },
+      contents,
+      tools: [
+        {
+          functionDeclarations: CRM_TOOL_DECLARATIONS,
+        },
+      ],
+      generationConfig,
+    }
 
-  const rawText = await response.text()
-  let data: any = null
-  try {
-    data = JSON.parse(rawText)
-  } catch {
-    // non-json error
-  }
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    })
 
-  if (!response.ok) {
+    const rawText = await response.text()
+    let data: any = null
+    try {
+      data = JSON.parse(rawText)
+    } catch {
+      // non-json error
+    }
+
+    if (response.ok) {
+      const parts: GeminiPart[] = data?.candidates?.[0]?.content?.parts ?? []
+      return { parts, usedModel: modelName }
+    }
+
     const errMessage = data?.error?.message || rawText.slice(0, 300) || `HTTP ${response.status}`
-    logger.error('Gemini API request failed', { status: response.status, model: cfg.model, errMessage })
-    throw new AiChatError(
-      response.status === 401 || response.status === 403 ? 502 : 502,
-      `Ошибка Gemini API (${cfg.model}): ${errMessage}`,
-    )
+    logger.warn('Gemini API request failed', { status: response.status, model: modelName, errMessage })
+    lastError = new AiChatError(502, `Ошибка Gemini API (${modelName}): ${errMessage}`)
+
+    const isQuotaOrNotFound =
+      response.status === 429 ||
+      response.status === 404 ||
+      /limit:\s*0|quota exceeded|not found/i.test(errMessage)
+
+    if (!isQuotaOrNotFound) {
+      throw lastError
+    }
   }
 
-  const parts: GeminiPart[] = data?.candidates?.[0]?.content?.parts ?? []
-  return { parts }
+  throw lastError ?? new AiChatError(502, 'Не удалось получить ответ от Gemini API')
 }
 
 export class AiChatService {
@@ -266,9 +288,11 @@ export class AiChatService {
 
     const toolTraces: AiChatToolTrace[] = []
     let finalAssistantText = ''
+    let usedModel = cfg.model
 
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-      const { parts } = await callGeminiGenerateContent(contents, cfg)
+      const { parts, usedModel: roundModel } = await callGeminiGenerateContent(contents, cfg)
+      usedModel = roundModel
 
       const functionCalls = parts.filter((p) => p.functionCall && p.functionCall.name)
       const visibleTextParts = parts
@@ -321,12 +345,12 @@ export class AiChatService {
         sessionId,
         finalAssistantText,
         toolTraces.length > 0 ? JSON.stringify(toolTraces) : null,
-        `${cfg.model} (${cfg.thinkingLevel})`,
+        usedModel.startsWith('gemini-4-') ? `${usedModel} (${cfg.thinkingLevel})` : usedModel,
       ],
     )
     await db.run(
       `UPDATE ai_chat_sessions SET updated_at = datetime('now'), model = ? WHERE id = ?`,
-      [cfg.model, sessionId],
+      [usedModel, sessionId],
     )
 
     const updatedSession = await db.get<any>('SELECT * FROM ai_chat_sessions WHERE id = ?', [sessionId])

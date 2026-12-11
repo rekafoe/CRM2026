@@ -229,7 +229,7 @@ export const AiChatPage: React.FC = () => {
 
   const modelBadge = status
     ? `${status.model} · ${status.thinkingLevel}`
-    : 'gemini-4-neon · medium';
+    : 'gemini-4-hydrogen · medium';
 
   return (
     <AdminPageLayout
