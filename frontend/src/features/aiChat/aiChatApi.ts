@@ -7,6 +7,11 @@ export interface AiChatToolTrace {
   summary?: string;
 }
 
+export interface AiChatGenerationProgress {
+  step: string;
+  startedAt: string;
+}
+
 export interface AiChatSession {
   id: number;
   userId: number;
@@ -47,11 +52,15 @@ export const getAiChatSession = (sessionId: number) =>
     session: AiChatSession;
     messages: AiChatMessage[];
     generating: boolean;
+    generation?: AiChatGenerationProgress | null;
     lastError?: string | null;
   }>(`/ai-chat/sessions/${sessionId}`);
 
 export const deleteAiChatSession = (sessionId: number) =>
   api.delete<void>(`/ai-chat/sessions/${sessionId}`);
+
+export const cancelAiChatGeneration = (sessionId: number) =>
+  api.post<{ cancelled: boolean }>(`/ai-chat/sessions/${sessionId}/cancel`);
 
 export const sendAiChatMessage = (sessionId: number, text: string) =>
   api.post<{

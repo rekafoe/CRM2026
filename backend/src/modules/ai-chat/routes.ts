@@ -68,4 +68,10 @@ router.post('/sessions/:id/messages', aiChatMessageLimit, asyncHandler(async (re
   res.status(202).json(result)
 }))
 
+router.post('/sessions/:id/cancel', asyncHandler(async (req: AuthenticatedRequest, res) => {
+  const actor = await requireActor(req)
+  const result = await AiChatService.cancelGeneration(actor, parseSessionId(req.params.id))
+  res.json(result)
+}))
+
 export default router

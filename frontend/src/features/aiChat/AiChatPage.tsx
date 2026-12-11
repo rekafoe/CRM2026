@@ -3,12 +3,14 @@ import { AdminPageLayout } from '../../components/admin/AdminPageLayout';
 import { AppIcon } from '../../components/ui/AppIcon';
 import { getErrorMessage } from '../../utils/errorUtils';
 import {
+  cancelAiChatGeneration,
   createAiChatSession,
   deleteAiChatSession,
   getAiChatSession,
   getAiChatStatus,
   listAiChatSessions,
   sendAiChatMessage,
+  type AiChatGenerationProgress,
   type AiChatMessage,
   type AiChatSession,
   type AiChatStatus,
@@ -76,6 +78,9 @@ export const AiChatPage: React.FC = () => {
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [sending, setSending] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [generation, setGeneration] = useState<AiChatGenerationProgress | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -110,6 +115,7 @@ export const AiChatPage: React.FC = () => {
       setActiveSessionId(sessionId);
       persistActiveSessionId(sessionId);
       setGenerating(Boolean(res.data.generating));
+      setGeneration(res.data.generation ?? null);
       setSessions((prev) =>
         prev.map((s) =>
           s.id === sessionId
@@ -182,6 +188,7 @@ export const AiChatPage: React.FC = () => {
           });
           const stillGenerating = Boolean(res.data.generating);
           setGenerating(stillGenerating);
+          setGeneration(stillGenerating ? (res.data.generation ?? null) : null);
           setSessions((prev) =>
             prev.map((s) =>
               s.id === sessionId
@@ -203,6 +210,39 @@ export const AiChatPage: React.FC = () => {
       window.clearInterval(timer);
     };
   }, [activeSessionId, generating, scrollToBottom]);
+
+  // Живой секундомер, пока AI думает
+  useEffect(() => {
+    if (!isBusy) {
+      setElapsedSec(0);
+      return;
+    }
+    const baseMs = generation?.startedAt ? new Date(generation.startedAt).getTime() : Date.now();
+    const tick = () => {
+      const diff = Math.max(0, Math.floor((Date.now() - baseMs) / 1000));
+      setElapsedSec(diff);
+    };
+    tick();
+    const timer = window.setInterval(tick, 1000);
+    return () => window.clearInterval(timer);
+  }, [generation?.startedAt, isBusy]);
+
+  const handleCancelGeneration = useCallback(async () => {
+    if (activeSessionId == null || cancelling) return;
+    setCancelling(true);
+    try {
+      await cancelAiChatGeneration(activeSessionId);
+      setGenerating(false);
+      setGeneration(null);
+      setSessions((prev) =>
+        prev.map((s) => (s.id === activeSessionId ? { ...s, isGenerating: false } : s)),
+      );
+    } catch (err) {
+      setError(getErrorMessage(err, 'Не удалось остановить генерацию'));
+    } finally {
+      setCancelling(false);
+    }
+  }, [activeSessionId, cancelling]);
 
   const handleNewChat = useCallback(async () => {
     setError(null);
@@ -290,10 +330,20 @@ export const AiChatPage: React.FC = () => {
           return [{ ...updatedSession, isGenerating: isGen }, ...others];
         });
         setGenerating(Boolean(isGen));
+        setGeneration(
+          isGen
+            ? { step: 'Анализирую запрос в Gemini...', startedAt: new Date().toISOString() }
+            : null,
+        );
         scrollToBottom();
-      } catch (err) {
+      } catch (err: any) {
         setMessages((prev) => prev.filter((m) => m.id > 0));
-        setError(getErrorMessage(err, 'Ошибка при обращении к Gemini API'));
+        if (err?.response?.status === 409 && targetSessionId != null) {
+          setGenerating(true);
+          void loadSessionMessages(targetSessionId, true);
+        } else {
+          setError(getErrorMessage(err, 'Ошибка при обращении к Gemini API'));
+        }
       } finally {
         setSending(false);
         textareaRef.current?.focus();
@@ -472,7 +522,25 @@ export const AiChatPage: React.FC = () => {
               <div className="ai-chat__msg ai-chat__msg--assistant">
                 <div className="ai-chat__msg-bubble ai-chat__thinking">
                   <span className="ai-chat__dot-pulse" />
-                  <span>Gemini проверяет каталог и считает цены в CRM (можно закрыть вкладку — ответ сохранится)...</span>
+                  <div className="ai-chat__thinking-body">
+                    <div className="ai-chat__thinking-step">
+                      {generation?.step || 'Gemini анализирует запрос...'}
+                      <span className="ai-chat__thinking-timer"> · {elapsedSec} сек</span>
+                    </div>
+                    <div className="ai-chat__thinking-hint">
+                      Можно закрыть вкладку — ответ сохранится в этом чате
+                    </div>
+                  </div>
+                  {generating ? (
+                    <button
+                      type="button"
+                      className="ai-chat__cancel-btn"
+                      onClick={() => void handleCancelGeneration()}
+                      disabled={cancelling}
+                    >
+                      {cancelling ? 'Стоп...' : 'Остановить'}
+                    </button>
+                  ) : null}
                 </div>
               </div>
             ) : null}

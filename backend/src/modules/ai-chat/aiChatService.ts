@@ -1,7 +1,14 @@
 import { getDb } from '../../db'
 import { logger } from '../../utils/logger'
 import { CRM_TOOL_DECLARATIONS, executeCrmTool } from './crmTools'
-import type { AiChatActor, AiChatMessage, AiChatSession, AiChatStatus, AiChatToolTrace } from './types'
+import type {
+  AiChatActor,
+  AiChatGenerationProgress,
+  AiChatMessage,
+  AiChatSession,
+  AiChatStatus,
+  AiChatToolTrace,
+} from './types'
 
 const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen'
 const DEFAULT_THINKING_LEVEL = 'medium'
@@ -9,6 +16,17 @@ const FREE_TIER_FALLBACK_MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gem
 const MAX_TOOL_ROUNDS = 8
 const MAX_HISTORY_MESSAGES = 30
 const MESSAGE_MAX_LEN = 8000
+const GEMINI_FETCH_TIMEOUT_MS = 60_000
+const MAX_GENERATION_AGE_MS = 3 * 60 * 1000
+
+const TOOL_STEP_LABELS: Record<string, string> = {
+  search_products: 'Ищу продукт в каталоге CRM...',
+  get_product_schema: 'Загружаю параметры и материалы продукта...',
+  list_price_types: 'Проверяю активные тарифы и сроки...',
+  calculate_price_matrix: 'Считаю цены в калькуляторе CRM...',
+  get_popular_order_configs: 'Анализирую похожие прошлые заказы...',
+  search_knowledge_base: 'Ищу правила в базе знаний...',
+}
 
 const SYSTEM_INSTRUCTION = `Ты — встроенный AI-ассистент PrintCore CRM для менеджеров типографии.
 Твоя задача — помогать менеджерам быстро консультироваться по продуктам, уточнять недостающие параметры заказа и делать точные просчёты цен по актуальным данным CRM.
@@ -42,14 +60,42 @@ export class AiChatError extends Error {
 
 interface ActiveGenerationState {
   startedAt: number
+  step: string
+  abortController: AbortController
 }
 
 const activeGenerations = new Map<number, ActiveGenerationState>()
 const recentGenerationErrors = new Map<number, { message: string; at: number }>()
 const RECENT_ERROR_TTL_MS = 10 * 60 * 1000
 
+function getActiveGeneration(sessionId: number): ActiveGenerationState | null {
+  const state = activeGenerations.get(sessionId)
+  if (!state) return null
+  // Защита от вечного зависания: если задача старше 3 минут — принудительно сбрасываем
+  if (Date.now() - state.startedAt > MAX_GENERATION_AGE_MS) {
+    state.abortController.abort()
+    activeGenerations.delete(sessionId)
+    return null
+  }
+  return state
+}
+
 function isSessionGenerating(sessionId: number): boolean {
-  return activeGenerations.has(sessionId)
+  return getActiveGeneration(sessionId) !== null
+}
+
+function getGenerationProgress(sessionId: number): AiChatGenerationProgress | null {
+  const state = getActiveGeneration(sessionId)
+  if (!state) return null
+  return {
+    step: state.step,
+    startedAt: new Date(state.startedAt).toISOString(),
+  }
+}
+
+function updateGenerationStep(sessionId: number, step: string): void {
+  const state = activeGenerations.get(sessionId)
+  if (state) state.step = step
 }
 
 function getRecentGenerationError(sessionId: number): string | null {
@@ -122,6 +168,7 @@ interface GeminiContent {
 async function callGeminiGenerateContent(
   contents: GeminiContent[],
   cfg: { apiKey: string; model: string; thinkingLevel: string; baseUrl: string },
+  parentSignal?: AbortSignal,
 ): Promise<{ parts: GeminiPart[]; usedModel: string }> {
   const candidates = [
     cfg.model,
@@ -131,6 +178,9 @@ async function callGeminiGenerateContent(
   let lastError: AiChatError | null = null
 
   for (const modelName of candidates) {
+    if (parentSignal?.aborted) {
+      throw new AiChatError(499, 'Запрос отменён пользователем')
+    }
     const url = `${cfg.baseUrl}/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(cfg.apiKey)}`
 
     const generationConfig: Record<string, unknown> = {
@@ -155,11 +205,33 @@ async function callGeminiGenerateContent(
       generationConfig,
     }
 
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    })
+    const timeoutController = new AbortController()
+    const timer = setTimeout(() => timeoutController.abort(), GEMINI_FETCH_TIMEOUT_MS)
+    const onParentAbort = () => timeoutController.abort()
+    parentSignal?.addEventListener('abort', onParentAbort, { once: true })
+
+    let response: Response
+    try {
+      response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: timeoutController.signal,
+      })
+    } catch (fetchErr: any) {
+      clearTimeout(timer)
+      parentSignal?.removeEventListener('abort', onParentAbort)
+      if (parentSignal?.aborted) {
+        throw new AiChatError(499, 'Запрос отменён пользователем')
+      }
+      if (fetchErr?.name === 'AbortError') {
+        throw new AiChatError(504, `Таймаут ответа Gemini API (${modelName}, >${Math.round(GEMINI_FETCH_TIMEOUT_MS / 1000)} сек). Попробуйте повторить запрос.`)
+      }
+      throw new AiChatError(502, `Сетевая ошибка Gemini API (${modelName}): ${fetchErr?.message || 'fetch failed'}`)
+    } finally {
+      clearTimeout(timer)
+      parentSignal?.removeEventListener('abort', onParentAbort)
+    }
 
     const rawText = await response.text()
     let data: any = null
@@ -234,7 +306,13 @@ export class AiChatService {
   static async getSession(
     actor: AiChatActor,
     sessionId: number,
-  ): Promise<{ session: AiChatSession; messages: AiChatMessage[]; generating: boolean; lastError: string | null }> {
+  ): Promise<{
+    session: AiChatSession
+    messages: AiChatMessage[]
+    generating: boolean
+    generation: AiChatGenerationProgress | null
+    lastError: string | null
+  }> {
     const db = await getDb()
     const row = await db.get<any>(
       'SELECT * FROM ai_chat_sessions WHERE id = ? AND user_id = ?',
@@ -246,13 +324,31 @@ export class AiChatService {
       'SELECT * FROM ai_chat_messages WHERE session_id = ? ORDER BY id ASC',
       [sessionId],
     )
-    const generating = isSessionGenerating(sessionId)
+    const generation = getGenerationProgress(sessionId)
+    const generating = generation !== null
     return {
       session: { ...mapSession(row), isGenerating: generating },
       messages: msgRows.map(mapMessage),
       generating,
+      generation,
       lastError: generating ? null : getRecentGenerationError(sessionId),
     }
+  }
+
+  static async cancelGeneration(actor: AiChatActor, sessionId: number): Promise<{ cancelled: boolean }> {
+    const db = await getDb()
+    const row = await db.get<any>(
+      'SELECT id FROM ai_chat_sessions WHERE id = ? AND user_id = ?',
+      [sessionId, actor.id],
+    )
+    if (!row) throw new AiChatError(404, 'Сессия AI-чата не найдена')
+
+    const state = activeGenerations.get(sessionId)
+    if (!state) return { cancelled: false }
+    state.abortController.abort()
+    activeGenerations.delete(sessionId)
+    recentGenerationErrors.delete(sessionId)
+    return { cancelled: true }
   }
 
   static async deleteSession(actor: AiChatActor, sessionId: number): Promise<void> {
@@ -262,6 +358,8 @@ export class AiChatService {
       [sessionId, actor.id],
     )
     if (!res.changes) throw new AiChatError(404, 'Сессия AI-чата не найдена')
+    const state = activeGenerations.get(sessionId)
+    if (state) state.abortController.abort()
     activeGenerations.delete(sessionId)
     recentGenerationErrors.delete(sessionId)
   }
@@ -269,6 +367,7 @@ export class AiChatService {
   private static async runBackgroundGeneration(
     sessionId: number,
     cfg: { apiKey: string; model: string; thinkingLevel: string; baseUrl: string },
+    abortController: AbortController,
   ): Promise<void> {
     try {
       const db = await getDb()
@@ -291,7 +390,19 @@ export class AiChatService {
       let usedModel = cfg.model
 
       for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-        const { parts, usedModel: roundModel } = await callGeminiGenerateContent(contents, cfg)
+        if (abortController.signal.aborted) return
+        updateGenerationStep(
+          sessionId,
+          round === 0
+            ? 'Анализирую запрос в Gemini...'
+            : `Анализирую данные CRM и формирую ответ (шаг ${round + 1})...`,
+        )
+
+        const { parts, usedModel: roundModel } = await callGeminiGenerateContent(
+          contents,
+          cfg,
+          abortController.signal,
+        )
         usedModel = roundModel
 
         const functionCalls = parts.filter((p) => p.functionCall && p.functionCall.name)
@@ -311,7 +422,9 @@ export class AiChatService {
 
         const functionResponses: GeminiPart[] = []
         for (const callPart of functionCalls) {
+          if (abortController.signal.aborted) return
           const fc = callPart.functionCall!
+          updateGenerationStep(sessionId, TOOL_STEP_LABELS[fc.name] || `Выполняю ${fc.name}...`)
           const executed = await executeCrmTool(fc.name, fc.args)
           toolTraces.push({
             name: fc.name,
@@ -332,6 +445,8 @@ export class AiChatService {
           parts: functionResponses,
         })
       }
+
+      if (abortController.signal.aborted) return
 
       if (!finalAssistantText) {
         finalAssistantText = 'Не удалось сформировать ответ. Попробуйте уточнить запрос.'
@@ -357,11 +472,14 @@ export class AiChatService {
       )
       recentGenerationErrors.delete(sessionId)
     } catch (err) {
+      if (abortController.signal.aborted) return
       const message = err instanceof Error ? err.message : 'Ошибка при обращении к Gemini API'
       logger.error('Background AI chat generation failed', { sessionId, error: message })
       recentGenerationErrors.set(sessionId, { message, at: Date.now() })
     } finally {
-      activeGenerations.delete(sessionId)
+      if (activeGenerations.get(sessionId)?.abortController === abortController) {
+        activeGenerations.delete(sessionId)
+      }
     }
   }
 
@@ -414,8 +532,14 @@ export class AiChatService {
     }
 
     recentGenerationErrors.delete(sessionId)
-    activeGenerations.set(sessionId, { startedAt: Date.now() })
-    void this.runBackgroundGeneration(sessionId, cfg)
+    const abortController = new AbortController()
+    const startedAt = Date.now()
+    activeGenerations.set(sessionId, {
+      startedAt,
+      step: 'Анализирую запрос в Gemini...',
+      abortController,
+    })
+    void this.runBackgroundGeneration(sessionId, cfg, abortController)
 
     const updatedSession = await db.get<any>('SELECT * FROM ai_chat_sessions WHERE id = ?', [sessionId])
 

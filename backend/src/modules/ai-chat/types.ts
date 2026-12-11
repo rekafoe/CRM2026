@@ -7,6 +7,11 @@ export interface AiChatToolTrace {
   summary?: string
 }
 
+export interface AiChatGenerationProgress {
+  step: string
+  startedAt: string
+}
+
 export interface AiChatSession {
   id: number
   userId: number

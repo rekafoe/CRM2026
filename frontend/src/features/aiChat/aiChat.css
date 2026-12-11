@@ -353,9 +353,51 @@
 .ai-chat__thinking {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   font-size: 13px;
-  color: var(--pc-text-secondary, #475569);
+  color: var(--pc-text, #0f172a);
+}
+
+.ai-chat__thinking-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ai-chat__thinking-step {
+  font-weight: 500;
+}
+
+.ai-chat__thinking-timer {
+  font-weight: 400;
+  color: var(--pc-text-muted, #64748b);
+}
+
+.ai-chat__thinking-hint {
+  font-size: 11.5px;
+  color: var(--pc-text-muted, #64748b);
+}
+
+.ai-chat__cancel-btn {
+  margin-left: 6px;
+  padding: 5px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(220, 38, 38, 0.35);
+  background: rgba(239, 68, 68, 0.08);
+  color: #b91c1c;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ai-chat__cancel-btn:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.16);
+}
+
+.ai-chat__cancel-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .ai-chat__dot-pulse {
