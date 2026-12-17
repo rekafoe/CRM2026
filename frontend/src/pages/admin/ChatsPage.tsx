@@ -1,5 +1,5 @@
 import React, { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { AdminPageLayout } from '../../components/admin/AdminPageLayout';
 import { AppIcon } from '../../components/ui/AppIcon';
 import {
@@ -100,7 +100,6 @@ function scriptPreview(body: string): string {
 }
 
 export const ChatsPage: React.FC = () => {
-  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const requestedId = searchParams.get('chat');
   const [mode, setMode] = useState<'site' | 'team'>(searchParams.get('mode') === 'team' ? 'team' : 'site');
@@ -297,7 +296,7 @@ export const ChatsPage: React.FC = () => {
       title="Чаты"
       description={mode === 'team' ? 'Связь · переписка команды' : 'Связь · сайт и Telegram'}
       icon={<AppIcon name="bell" size="sm" />}
-      onBack={() => navigate(me?.role === 'admin' ? '/adminpanel' : '/')}
+      backTo="/"
       headerExtra={(
         <>
           {mode === 'site' && <span className="chats-count">{unassignedCount} не взят</span>}

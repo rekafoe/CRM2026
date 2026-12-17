@@ -3,7 +3,6 @@ import { useNavigate } from 'react-router-dom';
 import { getCurrentUser } from '../../api';
 import { AdminPageLayout } from '../../components/admin/AdminPageLayout';
 import { AppIcon } from '../../components/ui/AppIcon';
-import { useAdminBack } from '../../hooks/useAdminBack';
 import {
   instagramApi,
   InstagramConfigStatus,
@@ -48,7 +47,6 @@ function formatFullTime(value: string): string {
 
 export const InstagramInboxPage: React.FC = () => {
   const navigate = useNavigate();
-  const goBack = useAdminBack();
 
   const [roleChecked, setRoleChecked] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -287,7 +285,7 @@ export const InstagramInboxPage: React.FC = () => {
       title="Instagram Direct"
       description="Входящие сообщения Instagram аккаунта (только администраторы)."
       icon={<AppIcon name="camera" size="lg" />}
-      onBack={goBack}
+      backTo="/"
       className="ig-inbox-page"
       headerExtra={
         <div className="ig-header-actions">
