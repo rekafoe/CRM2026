@@ -195,7 +195,17 @@ app.use(compressionMiddleware) // Сжатие ответов (не затраг
 app.use(performanceMiddleware) // Мониторинг производительности
 app.use(performanceLoggingMiddleware) // Логирование производительности
 const bodyLimit = process.env.REQUEST_BODY_LIMIT || '2mb'
-app.use(express.json({ limit: bodyLimit }))
+app.use(
+  express.json({
+    limit: bodyLimit,
+    verify: (req, _res, buf) => {
+      // Сохраняем rawBody для проверки подписи Meta/Instagram Webhook (X-Hub-Signature-256)
+      if (req.url && req.url.includes('/webhooks/instagram')) {
+        ;(req as express.Request & { rawBody?: Buffer }).rawBody = buf
+      }
+    },
+  }),
+)
 app.use(express.urlencoded({ extended: true, limit: bodyLimit }))
 
 // Health check (before auth middleware)

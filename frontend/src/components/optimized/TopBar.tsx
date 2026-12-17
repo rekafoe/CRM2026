@@ -4,6 +4,7 @@ import { AppIcon } from '../ui/AppIcon';
 import type { Organization } from '../../api';
 import type { InboxNotification } from '../../api';
 import { getDesignTemplateDeleteRequests } from '../../api';
+import { instagramApi } from '../../services/instagram';
 import { InboxNotifications } from '../notifications/InboxNotifications';
 import {
   CRM_APPEARANCE_EVENT,
@@ -109,10 +110,12 @@ export const TopBar: React.FC<TopBarProps> = ({
   const theme = appearance.theme;
   const density = appearance.density;
   const [pendingDesignDeletes, setPendingDesignDeletes] = React.useState(0);
+  const [instagramUnread, setInstagramUnread] = React.useState(0);
 
   React.useEffect(() => {
     if (!isAdmin) {
       setPendingDesignDeletes(0);
+      setInstagramUnread(0);
       return;
     }
     let cancelled = false;
@@ -123,6 +126,14 @@ export const TopBar: React.FC<TopBarProps> = ({
         })
         .catch(() => {
           if (!cancelled) setPendingDesignDeletes(0);
+        });
+      instagramApi
+        .unreadCount()
+        .then((res) => {
+          if (!cancelled) setInstagramUnread(res.unread ?? 0);
+        })
+        .catch(() => {
+          if (!cancelled) setInstagramUnread(0);
         });
     };
     load();
@@ -265,6 +276,20 @@ export const TopBar: React.FC<TopBarProps> = ({
             >
               <AppIcon name="chart-up" size="sm" />
               <span>Отчёты</span>
+            </button>
+            <button
+              type="button"
+              className={navClass(sectionActive('/adminpanel/instagram'))}
+              onClick={() => navigate('/adminpanel/instagram')}
+              title={instagramUnread > 0 ? `Instagram Direct: ${instagramUnread} непрочитанных` : 'Instagram Direct (только админы)'}
+              aria-label={instagramUnread > 0 ? `Instagram Direct, непрочитанных: ${instagramUnread}` : 'Instagram Direct'}
+              aria-current={sectionActive('/adminpanel/instagram') ? 'page' : undefined}
+            >
+              <AppIcon name="camera" size="sm" />
+              <span>Instagram</span>
+              {instagramUnread > 0 ? (
+                <span className="pc-count-stamp">{instagramUnread > 99 ? '99+' : instagramUnread}</span>
+              ) : null}
             </button>
             <button
               type="button"

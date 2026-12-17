@@ -70,6 +70,8 @@ const PUBLIC_ROUTE_RULES: PublicRouteRule[] = [
   { method: 'GET', path: /^\/api\/printing-technologies$/ },
   // webhooks / website orders
   { method: 'POST', path: /^\/api\/webhooks\/bepaid$/ },
+  { method: 'GET', path: /^\/api\/webhooks\/instagram\/?$/ },
+  { method: 'POST', path: /^\/api\/webhooks\/instagram\/?$/ },
   { method: 'POST', path: /^\/api\/orders\/from-website$/ },
   { method: 'POST', path: /^\/api\/orders\/from-website\/with-files$/ },
   { method: 'POST', path: /^\/api\/orders\/from-website\/[0-9]+\/files$/ },

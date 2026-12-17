@@ -47,6 +47,7 @@ import supportCustomerRoutes from './supportCustomer'
 import supportChatsRoutes from './supportChats'
 import { taskRoutes } from '../modules/tasks'
 import { aiChatRoutes } from '../modules/ai-chat'
+import { instagramRoutes } from '../modules/instagram'
 
 const router = Router()
 
@@ -96,6 +97,7 @@ router.use('/support', supportCustomerRoutes)
 router.use('/chats', supportChatsRoutes)
 router.use('/tasks', taskRoutes)
 router.use('/ai-chat', aiChatRoutes)
+router.use('/instagram', instagramRoutes)
 router.use('/products/:productId/subtype-designs', subtypeDesignsRoutes)
 
 console.log('Routes setup complete')

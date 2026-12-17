@@ -3,8 +3,11 @@ import { asyncHandler } from '../middleware'
 import { getDb } from '../config/database'
 import { hasColumn } from '../utils/tableSchemaCache'
 import { logger } from '../utils/logger'
+import { instagramWebhookRoutes } from '../modules/instagram'
 
 const router = Router()
+
+router.use('/instagram', instagramWebhookRoutes)
 
 type BePaidWebhookBody = {
   payment_id?: string
