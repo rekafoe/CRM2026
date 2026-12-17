@@ -119,7 +119,7 @@ export const TopBar: React.FC<TopBarProps> = ({
       return;
     }
     let cancelled = false;
-    const load = () => {
+    const loadDesigns = () => {
       getDesignTemplateDeleteRequests('pending')
         .then((res) => {
           if (!cancelled) setPendingDesignDeletes(res.data.requests?.length ?? 0);
@@ -127,6 +127,9 @@ export const TopBar: React.FC<TopBarProps> = ({
         .catch(() => {
           if (!cancelled) setPendingDesignDeletes(0);
         });
+    };
+    const loadInstagramUnread = () => {
+      if (document.visibilityState !== 'visible') return;
       instagramApi
         .unreadCount()
         .then((res) => {
@@ -136,11 +139,20 @@ export const TopBar: React.FC<TopBarProps> = ({
           if (!cancelled) setInstagramUnread(0);
         });
     };
-    load();
-    window.addEventListener('focus', load);
+    const onFocus = () => {
+      loadDesigns();
+      loadInstagramUnread();
+    };
+    loadDesigns();
+    loadInstagramUnread();
+    const igTimer = window.setInterval(loadInstagramUnread, 10000);
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', loadInstagramUnread);
     return () => {
       cancelled = true;
-      window.removeEventListener('focus', load);
+      window.clearInterval(igTimer);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', loadInstagramUnread);
     };
   }, [isAdmin]);
 
