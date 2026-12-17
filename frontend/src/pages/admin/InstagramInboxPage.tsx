@@ -192,7 +192,11 @@ export const InstagramInboxPage: React.FC = () => {
     try {
       const res = await instagramApi.sendMessage(selected.id, draft.trim());
       setDraft('');
-      setMessages((prev) => [...prev, res.message]);
+      setMessages((prev) =>
+        prev.some((m) => m.id === res.message.id)
+          ? prev.map((m) => (m.id === res.message.id ? res.message : m))
+          : [...prev, res.message],
+      );
       setConversations((prev) =>
         prev.map((c) => (c.id === res.conversation.id ? res.conversation : c)),
       );

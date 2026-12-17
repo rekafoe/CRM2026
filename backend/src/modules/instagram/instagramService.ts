@@ -300,6 +300,33 @@ export class InstagramService {
       customerIgId,
     )
 
+    // Дедупликация echo-вебхука для сообщения, только что отправленного из CRM
+    if (isEcho && conversation && text.trim()) {
+      const recentCrmOut = await db.get<{ id: number; ig_message_id: string | null }>(
+        `SELECT id, ig_message_id
+         FROM instagram_messages
+         WHERE conversation_id = ?
+           AND direction = 'out'
+           AND is_echo = 0
+           AND text = ?
+           AND julianday('now') - julianday(created_at) < (30.0 / 86400.0)
+         ORDER BY id DESC
+         LIMIT 1`,
+        conversation.id,
+        text,
+      )
+      if (recentCrmOut) {
+        if (igMessageId && !recentCrmOut.ig_message_id) {
+          await db.run(
+            'UPDATE instagram_messages SET ig_message_id = ? WHERE id = ?',
+            igMessageId,
+            recentCrmOut.id,
+          )
+        }
+        return false
+      }
+    }
+
     if (!conversation) {
       const insert = await db.run(
         `INSERT INTO instagram_conversations (
@@ -550,19 +577,62 @@ export class InstagramService {
 
     const nowIso = new Date().toISOString()
     const preview = text.slice(0, 180)
-    const insert = await db.run(
-      `INSERT INTO instagram_messages (
-        conversation_id, ig_message_id, direction, sender_id, sender_name,
-        message_type, text, is_echo, sent_by_user_id, created_at
-      ) VALUES (?, ?, 'out', ?, ?, 'text', ?, 0, ?, ?)`,
-      conversationId,
-      igMessageId,
-      String(adminUser.id),
-      adminUser.name,
-      text,
-      adminUser.id,
-      nowIso,
-    )
+
+    // Если echo-вебхук от Meta успел прийти раньше ответа POST /messages — обновляем его вместо дубля
+    let existingEcho = igMessageId
+      ? await db.get<MessageRow>(
+          'SELECT * FROM instagram_messages WHERE ig_message_id = ?',
+          igMessageId,
+        )
+      : undefined
+    if (!existingEcho) {
+      existingEcho = await db.get<MessageRow>(
+        `SELECT * FROM instagram_messages
+         WHERE conversation_id = ?
+           AND direction = 'out'
+           AND is_echo = 1
+           AND text = ?
+           AND julianday('now') - julianday(created_at) < (30.0 / 86400.0)
+         ORDER BY id DESC
+         LIMIT 1`,
+        conversationId,
+        text,
+      )
+    }
+
+    let messageId: number
+    if (existingEcho) {
+      await db.run(
+        `UPDATE instagram_messages
+         SET ig_message_id = COALESCE(ig_message_id, ?),
+             sender_id = ?,
+             sender_name = ?,
+             is_echo = 0,
+             sent_by_user_id = ?
+         WHERE id = ?`,
+        igMessageId,
+        String(adminUser.id),
+        adminUser.name,
+        adminUser.id,
+        existingEcho.id,
+      )
+      messageId = existingEcho.id
+    } else {
+      const insert = await db.run(
+        `INSERT INTO instagram_messages (
+          conversation_id, ig_message_id, direction, sender_id, sender_name,
+          message_type, text, is_echo, sent_by_user_id, created_at
+        ) VALUES (?, ?, 'out', ?, ?, 'text', ?, 0, ?, ?)`,
+        conversationId,
+        igMessageId,
+        String(adminUser.id),
+        adminUser.name,
+        text,
+        adminUser.id,
+        nowIso,
+      )
+      messageId = Number(insert.lastID)
+    }
 
     await db.run(
       `UPDATE instagram_conversations
@@ -582,7 +652,7 @@ export class InstagramService {
     )
     const createdMsg = await db.get<MessageRow>(
       'SELECT * FROM instagram_messages WHERE id = ?',
-      insert.lastID,
+      messageId,
     )
 
     return {
