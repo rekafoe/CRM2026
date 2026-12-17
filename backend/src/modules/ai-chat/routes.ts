@@ -15,6 +15,9 @@ const aiChatMessageLimit = rateLimiter.middleware({
 
 async function requireActor(req: AuthenticatedRequest): Promise<AiChatActor> {
   if (!req.user) throw new AiChatError(401, 'Нужна авторизация')
+  if (req.user.role !== 'admin') {
+    throw new AiChatError(403, 'AI Chat временно доступен только администраторам')
+  }
   const db = await getDb()
   const row = await db.get<{ name?: string }>('SELECT name FROM users WHERE id = ?', [req.user.id])
   return {

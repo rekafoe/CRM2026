@@ -266,20 +266,20 @@ export const TopBar: React.FC<TopBarProps> = ({
               <AppIcon name="chart-up" size="sm" />
               <span>Отчёты</span>
             </button>
+            <button
+              type="button"
+              className={navClass(sectionActive('/ai-chat'))}
+              onClick={() => navigate('/ai-chat')}
+              title="AI Chat (beta) — просчёт заказов через Gemini"
+              aria-label="AI Chat beta"
+              aria-current={sectionActive('/ai-chat') ? 'page' : undefined}
+            >
+              <AppIcon name="sparkles" size="sm" />
+              <span>AI Chat</span>
+              <span className="pc-beta-stamp">beta</span>
+            </button>
           </>
         ) : null}
-        <button
-          type="button"
-          className={navClass(sectionActive('/ai-chat'))}
-          onClick={() => navigate('/ai-chat')}
-          title="AI Chat (beta) — просчёт заказов через Gemini"
-          aria-label="AI Chat beta"
-          aria-current={sectionActive('/ai-chat') ? 'page' : undefined}
-        >
-          <AppIcon name="sparkles" size="sm" />
-          <span>AI Chat</span>
-          <span className="pc-beta-stamp">beta</span>
-        </button>
       </nav>
 
       <div className="pc-topbar__tools">

@@ -88,6 +88,12 @@ function RequireAuth({ children }: { children: JSX.Element }) {
   return children;
 }
 
+function RequireAdmin({ children }: { children: JSX.Element }) {
+  const role = typeof window !== 'undefined' ? localStorage.getItem(APP_CONFIG.storage.role) : null;
+  if (role !== 'admin') return <Navigate to="/" replace />;
+  return children;
+}
+
 function OrderPoolPageWrapper() {
   const [user, setUser] = React.useState<{ id: number; name: string; role: string } | null>(null);
   const [loading, setLoading] = React.useState(true);
@@ -156,7 +162,7 @@ root.render(
           />
           <Route path="/order-pool" element={<RequireAuth><OrderPoolPageWrapper /></RequireAuth>} />
           <Route path="/tasks" element={<RequireAuth><React.Suspense fallback={<LoadingFallback />}><LazyTasksPage /></React.Suspense></RequireAuth>} />
-          <Route path="/ai-chat" element={<RequireAuth><React.Suspense fallback={<LoadingFallback />}><LazyAiChatPage /></React.Suspense></RequireAuth>} />
+          <Route path="/ai-chat" element={<RequireAuth><RequireAdmin><React.Suspense fallback={<LoadingFallback />}><LazyAiChatPage /></React.Suspense></RequireAdmin></RequireAuth>} />
           <Route path="/knowledge" element={<RequireAuth><React.Suspense fallback={<LoadingFallback />}><LazyKnowledgeCatalogPage /></React.Suspense></RequireAuth>} />
           <Route path="/knowledge/new" element={<RequireAuth><React.Suspense fallback={<LoadingFallback />}><LazyKnowledgeEditorPage /></React.Suspense></RequireAuth>} />
           <Route path="/knowledge/articles/:id" element={<RequireAuth><React.Suspense fallback={<LoadingFallback />}><LazyKnowledgeArticlePage /></React.Suspense></RequireAuth>} />
