@@ -60,7 +60,7 @@ export interface MetaWebhookAttachment {
 export interface MetaWebhookMessagingEvent {
   sender?: { id?: string }
   recipient?: { id?: string }
-  timestamp?: number
+  timestamp?: number | string
   message?: {
     mid?: string
     text?: string
@@ -78,10 +78,16 @@ export interface MetaWebhookMessagingEvent {
   }
 }
 
+export interface MetaWebhookChange {
+  field?: string
+  value?: MetaWebhookMessagingEvent
+}
+
 export interface MetaWebhookEntry {
   id?: string
   time?: number
   messaging?: MetaWebhookMessagingEvent[]
+  changes?: MetaWebhookChange[]
 }
 
 export interface MetaWebhookPayload {

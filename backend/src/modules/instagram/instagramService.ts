@@ -152,9 +152,14 @@ function buildPreview(text: string, messageType: string, attachments: InstagramA
   return '[Сообщение]'
 }
 
-function toIsoTimestamp(ms?: number): string {
-  const date = typeof ms === 'number' && Number.isFinite(ms) && ms > 0 ? new Date(ms) : new Date()
-  return date.toISOString()
+function toIsoTimestamp(raw?: number | string): string {
+  const num = typeof raw === 'string' ? Number(raw) : raw
+  if (typeof num === 'number' && Number.isFinite(num) && num > 0) {
+    // Meta может присылать Unix timestamp в секундах (10 цифр) или миллисекундах (13 цифр)
+    const ms = num < 1e12 ? num * 1000 : num
+    return new Date(ms).toISOString()
+  }
+  return new Date().toISOString()
 }
 
 export class InstagramService {
@@ -211,8 +216,18 @@ export class InstagramService {
 
     let processed = 0
     for (const entry of payload.entry) {
-      const accountId = entry.id ? String(entry.id) : getAccountId() || null
-      const events = Array.isArray(entry.messaging) ? entry.messaging : []
+      const accountId = entry.id && String(entry.id) !== '0' ? String(entry.id) : getAccountId() || null
+      const events: MetaWebhookMessagingEvent[] = []
+      if (Array.isArray(entry.messaging)) {
+        events.push(...entry.messaging)
+      }
+      if (Array.isArray(entry.changes)) {
+        for (const change of entry.changes) {
+          if (change?.field === 'messages' && change.value) {
+            events.push(change.value)
+          }
+        }
+      }
       for (const event of events) {
         const ok = await this.processMessagingEvent(event, accountId)
         if (ok) processed += 1
