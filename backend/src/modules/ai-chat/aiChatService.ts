@@ -20,9 +20,43 @@ const MAX_TOOL_ROUNDS = 8
 const MAX_HISTORY_MESSAGES = 30
 const MESSAGE_MAX_LEN = 8000
 const GEMINI_FETCH_TIMEOUT_MS = 45_000
+const GEMINI_FALLBACK_FAST_TIMEOUT_MS = 20_000
+const MODEL_COOLDOWN_MS = 5 * 60 * 1000
 const GEMINI_DRAFT_FETCH_TIMEOUT_MS = 15_000
 const DRAFT_FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen']
 const MAX_GENERATION_AGE_MS = 3 * 60 * 1000
+
+const modelCooldownUntil = new Map<string, number>()
+
+function isModelOnCooldown(modelName: string): boolean {
+  const until = modelCooldownUntil.get(modelName)
+  if (!until) return false
+  if (Date.now() >= until) {
+    modelCooldownUntil.delete(modelName)
+    return false
+  }
+  return true
+}
+
+function markModelCooldown(modelName: string, reason: string): void {
+  const until = Date.now() + MODEL_COOLDOWN_MS
+  modelCooldownUntil.set(modelName, until)
+  logger.warn('Gemini model placed on cooldown', {
+    model: modelName,
+    cooldownMs: MODEL_COOLDOWN_MS,
+    reason,
+  })
+}
+
+function sortCandidatesByCooldown(candidates: string[]): string[] {
+  const healthy: string[] = []
+  const cooled: string[] = []
+  for (const m of candidates) {
+    if (isModelOnCooldown(m)) cooled.push(m)
+    else healthy.push(m)
+  }
+  return [...healthy, ...cooled]
+}
 
 const TOOL_STEP_LABELS: Record<string, string> = {
   search_products: 'Ищу продукт в каталоге CRM...',
@@ -220,17 +254,22 @@ async function callGeminiGenerateContent(
   systemInstruction: string = SYSTEM_INSTRUCTION,
   options?: { timeoutMs?: number; fallbackModels?: string[] },
 ): Promise<{ parts: GeminiPart[]; usedModel: string }> {
-  const candidates = options?.fallbackModels
+  const rawCandidates = options?.fallbackModels
     ? [...new Set(options.fallbackModels)]
     : [
         cfg.model,
         ...FREE_TIER_FALLBACK_MODELS.filter((m) => m !== cfg.model),
       ]
-  const fetchTimeoutMs = options?.timeoutMs ?? GEMINI_FETCH_TIMEOUT_MS
+  const candidates = sortCandidatesByCooldown(rawCandidates)
 
   let lastError: AiChatError | null = null
 
-  for (const modelName of candidates) {
+  for (let i = 0; i < candidates.length; i++) {
+    const modelName = candidates[i]
+    const hasFallback = i < candidates.length - 1
+    const fetchTimeoutMs =
+      options?.timeoutMs ?? (hasFallback ? GEMINI_FALLBACK_FAST_TIMEOUT_MS : GEMINI_FETCH_TIMEOUT_MS)
+
     if (parentSignal?.aborted) {
       throw new AiChatError(499, 'Запрос отменён пользователем')
     }
@@ -287,9 +326,11 @@ async function callGeminiGenerateContent(
           504,
           `Таймаут ответа Gemini API (${modelName}, >${Math.round(fetchTimeoutMs / 1000)} сек). Попробуйте повторить запрос.`,
         )
+        markModelCooldown(modelName, `timeout_${fetchTimeoutMs}ms`)
         logger.warn('Gemini API request timed out, trying fallback model if available', {
           model: modelName,
           timeoutMs: fetchTimeoutMs,
+          hasFallback,
         })
         lastError = timeoutErr
         continue
@@ -309,6 +350,7 @@ async function callGeminiGenerateContent(
     }
 
     if (response.ok) {
+      modelCooldownUntil.delete(modelName)
       const parts: GeminiPart[] = data?.candidates?.[0]?.content?.parts ?? []
       return { parts, usedModel: modelName }
     }
@@ -328,6 +370,16 @@ async function callGeminiGenerateContent(
 
     if (!shouldFallback) {
       throw lastError
+    }
+    if (
+      response.status === 429 ||
+      response.status === 500 ||
+      response.status === 502 ||
+      response.status === 503 ||
+      response.status === 504 ||
+      /limit:\s*0|quota exceeded|high demand|overloaded|unavailable|try again/i.test(errMessage)
+    ) {
+      markModelCooldown(modelName, `http_${response.status}`)
     }
   }
 
