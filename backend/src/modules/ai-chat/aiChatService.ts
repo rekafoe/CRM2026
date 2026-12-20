@@ -19,7 +19,7 @@ const FREE_TIER_FALLBACK_MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gem
 const MAX_TOOL_ROUNDS = 8
 const MAX_HISTORY_MESSAGES = 30
 const MESSAGE_MAX_LEN = 8000
-const GEMINI_FETCH_TIMEOUT_MS = 60_000
+const GEMINI_FETCH_TIMEOUT_MS = 45_000
 const MAX_GENERATION_AGE_MS = 3 * 60 * 1000
 
 const TOOL_STEP_LABELS: Record<string, string> = {
@@ -234,8 +234,13 @@ async function callGeminiGenerateContent(
       maxOutputTokens: 16384,
     }
     if (modelName.startsWith('gemini-4-')) {
+      // Для gemini-4-hydrogen на Free Tier используем low по умолчанию, чтобы избегать долгих >60с зависаний
+      const effectiveThinkingLevel =
+        modelName === 'gemini-4-hydrogen' && !process.env.GEMINI_HYDROGEN_THINKING_LEVEL
+          ? 'low'
+          : cfg.thinkingLevel
       generationConfig.thinkingConfig = {
-        thinkingLevel: cfg.thinkingLevel,
+        thinkingLevel: effectiveThinkingLevel,
       }
     }
 
@@ -272,7 +277,16 @@ async function callGeminiGenerateContent(
         throw new AiChatError(499, 'Запрос отменён пользователем')
       }
       if (fetchErr?.name === 'AbortError') {
-        throw new AiChatError(504, `Таймаут ответа Gemini API (${modelName}, >${Math.round(GEMINI_FETCH_TIMEOUT_MS / 1000)} сек). Попробуйте повторить запрос.`)
+        const timeoutErr = new AiChatError(
+          504,
+          `Таймаут ответа Gemini API (${modelName}, >${Math.round(GEMINI_FETCH_TIMEOUT_MS / 1000)} сек). Попробуйте повторить запрос.`,
+        )
+        logger.warn('Gemini API request timed out, trying fallback model if available', {
+          model: modelName,
+          timeoutMs: GEMINI_FETCH_TIMEOUT_MS,
+        })
+        lastError = timeoutErr
+        continue
       }
       throw new AiChatError(502, `Сетевая ошибка Gemini API (${modelName}): ${fetchErr?.message || 'fetch failed'}`)
     } finally {
@@ -573,7 +587,7 @@ export class AiChatService {
       if (abortController.signal.aborted) return
       const message = err instanceof Error ? err.message : 'Ошибка при обращении к Gemini API'
       logger.error('Background AI chat generation failed', { sessionId, error: message })
-      recentGenerationErrors.set(sessionId, { message, at: Date.now() })
+      let persisted = false
       try {
         const db = await getDb()
         const stillExists = await db.get<{ id: number }>('SELECT id FROM ai_chat_sessions WHERE id = ?', [sessionId])
@@ -591,9 +605,13 @@ export class AiChatService {
             `UPDATE ai_chat_sessions SET updated_at = datetime('now') WHERE id = ?`,
             [sessionId],
           )
+          persisted = true
         }
       } catch (persistErr) {
         logger.error('Failed to persist AI chat error message', { sessionId, error: persistErr })
+      }
+      if (!persisted) {
+        recentGenerationErrors.set(sessionId, { message, at: Date.now() })
       }
     } finally {
       if (activeGenerations.get(sessionId)?.abortController === abortController) {
