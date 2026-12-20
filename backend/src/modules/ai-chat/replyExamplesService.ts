@@ -374,6 +374,17 @@ export class AiReplyExamplesService {
       }
     }
 
+    if (/(через\s+сайт|на\s+сайте)/i.test(operatorReply) && !/printcore\.by/i.test(operatorReply)) {
+      conflicts.push({
+        targetId: 'policy-v2-site-url',
+        targetDbId: null,
+        targetTitle: 'Регламент PrintCore v2 (ссылка на сайт)',
+        severity: 'medium',
+        reason: 'В ответе упоминается оформление через сайт, но не указан адрес printcore.by.',
+        suggestion: 'Добавьте адрес сайта printcore.by (или ссылку на нужный раздел).',
+      })
+    }
+
     // 2. Собираем похожие одобренные эталоны из БД + статического каталога
     await ensureTable()
     const db = await getDb()
