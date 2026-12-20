@@ -82,6 +82,22 @@ export interface AiReplyExampleRecord {
   updatedAt: string;
 }
 
+export interface AiReplyConflictItem {
+  targetId: string;
+  targetDbId: number | null;
+  targetTitle: string;
+  severity: 'high' | 'medium';
+  reason: string;
+  suggestion: string;
+}
+
+export interface AiReplyConflictCheckResult {
+  hasConflict: boolean;
+  checkedAgainstCount: number;
+  usedAiCheck: boolean;
+  conflicts: AiReplyConflictItem[];
+}
+
 function extractError(error: unknown): string {
   if (error && typeof error === 'object') {
     const anyErr = error as { response?: { data?: { message?: string; error?: string } }; message?: string };
@@ -136,6 +152,12 @@ export const instagramApi = {
     get<{ items: AiReplyExampleRecord[]; pendingCount: number; approvedCount: number }>(
       status ? `/ai-chat/reply-examples?status=${encodeURIComponent(status)}` : '/ai-chat/reply-examples',
     ),
+  checkReplyExampleConflicts: (payload: {
+    excludeId?: number | null;
+    clientQuestion: string;
+    operatorReply: string;
+    category?: string;
+  }) => post<AiReplyConflictCheckResult>('/ai-chat/reply-examples/check-conflicts', payload),
   saveReplyExample: (payload: {
     conversationId?: number | null;
     clientQuestion: string;
@@ -143,10 +165,11 @@ export const instagramApi = {
     operatorReply: string;
     category?: string;
     status?: 'pending' | 'approved';
+    replaceIds?: number[];
   }) => post<AiReplyExampleRecord>('/ai-chat/reply-examples', { channel: 'instagram', ...payload }),
   updateReplyExample: async (
     id: number,
-    patch: { status?: AiReplyExampleStatus; sanitizedReply?: string; category?: string },
+    patch: { status?: AiReplyExampleStatus; sanitizedReply?: string; category?: string; replaceIds?: number[] },
   ): Promise<AiReplyExampleRecord> => {
     try {
       const res = await apiClient.patch<AiReplyExampleRecord>(`/ai-chat/reply-examples/${id}`, patch);

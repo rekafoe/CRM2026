@@ -112,6 +112,25 @@ router.get('/reply-examples', asyncHandler(async (req: AuthenticatedRequest, res
   res.json(await AiReplyExamplesService.listExamples(status))
 }))
 
+router.post('/reply-examples/check-conflicts', aiChatMessageLimit, asyncHandler(async (req: AuthenticatedRequest, res) => {
+  await requireActor(req)
+  const body = (req.body || {}) as Record<string, unknown>
+  const clientQuestion = typeof body.clientQuestion === 'string' ? body.clientQuestion : ''
+  const operatorReply = typeof body.operatorReply === 'string' ? body.operatorReply : ''
+  if (!clientQuestion.trim() || !operatorReply.trim()) {
+    throw new AiChatError(400, 'Нужны clientQuestion и operatorReply для проверки конфликтов')
+  }
+  const excludeId = body.excludeId != null ? Number(body.excludeId) || null : null
+  const category = typeof body.category === 'string' ? body.category : undefined
+  const result = await AiReplyExamplesService.checkConflicts({
+    excludeId,
+    clientQuestion,
+    operatorReply,
+    category,
+  })
+  res.json(result)
+}))
+
 router.post('/reply-examples', asyncHandler(async (req: AuthenticatedRequest, res) => {
   const actor = await requireActor(req)
   const body = (req.body || {}) as Record<string, unknown>
@@ -120,6 +139,7 @@ router.post('/reply-examples', asyncHandler(async (req: AuthenticatedRequest, re
   if (!clientQuestion.trim() || !operatorReply.trim()) {
     throw new AiChatError(400, 'Нужны clientQuestion и operatorReply')
   }
+  const status = body.status === 'approved' ? 'approved' : 'pending'
   const created = await AiReplyExamplesService.createExample({
     channel: typeof body.channel === 'string' ? body.channel : 'instagram',
     conversationId: body.conversationId != null ? Number(body.conversationId) || null : null,
@@ -128,10 +148,18 @@ router.post('/reply-examples', asyncHandler(async (req: AuthenticatedRequest, re
     clientQuestion,
     aiDraft: typeof body.aiDraft === 'string' ? body.aiDraft : null,
     operatorReply,
-    status: body.status === 'approved' ? 'approved' : 'pending',
+    status,
     notes: typeof body.notes === 'string' ? body.notes : null,
     actorUserId: actor.id,
   })
+  if (status === 'approved' && Array.isArray(body.replaceIds)) {
+    for (const rawId of body.replaceIds) {
+      const oldId = Number(rawId)
+      if (Number.isInteger(oldId) && oldId > 0 && oldId !== created.id) {
+        await AiReplyExamplesService.updateExample(oldId, { status: 'rejected' }, actor.id)
+      }
+    }
+  }
   res.status(201).json(created)
 }))
 
@@ -139,13 +167,14 @@ router.patch('/reply-examples/:id', asyncHandler(async (req: AuthenticatedReques
   const actor = await requireActor(req)
   const id = parseSessionId(req.params.id)
   const body = (req.body || {}) as Record<string, unknown>
+  const nextStatus =
+    body.status === 'pending' || body.status === 'approved' || body.status === 'rejected'
+      ? body.status
+      : undefined
   const updated = await AiReplyExamplesService.updateExample(
     id,
     {
-      status:
-        body.status === 'pending' || body.status === 'approved' || body.status === 'rejected'
-          ? body.status
-          : undefined,
+      status: nextStatus,
       category: typeof body.category === 'string' ? body.category : undefined,
       tags: Array.isArray(body.tags) || typeof body.tags === 'string' ? (body.tags as string[] | string) : undefined,
       sanitizedReply: typeof body.sanitizedReply === 'string' ? body.sanitizedReply : undefined,
@@ -154,6 +183,14 @@ router.patch('/reply-examples/:id', asyncHandler(async (req: AuthenticatedReques
     actor.id,
   )
   if (!updated) throw new AiChatError(404, 'Эталон не найден')
+  if (nextStatus === 'approved' && Array.isArray(body.replaceIds)) {
+    for (const rawId of body.replaceIds) {
+      const oldId = Number(rawId)
+      if (Number.isInteger(oldId) && oldId > 0 && oldId !== id) {
+        await AiReplyExamplesService.updateExample(oldId, { status: 'rejected' }, actor.id)
+      }
+    }
+  }
   res.json(updated)
 }))
 

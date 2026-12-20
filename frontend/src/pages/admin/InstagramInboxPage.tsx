@@ -4,6 +4,7 @@ import { getCurrentUser } from '../../api';
 import { AdminPageLayout } from '../../components/admin/AdminPageLayout';
 import { AppIcon } from '../../components/ui/AppIcon';
 import {
+  AiReplyConflictCheckResult,
   AiReplyExampleRecord,
   instagramApi,
   InstagramAiDraftResult,
@@ -78,6 +79,14 @@ export const InstagramInboxPage: React.FC = () => {
   const [pendingExamplesCount, setPendingExamplesCount] = useState(0);
   const [approvedExamplesCount, setApprovedExamplesCount] = useState(0);
   const [examplesLoading, setExamplesLoading] = useState(false);
+  const [checkingConflictId, setCheckingConflictId] = useState<number | 'composer' | null>(null);
+  const [conflictDialog, setConflictDialog] = useState<{
+    mode: 'composer' | 'approve';
+    exampleId?: number;
+    clientQuestion: string;
+    operatorReply: string;
+    result: AiReplyConflictCheckResult;
+  } | null>(null);
 
   const [setupOpen, setSetupOpen] = useState(false);
   const [copiedWebhook, setCopiedWebhook] = useState(false);
@@ -87,6 +96,7 @@ export const InstagramInboxPage: React.FC = () => {
   const [testSending, setTestSending] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const pollingInFlightRef = useRef(false);
 
   const selected = useMemo(
     () => conversations.find((c) => c.id === selectedId) || null,
@@ -201,16 +211,20 @@ export const InstagramInboxPage: React.FC = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages.length, selectedId]);
 
-  // Фоновое обновление каждые 8 секунд
+  // Фоновое обновление каждые 3 секунды (без перезагрузки страницы и потери черновика)
   useEffect(() => {
     if (!roleChecked || !isAdmin) return;
     const timer = window.setInterval(() => {
-      if (document.visibilityState !== 'visible') return;
-      void loadConversations(true);
+      if (document.visibilityState !== 'visible' || pollingInFlightRef.current) return;
+      pollingInFlightRef.current = true;
+      const tasks: Promise<unknown>[] = [loadConversations(true)];
       if (selectedId) {
-        void loadThread(selectedId, true);
+        tasks.push(loadThread(selectedId, true));
       }
-    }, 8000);
+      void Promise.allSettled(tasks).finally(() => {
+        pollingInFlightRef.current = false;
+      });
+    }, 3000);
     return () => window.clearInterval(timer);
   }, [roleChecked, isAdmin, loadConversations, loadThread, selectedId]);
 
@@ -269,13 +283,10 @@ export const InstagramInboxPage: React.FC = () => {
     }
   };
 
-  const handleSaveAsExample = async () => {
-    if (!selected || !draft.trim() || savingExample) return;
+  const commitSaveAsExample = async (replaceIds?: number[]) => {
+    if (!selected || !draft.trim()) return;
     const lastClientMsg = [...messages].reverse().find((m) => m.direction === 'in' && m.text?.trim());
-    if (!lastClientMsg?.text?.trim()) {
-      setError('В диалоге нет текстового вопроса клиента для сохранения эталона');
-      return;
-    }
+    if (!lastClientMsg?.text?.trim()) return;
     setSavingExample(true);
     setError(null);
     try {
@@ -286,7 +297,9 @@ export const InstagramInboxPage: React.FC = () => {
         operatorReply: draft.trim(),
         category: 'Одобренный ответ',
         status: 'approved',
+        replaceIds,
       });
+      setConflictDialog(null);
       setSavedExampleNotice(true);
       window.setTimeout(() => setSavedExampleNotice(false), 2500);
       void loadExamples(examplesFilter);
@@ -297,9 +310,75 @@ export const InstagramInboxPage: React.FC = () => {
     }
   };
 
-  const handleModerateExample = async (id: number, status: 'approved' | 'rejected') => {
+  const handleSaveAsExample = async () => {
+    if (!selected || !draft.trim() || savingExample || checkingConflictId !== null) return;
+    const lastClientMsg = [...messages].reverse().find((m) => m.direction === 'in' && m.text?.trim());
+    if (!lastClientMsg?.text?.trim()) {
+      setError('В диалоге нет текстового вопроса клиента для сохранения эталона');
+      return;
+    }
+    setCheckingConflictId('composer');
+    setError(null);
     try {
-      await instagramApi.updateReplyExample(id, { status });
+      const check = await instagramApi.checkReplyExampleConflicts({
+        clientQuestion: lastClientMsg.text.trim(),
+        operatorReply: draft.trim(),
+        category: 'Одобренный ответ',
+      });
+      if (check.hasConflict) {
+        setConflictDialog({
+          mode: 'composer',
+          clientQuestion: lastClientMsg.text.trim(),
+          operatorReply: draft.trim(),
+          result: check,
+        });
+        return;
+      }
+      await commitSaveAsExample();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Не удалось проверить эталон на конфликты');
+    } finally {
+      setCheckingConflictId(null);
+    }
+  };
+
+  const handleModerateExample = async (
+    ex: AiReplyExampleRecord,
+    status: 'approved' | 'rejected',
+    skipConflictCheck = false,
+    replaceIds?: number[],
+  ) => {
+    setError(null);
+    if (status === 'approved' && !skipConflictCheck) {
+      setCheckingConflictId(ex.id);
+      try {
+        const check = await instagramApi.checkReplyExampleConflicts({
+          excludeId: ex.id,
+          clientQuestion: ex.clientQuestion,
+          operatorReply: ex.operatorReply,
+          category: ex.category,
+        });
+        if (check.hasConflict) {
+          setConflictDialog({
+            mode: 'approve',
+            exampleId: ex.id,
+            clientQuestion: ex.clientQuestion,
+            operatorReply: ex.operatorReply,
+            result: check,
+          });
+          return;
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Не удалось проверить противоречия');
+        return;
+      } finally {
+        setCheckingConflictId(null);
+      }
+    }
+
+    try {
+      await instagramApi.updateReplyExample(ex.id, { status, replaceIds });
+      setConflictDialog(null);
       await loadExamples(examplesFilter);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Не удалось обновить статус эталона');
@@ -625,15 +704,17 @@ export const InstagramInboxPage: React.FC = () => {
                         type="button"
                         className="ig-btn"
                         onClick={handleSaveAsExample}
-                        disabled={savingExample}
-                        title="Сохранить текущий ответ как одобренный эталон для AI (цены автоматически маскируются)"
+                        disabled={savingExample || checkingConflictId !== null}
+                        title="Проверить на противоречия и сохранить ответ как одобренный эталон для AI"
                       >
                         <AppIcon name="check" size="xs" />
-                        {savedExampleNotice
-                          ? 'Сохранено в эталоны'
-                          : savingExample
-                            ? 'Сохранение...'
-                            : 'В эталоны AI'}
+                        {checkingConflictId === 'composer'
+                          ? 'Проверка конфликтов...'
+                          : savedExampleNotice
+                            ? 'Сохранено в эталоны'
+                            : savingExample
+                              ? 'Сохранение...'
+                              : 'В эталоны AI'}
                       </button>
                       <button
                         type="button"
@@ -766,16 +847,17 @@ export const InstagramInboxPage: React.FC = () => {
                         <button
                           type="button"
                           className="ig-btn ig-btn--primary"
-                          onClick={() => void handleModerateExample(ex.id, 'approved')}
+                          disabled={checkingConflictId === ex.id}
+                          onClick={() => void handleModerateExample(ex, 'approved')}
                         >
-                          Одобрить для AI
+                          {checkingConflictId === ex.id ? 'Проверка конфликтов...' : 'Одобрить для AI'}
                         </button>
                       ) : null}
                       {ex.status === 'pending' ? (
                         <button
                           type="button"
                           className="ig-btn"
-                          onClick={() => void handleModerateExample(ex.id, 'rejected')}
+                          onClick={() => void handleModerateExample(ex, 'rejected', true)}
                         >
                           Отклонить
                         </button>
@@ -792,6 +874,79 @@ export const InstagramInboxPage: React.FC = () => {
                 ))}
               </div>
             )}
+          </div>
+        </div>
+      ) : null}
+
+      {conflictDialog ? (
+        <div className="ig-modal-backdrop" onClick={() => setConflictDialog(null)}>
+          <div className="ig-modal ig-modal--wide" onClick={(e) => e.stopPropagation()}>
+            <div className="ig-modal__header">
+              <h3>Обнаружены противоречия с существующими эталонами</h3>
+              <button type="button" className="ig-btn" onClick={() => setConflictDialog(null)}>
+                Закрыть
+              </button>
+            </div>
+            <div className="ig-conflict-list">
+              {conflictDialog.result.conflicts.map((c, idx) => (
+                <div key={`${c.targetId}-${idx}`} className={`ig-conflict-item is-${c.severity}`}>
+                  <div className="ig-conflict-item__title">
+                    <strong>{c.targetTitle}</strong>
+                    <span className={`ig-conflict-badge is-${c.severity}`}>
+                      {c.severity === 'high' ? 'Сильный конфликт' : 'Замечание'}
+                    </span>
+                  </div>
+                  <div>{c.reason}</div>
+                  {c.suggestion ? (
+                    <div className="ig-conflict-item__suggestion">Рекомендация: {c.suggestion}</div>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+            <div className="ig-example-actions">
+              {(() => {
+                const dbIds = Array.from(
+                  new Set(
+                    conflictDialog.result.conflicts
+                      .map((c) => c.targetDbId)
+                      .filter((id): id is number => id != null && id > 0),
+                  ),
+                );
+                return dbIds.length > 0 ? (
+                  <button
+                    type="button"
+                    className="ig-btn ig-btn--primary"
+                    onClick={() => {
+                      if (conflictDialog.mode === 'composer') {
+                        void commitSaveAsExample(dbIds);
+                      } else if (conflictDialog.exampleId) {
+                        const target = examples.find((e) => e.id === conflictDialog.exampleId);
+                        if (target) void handleModerateExample(target, 'approved', true, dbIds);
+                      }
+                    }}
+                  >
+                    Одобрить новый и заменить старый ({dbIds.length})
+                  </button>
+                ) : null;
+              })()}
+              <button
+                type="button"
+                className="ig-btn"
+                onClick={() => {
+                  if (conflictDialog.mode === 'composer') {
+                    void commitSaveAsExample();
+                  } else if (conflictDialog.exampleId) {
+                    const target = examples.find((e) => e.id === conflictDialog.exampleId);
+                    if (target) void handleModerateExample(target, 'approved', true);
+                  }
+                }}
+              >
+                Одобрить всё равно
+              </button>
+              <button type="button" className="ig-btn" onClick={() => setConflictDialog(null)}>
+                Отмена (исправлю текст)
+              </button>
+            </div>
           </div>
         </div>
       ) : null}

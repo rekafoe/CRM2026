@@ -1,8 +1,24 @@
 import { getDb } from '../../db'
 import { logger } from '../../utils/logger'
-import type { ClientReplyExample } from './replyExamples'
+import { CLIENT_REPLY_EXAMPLES, type ClientReplyExample } from './replyExamples'
 
 export type AiReplyExampleStatus = 'pending' | 'approved' | 'rejected'
+
+export interface AiReplyConflictItem {
+  targetId: string
+  targetDbId: number | null
+  targetTitle: string
+  severity: 'high' | 'medium'
+  reason: string
+  suggestion: string
+}
+
+export interface AiReplyConflictCheckResult {
+  hasConflict: boolean
+  checkedAgainstCount: number
+  usedAiCheck: boolean
+  conflicts: AiReplyConflictItem[]
+}
 
 export interface AiReplyExampleRecord {
   id: number
@@ -286,6 +302,222 @@ export class AiReplyExamplesService {
     } catch (err) {
       logger.warn('Failed to query approved ai_reply_examples', { error: (err as Error).message })
       return []
+    }
+  }
+
+  /**
+   * Проверка нового/редактируемого эталона на противоречия с:
+   * 1) жёсткими правилами регламента v2 (мгновенная детерминированная проверка),
+   * 2) уже одобренными эталонами из БД и базового каталога (семантическая проверка через Gemini).
+   */
+  static async checkConflicts(input: {
+    excludeId?: number | null
+    clientQuestion: string
+    operatorReply: string
+    category?: string
+  }): Promise<AiReplyConflictCheckResult> {
+    const clientQuestion = String(input.clientQuestion || '').trim()
+    const operatorReply = String(input.operatorReply || '').trim()
+    const sanitized = sanitizeReplyPrices(operatorReply)
+
+    const conflicts: AiReplyConflictItem[] = []
+
+    // 1. Быстрые детерминированные проверки на нарушение регламента v2
+    const v2RuleChecks: Array<{ pat: RegExp; reason: string; suggestion: string }> = [
+      {
+        pat: /минимальн\w*\s+заказ[^\n.]{0,20}\b15\s*(р|руб|byn)/i,
+        reason: 'Указан минимальный заказ 15 BYN, но по регламенту v2 минимальный заказ через оператора — 20 BYN.',
+        suggestion: 'Исправьте минимальную сумму заказа на 20 BYN.',
+      },
+      {
+        pat: /односторонн\w*\s+ламинац/i,
+        reason: 'Упоминается односторонняя ламинация — по регламенту v2 в PrintCore оставлена только двухсторонняя ламинация.',
+        suggestion: 'Уберите упоминание односторонней ламинации и предлагайте двухстороннюю.',
+      },
+      {
+        pat: /(двухсторонн|двусторонн)\w*[^\n.]{0,30}(прозрачн|пвх\s*прозрач)/i,
+        reason: 'Упоминается двухсторонняя печать на прозрачном материале — по регламенту v2 прозрачные карты печатаются только с одной стороны.',
+        suggestion: 'Укажите, что на прозрачной основе печать возможна только с одной стороны.',
+      },
+      {
+        pat: /сублимац\w*[^\n.]{0,40}(ваш\w*\s+(футболк|ткан|одежд)|хлопк)/i,
+        reason: 'Упоминается сублимация на ткани/футболке клиента — по регламенту v2 сублимация делается только на нашей белой синтетике (на ткани клиента — DTF или флекс).',
+        suggestion: 'Разделите: сублимация — на нашей футболке, на одежде клиента — DTF или флекс.',
+      },
+      {
+        pat: /(а3|a3)[^\n.]{0,25}на\s+скоб/i,
+        reason: 'Упоминается переплёт формата А3 на скобу — по регламенту v2 А3 на скобу не делается (только металлическая пружина).',
+        suggestion: 'Замените скобу для А3 на металлическую пружину по короткой стороне.',
+      },
+      {
+        pat: /(dtf|дтф)[^\n.]{0,35}(сегодня|завтра|1\s*(день|час)|2-3\s*часа|срочн\w*\s+готов)/i,
+        reason: 'Обещается срочный DTF — по регламенту v2 DTF принимается только несрочно (5–7 дней) без подтверждения производства.',
+        suggestion: 'Укажите стандартный срок DTF (5–7 дней) или предложите сублимацию на нашей футболке.',
+      },
+      {
+        pat: /карандаш/i,
+        reason: 'В клиентском ответе упоминается партнёрский калькулятор «Карандаш» — это внутренняя кухня, которую нельзя показывать клиенту.',
+        suggestion: 'Уберите упоминание «Карандаша» из текста ответа.',
+      },
+    ]
+
+    for (const rule of v2RuleChecks) {
+      if (rule.pat.test(operatorReply)) {
+        conflicts.push({
+          targetId: 'policy-v2',
+          targetDbId: null,
+          targetTitle: 'Регламент PrintCore v2',
+          severity: 'high',
+          reason: rule.reason,
+          suggestion: rule.suggestion,
+        })
+      }
+    }
+
+    // 2. Собираем похожие одобренные эталоны из БД + статического каталога
+    await ensureTable()
+    const db = await getDb()
+    const dbRows = await db.all<any[]>(
+      `SELECT * FROM ai_reply_examples
+       WHERE status = 'approved' AND (? IS NULL OR id != ?)
+       ORDER BY updated_at DESC, id DESC
+       LIMIT 100`,
+      [input.excludeId ?? null, input.excludeId ?? null],
+    )
+
+    const queryTokens = normalize(`${input.category || ''} ${clientQuestion} ${sanitized}`)
+      .split(' ')
+      .filter((t) => t.length >= 3)
+
+    type CandidateTarget = {
+      id: string
+      dbId: number | null
+      title: string
+      question: string
+      reply: string
+      score: number
+    }
+
+    const targets: CandidateTarget[] = []
+    for (const row of dbRows) {
+      const rec = mapRow(row)
+      const hay = normalize(`${rec.category} ${rec.tags.join(' ')} ${rec.clientQuestion} ${rec.sanitizedReply}`)
+      let score = 0
+      for (const tok of queryTokens) {
+        if (hay.includes(tok)) score += 2
+      }
+      targets.push({
+        id: `db-${rec.id}`,
+        dbId: rec.id,
+        title: `Эталон БД #${rec.id} (${rec.category})`,
+        question: rec.clientQuestion,
+        reply: rec.sanitizedReply,
+        score,
+      })
+    }
+
+    for (const st of CLIENT_REPLY_EXAMPLES) {
+      const hay = normalize(`${st.category} ${st.tags.join(' ')} ${st.clientQuestion} ${st.idealReply}`)
+      let score = 0
+      for (const tok of queryTokens) {
+        if (hay.includes(tok)) score += 1
+      }
+      targets.push({
+        id: st.id,
+        dbId: null,
+        title: `Базовый эталон: ${st.category}`,
+        question: st.clientQuestion,
+        reply: st.idealReply,
+        score,
+      })
+    }
+
+    targets.sort((a, b) => b.score - a.score)
+    const topTargets = targets.filter((t) => t.score > 0).slice(0, 6)
+
+    // 3. Семантическая проверка противоречий через Gemini (если есть API-ключ и похожие эталоны)
+    let usedAiCheck = false
+    const apiKey = String(process.env.GEMINI_API_KEY || '').trim()
+    if (apiKey && topTargets.length > 0) {
+      try {
+        const model = String(process.env.GEMINI_MODEL || 'gemini-4-hydrogen').trim() || 'gemini-4-hydrogen'
+        const baseUrl = String(process.env.GEMINI_API_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/$/, '')
+        const url = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`
+
+        const prompt = `Ты — аудитор базы знаний типографии PrintCore.
+Проверь, противоречит ли НОВЫЙ эталон ответа клиенту уже СУЩЕСТВУЮЩИМ одобренным эталонам.
+Считай противоречием ТОЛЬКО реальные конфликты правил, сроков, условий оплаты/доставки, скидок, технологий печати или ограничений (например: разный срок готовности для одного продукта, разные условия предоплаты/доставки, один говорит «делаем», другой «не делаем», или конфликт по формату/материалу).
+НЕ считай противоречием различия в вежливости, порядке фраз или плейсхолдерах [цена из CRM].
+
+НОВЫЙ ЭТАЛОН:
+Вопрос клиента: ${clientQuestion}
+Ответ: ${sanitized}
+
+СУЩЕСТВУЮЩИЕ ОДОБРЕННЫЕ ЭТАЛОНЫ:
+${topTargets
+  .map((t) => `[${t.id}] ${t.title}\nВопрос: ${t.question}\nОтвет: ${t.reply}`)
+  .join('\n\n---\n\n')}
+
+Верни СТРОГО валидный JSON без markdown-обёртки:
+{"conflicts":[{"targetId":"id из списка выше","severity":"high|medium","reason":"кратко суть противоречия (1-2 предложения)","suggestion":"что сделать модератору"}]}
+Если противоречий нет, верни {"conflicts":[]}.`
+
+        const controller = new AbortController()
+        const timer = setTimeout(() => controller.abort(), 20_000)
+        try {
+          const resp = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              contents: [{ role: 'user', parts: [{ text: prompt }] }],
+              generationConfig: {
+                responseMimeType: 'application/json',
+                maxOutputTokens: 2048,
+              },
+            }),
+            signal: controller.signal,
+          })
+          if (resp.ok) {
+            const data: any = await resp.json()
+            const raw = (data?.candidates?.[0]?.content?.parts || [])
+              .filter((p: any) => typeof p?.text === 'string' && !p?.thought)
+              .map((p: any) => p.text)
+              .join('')
+              .trim()
+            const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
+            const parsed = JSON.parse(cleaned)
+            usedAiCheck = true
+            if (Array.isArray(parsed?.conflicts)) {
+              const targetMap = new Map(topTargets.map((t) => [t.id, t]))
+              for (const c of parsed.conflicts) {
+                const tid = String(c?.targetId || '')
+                const target = targetMap.get(tid)
+                const reason = String(c?.reason || '').trim()
+                if (!reason) continue
+                conflicts.push({
+                  targetId: tid || 'unknown',
+                  targetDbId: target?.dbId ?? null,
+                  targetTitle: target?.title || tid || 'Существующий эталон',
+                  severity: c?.severity === 'medium' ? 'medium' : 'high',
+                  reason,
+                  suggestion: String(c?.suggestion || 'Проверьте оба эталона и при необходимости замените старый.').trim(),
+                })
+              }
+            }
+          }
+        } finally {
+          clearTimeout(timer)
+        }
+      } catch (err) {
+        logger.warn('Semantic conflict check skipped/failed', { error: (err as Error).message })
+      }
+    }
+
+    return {
+      hasConflict: conflicts.length > 0,
+      checkedAgainstCount: topTargets.length,
+      usedAiCheck,
+      conflicts,
     }
   }
 }
