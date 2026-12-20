@@ -20,6 +20,8 @@ const MAX_TOOL_ROUNDS = 8
 const MAX_HISTORY_MESSAGES = 30
 const MESSAGE_MAX_LEN = 8000
 const GEMINI_FETCH_TIMEOUT_MS = 45_000
+const GEMINI_DRAFT_FETCH_TIMEOUT_MS = 15_000
+const DRAFT_FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen']
 const MAX_GENERATION_AGE_MS = 3 * 60 * 1000
 
 const TOOL_STEP_LABELS: Record<string, string> = {
@@ -216,11 +218,15 @@ async function callGeminiGenerateContent(
   cfg: { apiKey: string; model: string; thinkingLevel: string; baseUrl: string },
   parentSignal?: AbortSignal,
   systemInstruction: string = SYSTEM_INSTRUCTION,
+  options?: { timeoutMs?: number; fallbackModels?: string[] },
 ): Promise<{ parts: GeminiPart[]; usedModel: string }> {
-  const candidates = [
-    cfg.model,
-    ...FREE_TIER_FALLBACK_MODELS.filter((m) => m !== cfg.model),
-  ]
+  const candidates = options?.fallbackModels
+    ? [...new Set(options.fallbackModels)]
+    : [
+        cfg.model,
+        ...FREE_TIER_FALLBACK_MODELS.filter((m) => m !== cfg.model),
+      ]
+  const fetchTimeoutMs = options?.timeoutMs ?? GEMINI_FETCH_TIMEOUT_MS
 
   let lastError: AiChatError | null = null
 
@@ -258,7 +264,7 @@ async function callGeminiGenerateContent(
     }
 
     const timeoutController = new AbortController()
-    const timer = setTimeout(() => timeoutController.abort(), GEMINI_FETCH_TIMEOUT_MS)
+    const timer = setTimeout(() => timeoutController.abort(), fetchTimeoutMs)
     const onParentAbort = () => timeoutController.abort()
     parentSignal?.addEventListener('abort', onParentAbort, { once: true })
 
@@ -279,11 +285,11 @@ async function callGeminiGenerateContent(
       if (fetchErr?.name === 'AbortError') {
         const timeoutErr = new AiChatError(
           504,
-          `Таймаут ответа Gemini API (${modelName}, >${Math.round(GEMINI_FETCH_TIMEOUT_MS / 1000)} сек). Попробуйте повторить запрос.`,
+          `Таймаут ответа Gemini API (${modelName}, >${Math.round(fetchTimeoutMs / 1000)} сек). Попробуйте повторить запрос.`,
         )
         logger.warn('Gemini API request timed out, trying fallback model if available', {
           model: modelName,
-          timeoutMs: GEMINI_FETCH_TIMEOUT_MS,
+          timeoutMs: fetchTimeoutMs,
         })
         lastError = timeoutErr
         continue
@@ -738,12 +744,18 @@ export class AiChatService {
     let finalText = ''
     let usedModel = cfg.model
 
+    const preferredDraftModel = String(process.env.GEMINI_DRAFT_MODEL || '').trim()
+    const draftModels = preferredDraftModel
+      ? [preferredDraftModel, ...DRAFT_FALLBACK_MODELS.filter((m) => m !== preferredDraftModel)]
+      : DRAFT_FALLBACK_MODELS
+
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
       const { parts, usedModel: roundModel } = await callGeminiGenerateContent(
         contents,
         cfg,
         undefined,
         systemPrompt,
+        { timeoutMs: GEMINI_DRAFT_FETCH_TIMEOUT_MS, fallbackModels: draftModels },
       )
       usedModel = roundModel
 
