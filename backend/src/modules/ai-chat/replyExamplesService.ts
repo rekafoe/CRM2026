@@ -435,16 +435,19 @@ export class AiReplyExamplesService {
     targets.sort((a, b) => b.score - a.score)
     const topTargets = targets.filter((t) => t.score > 0).slice(0, 6)
 
-    // 3. Семантическая проверка противоречий через Gemini (если есть API-ключ и похожие эталоны)
+    // 3. Семантическая проверка противоречий через Gemini (быстрая модель первой + короткий таймаут 8с)
     let usedAiCheck = false
     const apiKey = String(process.env.GEMINI_API_KEY || '').trim()
     if (apiKey && topTargets.length > 0) {
-      try {
-        const model = String(process.env.GEMINI_MODEL || 'gemini-4-hydrogen').trim() || 'gemini-4-hydrogen'
-        const baseUrl = String(process.env.GEMINI_API_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/$/, '')
-        const url = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`
+      const baseUrl = String(process.env.GEMINI_API_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/$/, '')
+      const preferredModel = String(process.env.GEMINI_DRAFT_MODEL || '').trim()
+      const candidateModels = [...new Set([
+        ...(preferredModel ? [preferredModel] : []),
+        'gemini-3.5-flash-lite',
+        'gemini-3.8-flash',
+      ])]
 
-        const prompt = `Ты — аудитор базы знаний типографии PrintCore.
+      const prompt = `Ты — аудитор базы знаний типографии PrintCore.
 Проверь, противоречит ли НОВЫЙ эталон ответа клиенту уже СУЩЕСТВУЮЩИМ одобренным эталонам.
 Считай противоречием ТОЛЬКО реальные конфликты правил, сроков, условий оплаты/доставки, скидок, технологий печати или ограничений (например: разный срок готовности для одного продукта, разные условия предоплаты/доставки, один говорит «делаем», другой «не делаем», или конфликт по формату/материалу).
 НЕ считай противоречием различия в вежливости, порядке фраз или плейсхолдерах [цена из CRM].
@@ -462,8 +465,10 @@ ${topTargets
 {"conflicts":[{"targetId":"id из списка выше","severity":"high|medium","reason":"кратко суть противоречия (1-2 предложения)","suggestion":"что сделать модератору"}]}
 Если противоречий нет, верни {"conflicts":[]}.`
 
+      for (const model of candidateModels) {
+        const url = `${baseUrl}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`
         const controller = new AbortController()
-        const timer = setTimeout(() => controller.abort(), 20_000)
+        const timer = setTimeout(() => controller.abort(), 8_000)
         try {
           const resp = await fetch(url, {
             method: 'POST',
@@ -477,39 +482,42 @@ ${topTargets
             }),
             signal: controller.signal,
           })
-          if (resp.ok) {
-            const data: any = await resp.json()
-            const raw = (data?.candidates?.[0]?.content?.parts || [])
-              .filter((p: any) => typeof p?.text === 'string' && !p?.thought)
-              .map((p: any) => p.text)
-              .join('')
-              .trim()
-            const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
-            const parsed = JSON.parse(cleaned)
-            usedAiCheck = true
-            if (Array.isArray(parsed?.conflicts)) {
-              const targetMap = new Map(topTargets.map((t) => [t.id, t]))
-              for (const c of parsed.conflicts) {
-                const tid = String(c?.targetId || '')
-                const target = targetMap.get(tid)
-                const reason = String(c?.reason || '').trim()
-                if (!reason) continue
-                conflicts.push({
-                  targetId: tid || 'unknown',
-                  targetDbId: target?.dbId ?? null,
-                  targetTitle: target?.title || tid || 'Существующий эталон',
-                  severity: c?.severity === 'medium' ? 'medium' : 'high',
-                  reason,
-                  suggestion: String(c?.suggestion || 'Проверьте оба эталона и при необходимости замените старый.').trim(),
-                })
-              }
+          if (!resp.ok) {
+            logger.warn('Semantic conflict check HTTP error', { model, status: resp.status })
+            continue
+          }
+          const data: any = await resp.json()
+          const raw = (data?.candidates?.[0]?.content?.parts || [])
+            .filter((p: any) => typeof p?.text === 'string' && !p?.thought)
+            .map((p: any) => p.text)
+            .join('')
+            .trim()
+          const cleaned = raw.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
+          const parsed = JSON.parse(cleaned)
+          usedAiCheck = true
+          if (Array.isArray(parsed?.conflicts)) {
+            const targetMap = new Map(topTargets.map((t) => [t.id, t]))
+            for (const c of parsed.conflicts) {
+              const tid = String(c?.targetId || '')
+              const target = targetMap.get(tid)
+              const reason = String(c?.reason || '').trim()
+              if (!reason) continue
+              conflicts.push({
+                targetId: tid || 'unknown',
+                targetDbId: target?.dbId ?? null,
+                targetTitle: target?.title || tid || 'Существующий эталон',
+                severity: c?.severity === 'medium' ? 'medium' : 'high',
+                reason,
+                suggestion: String(c?.suggestion || 'Проверьте оба эталона и при необходимости замените старый.').trim(),
+              })
             }
           }
+          break
+        } catch (err) {
+          logger.warn('Semantic conflict check skipped/failed', { model, error: (err as Error).message })
         } finally {
           clearTimeout(timer)
         }
-      } catch (err) {
-        logger.warn('Semantic conflict check skipped/failed', { error: (err as Error).message })
       }
     }
 
