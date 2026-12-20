@@ -385,6 +385,20 @@ export class AiReplyExamplesService {
       })
     }
 
+    if (
+      /(присылай|скинь|отправ|сбрось)\w*[^\n.]{0,30}(макет|файл)/i.test(operatorReply) &&
+      !/@printcorecenter|printcore\.by/i.test(operatorReply)
+    ) {
+      conflicts.push({
+        targetId: 'policy-v2-tg-mockup',
+        targetDbId: null,
+        targetTitle: 'Регламент PrintCore v2 (приём макета в Telegram)',
+        severity: 'medium',
+        reason: 'В ответе просят прислать макет/файл, но не указан Telegram @printcorecenter (актуально для заказов из Instagram).',
+        suggestion: 'Укажите @printcorecenter для отправки готового макета без потери качества.',
+      })
+    }
+
     // 2. Собираем похожие одобренные эталоны из БД + статического каталога
     await ensureTable()
     const db = await getDb()
