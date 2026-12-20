@@ -311,12 +311,16 @@ async function callGeminiGenerateContent(
     logger.warn('Gemini API request failed', { status: response.status, model: modelName, errMessage })
     lastError = new AiChatError(502, `Ошибка Gemini API (${modelName}): ${errMessage}`)
 
-    const isQuotaOrNotFound =
+    const shouldFallback =
       response.status === 429 ||
       response.status === 404 ||
-      /limit:\s*0|quota exceeded|not found/i.test(errMessage)
+      response.status === 500 ||
+      response.status === 502 ||
+      response.status === 503 ||
+      response.status === 504 ||
+      /limit:\s*0|quota exceeded|not found|high demand|overloaded|unavailable|try again/i.test(errMessage)
 
-    if (!isQuotaOrNotFound) {
+    if (!shouldFallback) {
       throw lastError
     }
   }
