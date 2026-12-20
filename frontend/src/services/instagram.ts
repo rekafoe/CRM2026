@@ -51,6 +51,37 @@ export interface InstagramConfigStatus {
 
 export type InstagramFilterStatus = 'open' | 'archived' | 'all';
 
+export interface InstagramAiDraftToolTrace {
+  name: string;
+  args: Record<string, unknown>;
+  ok: boolean;
+  summary?: string;
+}
+
+export interface InstagramAiDraftResult {
+  reply: string;
+  toolCalls: InstagramAiDraftToolTrace[];
+  model: string;
+}
+
+export type AiReplyExampleStatus = 'pending' | 'approved' | 'rejected';
+
+export interface AiReplyExampleRecord {
+  id: number;
+  channel: string;
+  conversationId: number | null;
+  category: string;
+  tags: string[];
+  clientQuestion: string;
+  aiDraft: string | null;
+  operatorReply: string;
+  sanitizedReply: string;
+  status: AiReplyExampleStatus;
+  notes: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 function extractError(error: unknown): string {
   if (error && typeof error === 'object') {
     const anyErr = error as { response?: { data?: { message?: string; error?: string } }; message?: string };
@@ -94,11 +125,43 @@ export const instagramApi = {
     get<{ conversation: InstagramConversation; messages: InstagramMessage[] }>(
       `/instagram/conversations/${id}`,
     ),
-  sendMessage: (id: number, text: string) =>
+  sendMessage: (id: number, text: string, aiDraftText?: string) =>
     post<{ conversation: InstagramConversation; message: InstagramMessage }>(
       `/instagram/conversations/${id}/messages`,
-      { text },
+      aiDraftText ? { text, aiDraftText } : { text },
     ),
+  generateAiDraft: (id: number) =>
+    post<InstagramAiDraftResult>(`/instagram/conversations/${id}/ai-draft`),
+  listReplyExamples: (status?: string) =>
+    get<{ items: AiReplyExampleRecord[]; pendingCount: number; approvedCount: number }>(
+      status ? `/ai-chat/reply-examples?status=${encodeURIComponent(status)}` : '/ai-chat/reply-examples',
+    ),
+  saveReplyExample: (payload: {
+    conversationId?: number | null;
+    clientQuestion: string;
+    aiDraft?: string | null;
+    operatorReply: string;
+    category?: string;
+    status?: 'pending' | 'approved';
+  }) => post<AiReplyExampleRecord>('/ai-chat/reply-examples', { channel: 'instagram', ...payload }),
+  updateReplyExample: async (
+    id: number,
+    patch: { status?: AiReplyExampleStatus; sanitizedReply?: string; category?: string },
+  ): Promise<AiReplyExampleRecord> => {
+    try {
+      const res = await apiClient.patch<AiReplyExampleRecord>(`/ai-chat/reply-examples/${id}`, patch);
+      return res.data;
+    } catch (err) {
+      throw new Error(extractError(err));
+    }
+  },
+  deleteReplyExample: async (id: number): Promise<void> => {
+    try {
+      await apiClient.delete(`/ai-chat/reply-examples/${id}`);
+    } catch (err) {
+      throw new Error(extractError(err));
+    }
+  },
   archive: (id: number) =>
     post<{ conversation: InstagramConversation }>(`/instagram/conversations/${id}/archive`),
   reopen: (id: number) =>

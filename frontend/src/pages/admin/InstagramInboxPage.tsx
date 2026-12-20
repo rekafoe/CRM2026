@@ -4,7 +4,9 @@ import { getCurrentUser } from '../../api';
 import { AdminPageLayout } from '../../components/admin/AdminPageLayout';
 import { AppIcon } from '../../components/ui/AppIcon';
 import {
+  AiReplyExampleRecord,
   instagramApi,
+  InstagramAiDraftResult,
   InstagramConfigStatus,
   InstagramConversation,
   InstagramFilterStatus,
@@ -63,6 +65,19 @@ export const InstagramInboxPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
+  const [aiDraftLoading, setAiDraftLoading] = useState(false);
+  const [aiDraftMeta, setAiDraftMeta] = useState<Pick<InstagramAiDraftResult, 'model' | 'toolCalls'> | null>(null);
+  const [lastAiDraftText, setLastAiDraftText] = useState<string | null>(null);
+  const [copiedDraft, setCopiedDraft] = useState(false);
+  const [savingExample, setSavingExample] = useState(false);
+  const [savedExampleNotice, setSavedExampleNotice] = useState(false);
+
+  const [examplesOpen, setExamplesOpen] = useState(false);
+  const [examplesFilter, setExamplesFilter] = useState<'pending' | 'approved' | 'all'>('pending');
+  const [examples, setExamples] = useState<AiReplyExampleRecord[]>([]);
+  const [pendingExamplesCount, setPendingExamplesCount] = useState(0);
+  const [approvedExamplesCount, setApprovedExamplesCount] = useState(0);
+  const [examplesLoading, setExamplesLoading] = useState(false);
 
   const [setupOpen, setSetupOpen] = useState(false);
   const [copiedWebhook, setCopiedWebhook] = useState(false);
@@ -104,6 +119,20 @@ export const InstagramInboxPage: React.FC = () => {
       // ignore
     }
   }, []);
+
+  const loadExamples = useCallback(async (filter: 'pending' | 'approved' | 'all' = examplesFilter) => {
+    setExamplesLoading(true);
+    try {
+      const res = await instagramApi.listReplyExamples(filter === 'all' ? undefined : filter);
+      setExamples(res.items);
+      setPendingExamplesCount(res.pendingCount);
+      setApprovedExamplesCount(res.approvedCount);
+    } catch {
+      // ignore
+    } finally {
+      setExamplesLoading(false);
+    }
+  }, [examplesFilter]);
 
   const loadConversations = useCallback(
     async (silent = false) => {
@@ -149,7 +178,8 @@ export const InstagramInboxPage: React.FC = () => {
   useEffect(() => {
     if (!roleChecked || !isAdmin) return;
     void loadConfig();
-  }, [roleChecked, isAdmin, loadConfig]);
+    void loadExamples('pending');
+  }, [roleChecked, isAdmin, loadConfig, loadExamples]);
 
   useEffect(() => {
     if (!roleChecked || !isAdmin) return;
@@ -158,6 +188,8 @@ export const InstagramInboxPage: React.FC = () => {
   }, [roleChecked, isAdmin, loadConversations]);
 
   useEffect(() => {
+    setAiDraftMeta(null);
+    setLastAiDraftText(null);
     if (!selectedId || !isAdmin) {
       setMessages([]);
       return;
@@ -188,8 +220,13 @@ export const InstagramInboxPage: React.FC = () => {
     setSending(true);
     setError(null);
     try {
-      const res = await instagramApi.sendMessage(selected.id, draft.trim());
+      const res = await instagramApi.sendMessage(selected.id, draft.trim(), lastAiDraftText || undefined);
       setDraft('');
+      setAiDraftMeta(null);
+      setLastAiDraftText(null);
+      if (lastAiDraftText && lastAiDraftText.trim() !== draft.trim()) {
+        void loadExamples(examplesFilter);
+      }
       setMessages((prev) =>
         prev.some((m) => m.id === res.message.id)
           ? prev.map((m) => (m.id === res.message.id ? res.message : m))
@@ -202,6 +239,79 @@ export const InstagramInboxPage: React.FC = () => {
       setError(err instanceof Error ? err.message : 'Не удалось отправить сообщение');
     } finally {
       setSending(false);
+    }
+  };
+
+  const handleGenerateAiDraft = async () => {
+    if (!selected || aiDraftLoading || messages.length === 0) return;
+    setAiDraftLoading(true);
+    setError(null);
+    try {
+      const res = await instagramApi.generateAiDraft(selected.id);
+      setDraft(res.reply);
+      setLastAiDraftText(res.reply);
+      setAiDraftMeta({ model: res.model, toolCalls: res.toolCalls || [] });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Не удалось сгенерировать черновик AI');
+    } finally {
+      setAiDraftLoading(false);
+    }
+  };
+
+  const handleCopyDraft = async () => {
+    if (!draft.trim()) return;
+    try {
+      await navigator.clipboard.writeText(draft.trim());
+      setCopiedDraft(true);
+      window.setTimeout(() => setCopiedDraft(false), 2000);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSaveAsExample = async () => {
+    if (!selected || !draft.trim() || savingExample) return;
+    const lastClientMsg = [...messages].reverse().find((m) => m.direction === 'in' && m.text?.trim());
+    if (!lastClientMsg?.text?.trim()) {
+      setError('В диалоге нет текстового вопроса клиента для сохранения эталона');
+      return;
+    }
+    setSavingExample(true);
+    setError(null);
+    try {
+      await instagramApi.saveReplyExample({
+        conversationId: selected.id,
+        clientQuestion: lastClientMsg.text.trim(),
+        aiDraft: lastAiDraftText,
+        operatorReply: draft.trim(),
+        category: 'Одобренный ответ',
+        status: 'approved',
+      });
+      setSavedExampleNotice(true);
+      window.setTimeout(() => setSavedExampleNotice(false), 2500);
+      void loadExamples(examplesFilter);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Не удалось сохранить эталон');
+    } finally {
+      setSavingExample(false);
+    }
+  };
+
+  const handleModerateExample = async (id: number, status: 'approved' | 'rejected') => {
+    try {
+      await instagramApi.updateReplyExample(id, { status });
+      await loadExamples(examplesFilter);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Не удалось обновить статус эталона');
+    }
+  };
+
+  const handleDeleteExample = async (id: number) => {
+    try {
+      await instagramApi.deleteReplyExample(id);
+      await loadExamples(examplesFilter);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Не удалось удалить эталон');
     }
   };
 
@@ -301,6 +411,21 @@ export const InstagramInboxPage: React.FC = () => {
                 ? 'Подключён (приём + ответы)'
                 : 'Подключён (только приём)'
               : 'Настроить подключение'}
+          </button>
+          <button
+            type="button"
+            className="ig-btn"
+            onClick={() => {
+              setExamplesOpen(true);
+              void loadExamples(examplesFilter);
+            }}
+            title="Правки операторов и одобренные эталоны для обучения AI-бота"
+          >
+            <AppIcon name="sparkles" size="xs" />
+            Эталоны AI ({approvedExamplesCount})
+            {pendingExamplesCount > 0 ? (
+              <span className="ig-unread-badge">{pendingExamplesCount}</span>
+            ) : null}
           </button>
           <button
             type="button"
@@ -479,8 +604,69 @@ export const InstagramInboxPage: React.FC = () => {
               <form className="ig-composer" onSubmit={handleSendReply}>
                 {configStatus && !configStatus.readyToReply ? (
                   <div className="ig-composer__notice">
-                    Сейчас настроен только просмотр. Чтобы отправлять ответы в Instagram прямо из CRM, добавьте{' '}
+                    Сейчас настроен только просмотр. Вы можете сгенерировать и скопировать черновик AI, а чтобы отправлять ответы прямо из CRM — добавьте{' '}
                     <code>INSTAGRAM_ACCESS_TOKEN</code> в переменные окружения бэкенда.
+                  </div>
+                ) : null}
+                <div className="ig-composer__toolbar">
+                  <button
+                    type="button"
+                    className="ig-btn ig-btn--ai"
+                    onClick={handleGenerateAiDraft}
+                    disabled={aiDraftLoading || messages.length === 0}
+                    title="Сгенерировать готовый короткий ответ клиенту с актуальным расчётом из CRM"
+                  >
+                    <AppIcon name="sparkles" size="xs" />
+                    {aiDraftLoading ? 'AI готовит черновик...' : 'Черновик ответа AI'}
+                  </button>
+                  {draft.trim() ? (
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="ig-btn"
+                        onClick={handleSaveAsExample}
+                        disabled={savingExample}
+                        title="Сохранить текущий ответ как одобренный эталон для AI (цены автоматически маскируются)"
+                      >
+                        <AppIcon name="check" size="xs" />
+                        {savedExampleNotice
+                          ? 'Сохранено в эталоны'
+                          : savingExample
+                            ? 'Сохранение...'
+                            : 'В эталоны AI'}
+                      </button>
+                      <button
+                        type="button"
+                        className="ig-btn"
+                        onClick={handleCopyDraft}
+                        title="Скопировать текст ответа в буфер обмена"
+                      >
+                        <AppIcon name="copy" size="xs" />
+                        {copiedDraft ? 'Скопировано' : 'Копировать'}
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+                {aiDraftMeta ? (
+                  <div className="ig-ai-meta">
+                    <strong>AI ({aiDraftMeta.model}):</strong>
+                    {aiDraftMeta.toolCalls.length > 0 ? (
+                      aiDraftMeta.toolCalls.map((tc, i) => (
+                        <span key={`${tc.name}-${i}`} className="ig-ai-meta__chip" title={tc.name}>
+                          {tc.summary || tc.name}
+                        </span>
+                      ))
+                    ) : (
+                      <span>без обращения к калькулятору</span>
+                    )}
+                    <button
+                      type="button"
+                      className="ig-ai-meta__close"
+                      onClick={() => setAiDraftMeta(null)}
+                      title="Скрыть детали"
+                    >
+                      ✕
+                    </button>
                   </div>
                 ) : null}
                 <div className="ig-composer__row">
@@ -490,11 +676,11 @@ export const InstagramInboxPage: React.FC = () => {
                     placeholder={
                       configStatus?.readyToReply
                         ? 'Написать ответ в Instagram Direct... (Ctrl+Enter — отправить)'
-                        : 'Добавьте INSTAGRAM_ACCESS_TOKEN для отправки ответов...'
+                        : 'Нажмите «Черновик ответа AI», отредактируйте и скопируйте ответ...'
                     }
-                    disabled={!configStatus?.readyToReply || sending}
+                    disabled={sending || aiDraftLoading}
                     onKeyDown={(e) => {
-                      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && configStatus?.readyToReply) {
                         e.preventDefault();
                         void handleSendReply(e);
                       }
@@ -503,7 +689,7 @@ export const InstagramInboxPage: React.FC = () => {
                   <button
                     type="submit"
                     className="ig-btn ig-btn--primary"
-                    disabled={!configStatus?.readyToReply || sending || !draft.trim()}
+                    disabled={!configStatus?.readyToReply || sending || aiDraftLoading || !draft.trim()}
                   >
                     {sending ? 'Отправка...' : 'Отправить'}
                   </button>
@@ -513,6 +699,102 @@ export const InstagramInboxPage: React.FC = () => {
           )}
         </section>
       </div>
+
+      {examplesOpen ? (
+        <div className="ig-modal-backdrop" onClick={() => setExamplesOpen(false)}>
+          <div className="ig-modal ig-modal--wide" onClick={(e) => e.stopPropagation()}>
+            <div className="ig-modal__header">
+              <h3>Эталоны и правки AI-бота</h3>
+              <button type="button" className="ig-btn" onClick={() => setExamplesOpen(false)}>
+                Закрыть
+              </button>
+            </div>
+            <div style={{ fontSize: 12, color: '#64748b' }}>
+              Когда оператор правит черновик AI перед отправкой, правка попадает в «На проверке». После нажатия «Одобрить» бот сразу начинает учитывать её в будущих ответах (конкретные цены автоматически заменяются на <code>[цена из CRM]</code>).
+            </div>
+            <div className="ig-tabs">
+              {(
+                [
+                  { id: 'pending', label: `На проверке (${pendingExamplesCount})` },
+                  { id: 'approved', label: `Одобренные (${approvedExamplesCount})` },
+                  { id: 'all', label: 'Все' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  className={`ig-tab${examplesFilter === tab.id ? ' is-active' : ''}`}
+                  onClick={() => {
+                    setExamplesFilter(tab.id);
+                    void loadExamples(tab.id);
+                  }}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            {examplesLoading ? (
+              <div className="ig-empty">Загрузка эталонов...</div>
+            ) : examples.length === 0 ? (
+              <div className="ig-empty">Пока нет записей в этом разделе.</div>
+            ) : (
+              <div className="ig-examples-list">
+                {examples.map((ex) => (
+                  <div key={ex.id} className="ig-example-card">
+                    <div className="ig-example-card__head">
+                      <strong>#{ex.id} · {ex.category}</strong>
+                      <span className={`ig-example-status is-${ex.status}`}>
+                        {ex.status === 'approved' ? 'Одобрено' : ex.status === 'rejected' ? 'Отклонено' : 'На проверке'}
+                      </span>
+                    </div>
+                    <div className="ig-example-block">
+                      <span className="ig-example-label">Вопрос клиента:</span>
+                      <div>{ex.clientQuestion}</div>
+                    </div>
+                    {ex.aiDraft ? (
+                      <div className="ig-example-block is-muted">
+                        <span className="ig-example-label">Было у AI:</span>
+                        <div>{ex.aiDraft}</div>
+                      </div>
+                    ) : null}
+                    <div className="ig-example-block is-good">
+                      <span className="ig-example-label">Эталон для AI (цены замаскированы):</span>
+                      <div>{ex.sanitizedReply}</div>
+                    </div>
+                    <div className="ig-example-actions">
+                      {ex.status !== 'approved' ? (
+                        <button
+                          type="button"
+                          className="ig-btn ig-btn--primary"
+                          onClick={() => void handleModerateExample(ex.id, 'approved')}
+                        >
+                          Одобрить для AI
+                        </button>
+                      ) : null}
+                      {ex.status === 'pending' ? (
+                        <button
+                          type="button"
+                          className="ig-btn"
+                          onClick={() => void handleModerateExample(ex.id, 'rejected')}
+                        >
+                          Отклонить
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="ig-btn"
+                        onClick={() => void handleDeleteExample(ex.id)}
+                      >
+                        Удалить
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : null}
 
       {setupOpen ? (
         <div className="ig-modal-backdrop" onClick={() => setSetupOpen(false)}>

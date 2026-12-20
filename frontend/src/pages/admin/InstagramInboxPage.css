@@ -421,6 +421,61 @@
   gap: 8px;
 }
 
+.ig-composer__toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ig-btn--ai {
+  background: linear-gradient(135deg, #6366f1, #db2777);
+  border-color: transparent;
+  color: #fff;
+  font-weight: 600;
+}
+
+.ig-btn--ai:hover:not(:disabled) {
+  filter: brightness(1.06);
+}
+
+.ig-btn--ai:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.ig-ai-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: #475569;
+  background: #f5f3ff;
+  border: 1px solid #ddd6fe;
+  border-radius: 8px;
+  padding: 5px 9px;
+}
+
+.ig-ai-meta__chip {
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 999px;
+  padding: 1px 7px;
+  color: #334155;
+}
+
+.ig-ai-meta__close {
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  color: #64748b;
+  cursor: pointer;
+  font-size: 12px;
+  padding: 0 4px;
+}
+
 .ig-composer__notice {
   font-size: 12px;
   color: #92400e;
@@ -560,6 +615,89 @@
   border-radius: 8px;
   border: 1px solid #cbd5e1;
   font-size: 13px;
+}
+
+.ig-modal--wide {
+  max-width: 720px;
+}
+
+.ig-examples-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ig-example-card {
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  padding: 12px;
+  background: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.ig-example-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ig-example-status {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.ig-example-status.is-approved {
+  background: #ecfdf5;
+  color: #047857;
+}
+
+.ig-example-status.is-pending {
+  background: #fffbeb;
+  color: #b45309;
+}
+
+.ig-example-status.is-rejected {
+  background: #f1f5f9;
+  color: #64748b;
+}
+
+.ig-example-block {
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 8px 10px;
+  white-space: pre-wrap;
+  line-height: 1.4;
+}
+
+.ig-example-block.is-muted {
+  color: #64748b;
+  background: #f8fafc;
+}
+
+.ig-example-block.is-good {
+  border-color: #bbf7d0;
+  background: #f0fdf4;
+}
+
+.ig-example-label {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+  margin-bottom: 3px;
+}
+
+.ig-example-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 @media (max-width: 900px) {

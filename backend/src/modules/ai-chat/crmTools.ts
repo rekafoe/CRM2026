@@ -9,6 +9,8 @@ import {
   parseParameterOptions,
 } from '../products/routes/helpers'
 import { logger } from '../../utils/logger'
+import { findReplyExamples } from './replyExamples'
+import { AiReplyExamplesService } from './replyExamplesService'
 
 export interface GeminiFunctionDeclaration {
   name: string
@@ -111,7 +113,7 @@ export const CRM_TOOL_DECLARATIONS: GeminiFunctionDeclaration[] = [
   {
     name: 'search_knowledge_base',
     description:
-      'Поиск по внутренней базе знаний типографии (требования к макетам, правила срочности, доставки, скидок, регламенты).',
+      'Поиск по внутренней базе знаний типографии (требования к макетам, правила срочности, доставки, предоплаты, скидок, дизайна, регламенты).',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -121,6 +123,25 @@ export const CRM_TOOL_DECLARATIONS: GeminiFunctionDeclaration[] = [
         },
       },
       required: ['query'],
+    },
+  },
+  {
+    name: 'get_reply_examples',
+    description:
+      'Получить 1–4 эталонных примера клиентских ответов PrintCore (тон, структура, уточняющие вопросы, подача тиражной вилки и ссылки на сайт) по категории или теме запроса. В примерах нет цен — цены ВСЕГДА считать через calculate_price_matrix.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        topic: {
+          type: 'STRING',
+          description: 'Тема или категория запроса (например: "визитки", "наклейки", "кружки", "футболки", "журнал", "предоплата", "уточнение")',
+        },
+        limit: {
+          type: 'INTEGER',
+          description: 'Сколько примеров вернуть (по умолчанию 2, максимум 4)',
+        },
+      },
+      required: ['topic'],
     },
   },
 ]
@@ -557,16 +578,19 @@ async function execSearchKnowledgeBase(args: Record<string, unknown>) {
     return {
       articles: rows.map((r) => {
         let excerpt = r.summary || ''
-        if (!excerpt && r.content_json) {
+        let body = ''
+        if (r.content_json) {
           try {
-            excerpt = extractPlainTextFromTipTap(JSON.parse(r.content_json), 600)
+            body = extractPlainTextFromTipTap(JSON.parse(r.content_json), 1200)
           } catch {}
         }
+        if (!excerpt) excerpt = body
         return {
           id: r.id,
           title: r.title,
           category: r.category_name,
           excerpt,
+          content: body || excerpt,
         }
       }),
     }
@@ -621,6 +645,22 @@ export async function executeCrmTool(
       case 'search_knowledge_base': {
         const res = await execSearchKnowledgeBase(args)
         return { ok: true, result: res, summary: `Статей БЗ: ${res.articles.length}` }
+      }
+      case 'get_reply_examples': {
+        const topic = String(args.topic ?? '').trim()
+        const limit = Math.min(4, Math.max(1, Number(args.limit) || 2))
+        const dbExamples = await AiReplyExamplesService.findApprovedForTopic(topic, limit)
+        const remaining = Math.max(0, limit - dbExamples.length)
+        const staticExamples = remaining > 0 ? findReplyExamples(topic, remaining) : []
+        const examples = [...dbExamples, ...staticExamples]
+        return {
+          ok: true,
+          result: {
+            note: 'Используй только стиль, структуру и формулировки (в приоритете примеры с пометкой "одобрено оператором"). Все цены и сроки бери строго из CRM (calculate_price_matrix / list_price_types / search_knowledge_base).',
+            examples,
+          },
+          summary: `Эталонных примеров: ${examples.length}${dbExamples.length > 0 ? ` (из БД: ${dbExamples.length})` : ''}`,
+        }
       }
       default:
         return { ok: false, result: { error: `Неизвестный инструмент: ${name}` }, summary: 'Неизвестный инструмент' }

@@ -47,3 +47,16 @@ export interface AiChatActor {
   role: string
   name: string
 }
+
+export type AiClientChannel = 'instagram' | 'telegram' | 'web'
+
+export interface AiClientDraftMessage {
+  role: 'client' | 'operator'
+  text: string
+}
+
+export interface AiClientDraftResult {
+  reply: string
+  toolCalls: AiChatToolTrace[]
+  model: string
+}
