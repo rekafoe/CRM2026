@@ -687,6 +687,32 @@ export const InstagramInboxPage: React.FC = () => {
                     <code>INSTAGRAM_ACCESS_TOKEN</code> в переменные окружения бэкенда.
                   </div>
                 ) : null}
+                <div className="ig-composer__row">
+                  <textarea
+                    rows={4}
+                    value={draft}
+                    onChange={(e) => setDraft(e.target.value)}
+                    placeholder={
+                      configStatus?.readyToReply
+                        ? 'Написать ответ в Instagram Direct... (Ctrl+Enter — отправить)'
+                        : 'Нажмите «Черновик ответа AI», отредактируйте и скопируйте ответ...'
+                    }
+                    disabled={sending || aiDraftLoading}
+                    onKeyDown={(e) => {
+                      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && configStatus?.readyToReply) {
+                        e.preventDefault();
+                        void handleSendReply(e);
+                      }
+                    }}
+                  />
+                  <button
+                    type="submit"
+                    className="ig-btn ig-btn--primary"
+                    disabled={!configStatus?.readyToReply || sending || aiDraftLoading || !draft.trim()}
+                  >
+                    {sending ? 'Отправка...' : 'Отправить'}
+                  </button>
+                </div>
                 <div className="ig-composer__toolbar">
                   <button
                     type="button"
@@ -750,31 +776,6 @@ export const InstagramInboxPage: React.FC = () => {
                     </button>
                   </div>
                 ) : null}
-                <div className="ig-composer__row">
-                  <textarea
-                    value={draft}
-                    onChange={(e) => setDraft(e.target.value)}
-                    placeholder={
-                      configStatus?.readyToReply
-                        ? 'Написать ответ в Instagram Direct... (Ctrl+Enter — отправить)'
-                        : 'Нажмите «Черновик ответа AI», отредактируйте и скопируйте ответ...'
-                    }
-                    disabled={sending || aiDraftLoading}
-                    onKeyDown={(e) => {
-                      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && configStatus?.readyToReply) {
-                        e.preventDefault();
-                        void handleSendReply(e);
-                      }
-                    }}
-                  />
-                  <button
-                    type="submit"
-                    className="ig-btn ig-btn--primary"
-                    disabled={!configStatus?.readyToReply || sending || aiDraftLoading || !draft.trim()}
-                  >
-                    {sending ? 'Отправка...' : 'Отправить'}
-                  </button>
-                </div>
               </form>
             </>
           )}

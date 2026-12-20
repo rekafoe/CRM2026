@@ -495,13 +495,13 @@
 
 .ig-composer textarea {
   flex: 1;
-  min-height: 40px;
-  max-height: 120px;
+  min-height: 110px;
+  max-height: 260px;
   resize: vertical;
-  padding: 9px 12px;
+  padding: 10px 12px;
   border-radius: 10px;
   border: 1px solid #cbd5e1;
-  font: 400 14px/1.4 system-ui, sans-serif;
+  font: 400 14px/1.45 system-ui, sans-serif;
   outline: none;
 }
 
