@@ -72,11 +72,8 @@ class RateLimiter {
         this.requests.set(key, entry)
       }
 
-      // Увеличиваем счетчик
-      entry.count++
-
-      // Проверяем лимит
-      if (entry.count > effectiveMax) {
+      // Проверяем лимит ДО инкремента: отбитые 429 (и ретраи) не раздувают счётчик
+      if (entry.count >= effectiveMax) {
         const retryAfter = Math.ceil((entry.resetTime - now) / 1000)
         
         res.set({
@@ -94,6 +91,9 @@ class RateLimiter {
           resetTime: new Date(entry.resetTime).toISOString()
         })
       }
+
+      // Увеличиваем счетчик только для пропущенных запросов
+      entry.count++
 
       // Устанавливаем заголовки
       res.set({

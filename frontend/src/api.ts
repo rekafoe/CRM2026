@@ -1352,7 +1352,37 @@ export const getPrinters = (params?: {
   department_id?: number;
   executor_user_id?: number;
 }) => api.get<Printer[]>('/printers', { params });
-export const getPrintTechnologies = () => api.get('/printing-technologies');
+const PRINT_TECHNOLOGIES_CACHE_TTL_MS = 60_000;
+let printTechnologiesCache: { data: Awaited<ReturnType<typeof api.get>>; ts: number } | null = null;
+let printTechnologiesInFlight: ReturnType<typeof api.get> | null = null;
+
+export function invalidatePrintTechnologiesCache(): void {
+  printTechnologiesCache = null;
+  printTechnologiesInFlight = null;
+}
+
+export const getPrintTechnologies = (force = false) => {
+  const now = Date.now();
+  if (!force && printTechnologiesCache && now - printTechnologiesCache.ts < PRINT_TECHNOLOGIES_CACHE_TTL_MS) {
+    return Promise.resolve(printTechnologiesCache.data);
+  }
+  if (!force && printTechnologiesInFlight) {
+    return printTechnologiesInFlight;
+  }
+  const req = api
+    .get('/printing-technologies')
+    .then((res) => {
+      printTechnologiesCache = { data: res, ts: Date.now() };
+      return res;
+    })
+    .finally(() => {
+      if (printTechnologiesInFlight === req) {
+        printTechnologiesInFlight = null;
+      }
+    });
+  printTechnologiesInFlight = req;
+  return req;
+};
 export const submitPrinterCounter = (printerId: number, data: { counter_date: string; value: number }) => api.post(`/printers/${printerId}/counters`, data);
 export const getPrinterCountersByDate = (date: string, params?: { department_id?: number }) =>
   api.get(`/printers/counters`, { params: { date, ...params } });

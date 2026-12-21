@@ -63,7 +63,13 @@ const ProductTemplatePage: React.FC = () => {
 
   // Кастомные хуки - ВАЖНО: порядок должен быть всегда одинаковым!
   const pageData = useProductTemplatePage(productId);
-  const operations = useProductOperations(productId, pageData.handleBulkAddOperations);
+  const loadedProductMeta = pageData.product as { calculator_type?: string; product_type?: string } | null;
+  const shouldLoadOperations = Boolean(
+    loadedProductMeta &&
+      loadedProductMeta.calculator_type !== 'simplified' &&
+      loadedProductMeta.product_type !== 'multi_page'
+  );
+  const operations = useProductOperations(productId, pageData.handleBulkAddOperations, shouldLoadOperations);
 
   // Деструктурируем после всех хуков
   const {
@@ -158,6 +164,7 @@ const ProductTemplatePage: React.FC = () => {
     loading,
     saving,
     productId,
+    isDataReady: !loading && Boolean(product && product.id === productId),
     persistTemplateConfig,
   });
 

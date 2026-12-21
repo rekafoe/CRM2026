@@ -624,10 +624,51 @@ router.get('/print-prices', asyncHandler(async (req, res) => {
   }
 }))
 
-// GET /api/pricing/print-prices/derive — должен быть ДО /:id, иначе "derive" матчится как id - рассчитать цены за ед. по размеру продукта из центральных диапазонов
-// ?technology_code=laser_prof&width_mm=105&height_mm=148&color_mode=color&sides_mode=single
-// Опционально: material_id — взять sheet_width/sheet_height со склада; или sheet_width_mm + sheet_height_mm — явный формат раскладки (приоритет выше material_id и выше размеров из print_prices).
-router.get('/print-prices/derive', asyncHandler(async (req, res) => {
+const DERIVE_BATCH_MAX_ITEMS = 500
+
+type DeriveQueryParams = {
+  technology_code?: unknown
+  width_mm?: unknown
+  height_mm?: unknown
+  color_mode?: unknown
+  sides_mode?: unknown
+  material_id?: unknown
+  sheet_width_mm?: unknown
+  sheet_height_mm?: unknown
+  cut_margin_mm?: unknown
+  cut_gap_mm?: unknown
+  items_per_sheet_override?: unknown
+}
+
+type DeriveComputeResult = {
+  status: number
+  body: Record<string, unknown>
+}
+
+function normalizeDeriveKey(params: DeriveQueryParams): string {
+  const opt = (v: unknown) => (v == null || String(v).trim() === '' ? '' : String(v).trim())
+  const tech = opt(params.technology_code).toLowerCase()
+  const w = Number(params.width_mm)
+  const h = Number(params.height_mm)
+  const color = String(params.color_mode ?? 'color').toLowerCase() === 'bw' ? 'bw' : 'color'
+  const sidesRaw = String(params.sides_mode ?? 'single').toLowerCase()
+  const sides = sidesRaw === 'duplex' || sidesRaw === 'duplex_bw_back' ? 'duplex' : 'single'
+  return [
+    tech,
+    Number.isFinite(w) ? String(w) : opt(params.width_mm),
+    Number.isFinite(h) ? String(h) : opt(params.height_mm),
+    color,
+    sides,
+    opt(params.material_id),
+    opt(params.sheet_width_mm),
+    opt(params.sheet_height_mm),
+    opt(params.cut_margin_mm),
+    opt(params.cut_gap_mm),
+    opt(params.items_per_sheet_override),
+  ].join('|')
+}
+
+async function computeDerivedPrintPrice(db: any, rawParams: DeriveQueryParams): Promise<DeriveComputeResult> {
   const {
     technology_code,
     width_mm,
@@ -640,77 +681,85 @@ router.get('/print-prices/derive', asyncHandler(async (req, res) => {
     cut_margin_mm: cutMarginQ,
     cut_gap_mm: cutGapQ,
     items_per_sheet_override: itemsOverrideQ,
-  } = req.query
+  } = rawParams
   if (!technology_code || !width_mm || !height_mm) {
-    res.status(400).json({ error: 'technology_code, width_mm, height_mm обязательны' })
-    return
+    return { status: 400, body: { error: 'technology_code, width_mm, height_mm обязательны' } }
   }
   const w = Number(width_mm)
   const h = Number(height_mm)
   if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
-    res.status(400).json({ error: 'width_mm и height_mm должны быть положительными числами' })
-    return
+    return { status: 400, body: { error: 'width_mm и height_mm должны быть положительными числами' } }
   }
-  const priceMode = (color_mode === 'bw' ? 'bw' : 'color') + '_' + (sides_mode === 'duplex' ? 'duplex' : 'single')
-  try {
-    const db = await getDb()
-    const isBwRequested = String(color_mode).toLowerCase() === 'bw'
-    const supportsBw = await readTechnologySupportsBw(db, technology_code)
-    if (isBwRequested && !supportsBw) {
-      res.status(422).json({
-        error: `Технология ${technology_code} не поддерживает режим ч/б. Выберите цветной режим.`,
-      })
-      return
+  const isBwRequested = String(color_mode).toLowerCase() === 'bw'
+  const isDuplexRequested =
+    String(sides_mode).toLowerCase() === 'duplex' ||
+    String(sides_mode).toLowerCase() === 'duplex_bw_back'
+  const priceMode = (isBwRequested ? 'bw' : 'color') + '_' + (isDuplexRequested ? 'duplex' : 'single')
+  const supportsBw = await readTechnologySupportsBw(db, technology_code)
+  if (isBwRequested && !supportsBw) {
+    return {
+      status: 422,
+      body: { error: `Технология ${technology_code} не поддерживает режим ч/б. Выберите цветной режим.` },
     }
-    const pp = await db.get<any>(`
-      SELECT id, sheet_width_mm, sheet_height_mm,
-             price_bw_single, price_bw_duplex, price_color_single, price_color_duplex
-      FROM print_prices
-      WHERE LOWER(technology_code) = LOWER(?) AND is_active = 1 AND counter_unit = 'sheets'
-      ORDER BY id DESC LIMIT 1
-    `, [technology_code])
-    if (!pp) {
-      const rollRates = await RollWideM2PricingService.loadRatesByTechnology(String(technology_code))
-      if (rollRates?.m2PricingKind === 'roll_wide') {
-        if (!ensureRollWideM2FeatureEnabled(res)) return
-        const areaM2 = (w * h) / 1_000_000
-        if (!Number.isFinite(areaM2) || areaM2 <= 0) {
-          res.status(400).json({ error: 'Некорректная площадь изделия для расчёта по м²' })
-          return
+  }
+  const pp = await db.get<any>(`
+    SELECT id, sheet_width_mm, sheet_height_mm,
+           price_bw_single, price_bw_duplex, price_color_single, price_color_duplex
+    FROM print_prices
+    WHERE LOWER(technology_code) = LOWER(?) AND is_active = 1 AND counter_unit = 'sheets'
+    ORDER BY id DESC LIMIT 1
+  `, [technology_code])
+  if (!pp) {
+    const rollRates = await RollWideM2PricingService.loadRatesByTechnology(String(technology_code))
+    if (rollRates?.m2PricingKind === 'roll_wide') {
+      if (!isRollWideM2Enabled()) {
+        return {
+          status: 403,
+          body: {
+            error:
+              'Профиль roll_wide_m2 временно отключён feature-flag FEATURE_ROLL_WIDE_M2. Обратитесь к администратору.',
+          },
         }
+      }
+      const areaM2 = (w * h) / 1_000_000
+      if (!Number.isFinite(areaM2) || areaM2 <= 0) {
+        return { status: 400, body: { error: 'Некорректная площадь изделия для расчёта по м²' } }
+      }
 
-        let rollTiers: RollWideM2TierRow[] = []
-        try {
-          rollTiers = await db.all<RollWideM2TierRow[]>(
-            `SELECT min_m2, max_m2, price_per_m2
-             FROM print_price_roll_m2_tiers
-             WHERE print_price_id = ?
-             ORDER BY min_m2`,
-            [rollRates.printPriceId],
-          )
-        } catch {
-          rollTiers = []
-        }
+      let rollTiers: RollWideM2TierRow[] = []
+      try {
+        rollTiers = await db.all<RollWideM2TierRow[]>(
+          `SELECT min_m2, max_m2, price_per_m2
+           FROM print_price_roll_m2_tiers
+           WHERE print_price_id = ?
+           ORDER BY min_m2`,
+          [rollRates.printPriceId],
+        )
+      } catch {
+        rollTiers = []
+      }
 
-        let tiers = deriveQtyTiersFromTotalM2(rollTiers, areaM2).map((t) => ({
-          min_qty: t.min_qty,
-          max_qty: t.max_qty,
-          unit_price: t.unit_price,
-        }))
+      let tiers = deriveQtyTiersFromTotalM2(rollTiers, areaM2).map((t) => ({
+        min_qty: t.min_qty,
+        max_qty: t.max_qty,
+        unit_price: t.unit_price,
+      }))
 
-        if (tiers.length === 0) {
-          const baseRate = Number(rollRates.price_color_per_m2 ?? 0)
-          if (!Number.isFinite(baseRate) || baseRate <= 0) {
-            res.status(404).json({
-              error: `Для технологии ${technology_code} (roll m²) не задана color-ставка`,
-            })
-            return
+      if (tiers.length === 0) {
+        const baseRate = Number(rollRates.price_color_per_m2 ?? 0)
+        if (!Number.isFinite(baseRate) || baseRate <= 0) {
+          return {
+            status: 404,
+            body: { error: `Для технологии ${technology_code} (roll m²) не задана color-ставка` },
           }
-          const unitPrice = Math.round(baseRate * areaM2 * 100) / 100
-          tiers = [{ min_qty: 1, max_qty: undefined, unit_price: unitPrice }]
         }
+        const unitPrice = Math.round(baseRate * areaM2 * 100) / 100
+        tiers = [{ min_qty: 1, max_qty: undefined, unit_price: unitPrice }]
+      }
 
-        res.json({
+      return {
+        status: 200,
+        body: {
           counter_unit: 'm2',
           m2_pricing_kind: 'roll_wide',
           piece_area_m2: areaM2,
@@ -718,161 +767,215 @@ router.get('/print-prices/derive', asyncHandler(async (req, res) => {
           tiers,
           note:
             'Roll-wide m²: диапазоны конвертированы из total_m² в qty для текущего формата. Цена заказа в runtime остаётся в оси м².',
-        })
-        return
+        },
       }
+    }
 
-      // Рулон / пог. м: в центре нет листовых диапазонов — считаем одну «цену за изделие» как в SimplifiedPricingService (roll)
-      const ppMeters = await db.get<{
-        id: number
-        price_bw_per_meter: number | null
-        price_color_per_meter: number | null
-      }>(
-        `
-        SELECT id, price_bw_per_meter, price_color_per_meter FROM print_prices
-        WHERE technology_code = ? AND is_active = 1 AND counter_unit = 'meters'
-        ORDER BY id DESC LIMIT 1
-      `,
-        [technology_code],
-      )
-      if (!ppMeters) {
-        res.status(404).json({ error: `Цены для технологии ${technology_code} не найдены` })
-        return
-      }
-      const isColor = !isBwRequested
-      const perMeter = isColor
-        ? ppMeters.price_color_per_meter != null
-          ? Number(ppMeters.price_color_per_meter)
-          : 0
-        : ppMeters.price_bw_per_meter != null
-          ? Number(ppMeters.price_bw_per_meter)
-          : 0
-      if (!Number.isFinite(perMeter) || perMeter <= 0) {
-        res.status(404).json({
+    // Рулон / пог. м: в центре нет листовых диапазонов — считаем одну «цену за изделие» как в SimplifiedPricingService (roll)
+    const ppMeters = await db.get<{
+      id: number
+      price_bw_per_meter: number | null
+      price_color_per_meter: number | null
+    }>(
+      `
+      SELECT id, price_bw_per_meter, price_color_per_meter FROM print_prices
+      WHERE technology_code = ? AND is_active = 1 AND counter_unit = 'meters'
+      ORDER BY id DESC LIMIT 1
+    `,
+      [technology_code],
+    )
+    if (!ppMeters) {
+      return { status: 404, body: { error: `Цены для технологии ${technology_code} не найдены` } }
+    }
+    const isColor = !isBwRequested
+    const perMeter = isColor
+      ? ppMeters.price_color_per_meter != null
+        ? Number(ppMeters.price_color_per_meter)
+        : 0
+      : ppMeters.price_bw_per_meter != null
+        ? Number(ppMeters.price_bw_per_meter)
+        : 0
+    if (!Number.isFinite(perMeter) || perMeter <= 0) {
+      return {
+        status: 404,
+        body: {
           error: `Для технологии ${technology_code} (пог. м) не задана цена за погонный метр (${isColor ? 'цвет' : 'ч/б'})`,
-        })
-        return
+        },
       }
-      const widthMeters = Math.max(w, h) / 1000
-      const metersPerItem = Math.min(w, h) / 1000
-      const unitPrice = Math.round(perMeter * widthMeters * metersPerItem * 100) / 100
-      res.json({
+    }
+    const widthMeters = Math.max(w, h) / 1000
+    const metersPerItem = Math.min(w, h) / 1000
+    const unitPrice = Math.round(perMeter * widthMeters * metersPerItem * 100) / 100
+    return {
+      status: 200,
+      body: {
         counter_unit: 'meters',
         items_per_sheet: 1,
         tiers: buildRollDerivePlaceholderTiers(unitPrice),
         note:
           'Рулон: цена за изделие из пг.м и размера (как в калькуляторе). Диапазоны 1/5/10/50/100/500/1000 шт — временно с одной ценой на все ступени; расчёт и списание в заказе идут по пг.м (центр), не по этим tier-ам.',
-      })
-      return
+      },
     }
-    let sheetW = pp.sheet_width_mm ?? 320
-    let sheetH = pp.sheet_height_mm ?? 450
+  }
+  let sheetW = pp.sheet_width_mm ?? 320
+  let sheetH = pp.sheet_height_mm ?? 450
 
-    const lw = layoutWq != null && String(layoutWq).trim() !== '' ? Number(layoutWq) : NaN
-    const lh = layoutHq != null && String(layoutHq).trim() !== '' ? Number(layoutHq) : NaN
-    if (Number.isFinite(lw) && Number.isFinite(lh) && lw > 0 && lh > 0) {
-      sheetW = lw
-      sheetH = lh
-    } else if (materialIdQ != null && String(materialIdQ).trim() !== '') {
-      const mid = Number(materialIdQ)
-      if (Number.isFinite(mid) && mid > 0) {
-        const mat = await db.get<{ sheet_width: number | null; sheet_height: number | null }>(
-          `SELECT sheet_width, sheet_height FROM materials WHERE id = ? AND is_active = 1`,
-          [mid]
-        )
-        const mw = mat?.sheet_width != null && Number(mat.sheet_width) > 0 ? Number(mat.sheet_width) : 0
-        const mh = mat?.sheet_height != null && Number(mat.sheet_height) > 0 ? Number(mat.sheet_height) : 0
-        if (mw > 0 && mh > 0) {
-          sheetW = mw
-          sheetH = mh
-        }
+  const lw = layoutWq != null && String(layoutWq).trim() !== '' ? Number(layoutWq) : NaN
+  const lh = layoutHq != null && String(layoutHq).trim() !== '' ? Number(layoutHq) : NaN
+  if (Number.isFinite(lw) && Number.isFinite(lh) && lw > 0 && lh > 0) {
+    sheetW = lw
+    sheetH = lh
+  } else if (materialIdQ != null && String(materialIdQ).trim() !== '') {
+    const mid = Number(materialIdQ)
+    if (Number.isFinite(mid) && mid > 0) {
+      const mat = await db.get<{ sheet_width: number | null; sheet_height: number | null }>(
+        `SELECT sheet_width, sheet_height FROM materials WHERE id = ? AND is_active = 1`,
+        [mid]
+      )
+      const mw = mat?.sheet_width != null && Number(mat.sheet_width) > 0 ? Number(mat.sheet_width) : 0
+      const mh = mat?.sheet_height != null && Number(mat.sheet_height) > 0 ? Number(mat.sheet_height) : 0
+      if (mw > 0 && mh > 0) {
+        sheetW = mw
+        sheetH = mh
       }
     }
+  }
 
-    const cutMarginMm = cutMarginQ != null && String(cutMarginQ).trim() !== '' ? Number(cutMarginQ) : undefined
-    const cutGapMm = cutGapQ != null && String(cutGapQ).trim() !== '' ? Number(cutGapQ) : undefined
-    const itemsOverride = itemsOverrideQ != null && String(itemsOverrideQ).trim() !== '' ? Number(itemsOverrideQ) : undefined
-    const itemsPerSheet = itemsPerSheetForDerive({
-      itemWidthMm: w,
-      itemHeightMm: h,
-      sheetWidthMm: sheetW,
-      sheetHeightMm: sheetH,
-      cutMarginMm,
-      cutGapMm,
-      itemsPerSheetOverride: itemsOverride,
+  const cutMarginMm = cutMarginQ != null && String(cutMarginQ).trim() !== '' ? Number(cutMarginQ) : undefined
+  const cutGapMm = cutGapQ != null && String(cutGapQ).trim() !== '' ? Number(cutGapQ) : undefined
+  const itemsOverride = itemsOverrideQ != null && String(itemsOverrideQ).trim() !== '' ? Number(itemsOverrideQ) : undefined
+  const itemsPerSheet = itemsPerSheetForDerive({
+    itemWidthMm: w,
+    itemHeightMm: h,
+    sheetWidthMm: sheetW,
+    sheetHeightMm: sheetH,
+    cutMarginMm,
+    cutGapMm,
+    itemsPerSheetOverride: itemsOverride,
+  })
+  const sheetRows = await db.all<any>(`
+    SELECT id, price_bw_single, price_bw_duplex, price_color_single, price_color_duplex
+    FROM print_prices
+    WHERE LOWER(technology_code) = LOWER(?) AND is_active = 1 AND counter_unit = 'sheets'
+    ORDER BY id DESC
+  `, [technology_code])
+  const sheetIds = (Array.isArray(sheetRows) ? sheetRows : [])
+    .map((row) => Number(row.id))
+    .filter((id) => Number.isInteger(id) && id > 0)
+  const tierRows = sheetIds.length > 0
+    ? await db.all<any>(`
+      SELECT print_price_id, min_sheets, max_sheets, price_per_sheet
+      FROM print_price_tiers
+      WHERE price_mode = ? AND print_price_id IN (${sheetIds.map(() => '?').join(',')})
+      ORDER BY min_sheets
+    `, [priceMode, ...sheetIds])
+    : []
+  const tiersByPriceId = new Map<number, CentralSheetTier[]>()
+  for (const id of sheetIds) tiersByPriceId.set(id, [])
+  for (const tier of Array.isArray(tierRows) ? tierRows : []) {
+    const id = Number(tier.print_price_id)
+    const bucket = tiersByPriceId.get(id)
+    if (!bucket) continue
+    bucket.push({
+      min_sheets: Number(tier.min_sheets),
+      max_sheets: tier.max_sheets,
+      price_per_sheet: Number(tier.price_per_sheet) || 0,
     })
-    const sheetRows = await db.all<any>(`
-      SELECT id, price_bw_single, price_bw_duplex, price_color_single, price_color_duplex
-      FROM print_prices
-      WHERE LOWER(technology_code) = LOWER(?) AND is_active = 1 AND counter_unit = 'sheets'
-      ORDER BY id DESC
-    `, [technology_code])
-    const sheetIds = (Array.isArray(sheetRows) ? sheetRows : [])
-      .map((row) => Number(row.id))
-      .filter((id) => Number.isInteger(id) && id > 0)
-    const tierRows = sheetIds.length > 0
-      ? await db.all<any>(`
-        SELECT print_price_id, min_sheets, max_sheets, price_per_sheet
-        FROM print_price_tiers
-        WHERE price_mode = ? AND print_price_id IN (${sheetIds.map(() => '?').join(',')})
-        ORDER BY min_sheets
-      `, [priceMode, ...sheetIds])
-      : []
-    const tiersByPriceId = new Map<number, CentralSheetTier[]>()
-    for (const id of sheetIds) tiersByPriceId.set(id, [])
-    for (const tier of Array.isArray(tierRows) ? tierRows : []) {
-      const id = Number(tier.print_price_id)
-      const bucket = tiersByPriceId.get(id)
-      if (!bucket) continue
-      bucket.push({
-        min_sheets: Number(tier.min_sheets),
-        max_sheets: tier.max_sheets,
-        price_per_sheet: Number(tier.price_per_sheet) || 0,
-      })
-    }
-    const flatFieldByMode: Record<string, string> = {
-      color_single: 'price_color_single',
-      color_duplex: 'price_color_duplex',
-      bw_single: 'price_bw_single',
-      bw_duplex: 'price_bw_duplex',
-    }
-    const flatField = flatFieldByMode[priceMode]
-    const rows = Array.isArray(sheetRows) ? sheetRows : []
-    const flatOf = (row: any) => Number(flatField ? row?.[flatField] : 0)
-    // Только односторонний цвет: со второго диапазона в базе часто 0,
-    // хотя ставка есть на более старой записи или в плоской цене принтера.
-    // Остальные режимы читают первую запись после приоритета подробных диапазонов, нули не подменяем.
-    const fillZeroSlots = priceMode === 'color_single'
-    const prioritizedTierLists = prioritizeRangedCentralSheetTierLists(
-      sheetIds.map((id) => tiersByPriceId.get(id) ?? []),
-    )
-    const tierLists = fillZeroSlots
-      ? prioritizedTierLists
-      : [prioritizedTierLists[0] ?? []]
-    const flatPrice = fillZeroSlots
-      ? rows.map(flatOf).find((price) => Number.isFinite(price) && price > 0) ?? 0
-      : flatOf(rows[0])
-    const resolved = mergeCentralSheetTierLists(tierLists, flatPrice, { fillZeroSlots })
-    if (resolved.tiers.length === 0) {
-      res.json({
+  }
+  const flatFieldByMode: Record<string, string> = {
+    color_single: 'price_color_single',
+    color_duplex: 'price_color_duplex',
+    bw_single: 'price_bw_single',
+    bw_duplex: 'price_bw_duplex',
+  }
+  const flatField = flatFieldByMode[priceMode]
+  const rows = Array.isArray(sheetRows) ? sheetRows : []
+  const flatOf = (row: any) => Number(flatField ? row?.[flatField] : 0)
+  // Только односторонний цвет: со второго диапазона в базе часто 0,
+  // хотя ставка есть на более старой записи или в плоской цене принтера.
+  // Остальные режимы читают первую запись после приоритета подробных диапазонов, нули не подменяем.
+  const fillZeroSlots = priceMode === 'color_single'
+  const prioritizedTierLists = prioritizeRangedCentralSheetTierLists(
+    sheetIds.map((id) => tiersByPriceId.get(id) ?? []),
+  )
+  const tierLists = fillZeroSlots
+    ? prioritizedTierLists
+    : [prioritizedTierLists[0] ?? []]
+  const flatPrice = fillZeroSlots
+    ? rows.map(flatOf).find((price) => Number.isFinite(price) && price > 0) ?? 0
+    : flatOf(rows[0])
+  const resolved = mergeCentralSheetTierLists(tierLists, flatPrice, { fillZeroSlots })
+  if (resolved.tiers.length === 0) {
+    return {
+      status: 200,
+      body: {
         items_per_sheet: itemsPerSheet,
         tiers: [],
         message: 'Добавьте диапазоны тиража или плоскую цену за лист в настройках цен печати',
-      })
-      return
+      },
     }
-    const derivedTiers = toProductQtyTiers(resolved.tiers, itemsPerSheet)
-    res.json({
+  }
+  const derivedTiers = toProductQtyTiers(resolved.tiers, itemsPerSheet)
+  return {
+    status: 200,
+    body: {
       items_per_sheet: itemsPerSheet,
       sheet_size: { width_mm: sheetW, height_mm: sheetH },
       tiers: derivedTiers,
       ...(resolved.usedFlat && resolved.tiers.every((tier) => tier.min_sheets === 1 && tier.max_sheets == null)
         ? { note: 'Взята плоская ставка за лист: положительных диапазонов тиража нет.' }
         : {}),
-    })
+    },
+  }
+}
+
+// GET /api/pricing/print-prices/derive — должен быть ДО /:id, иначе "derive" матчится как id - рассчитать цены за ед. по размеру продукта из центральных диапазонов
+// ?technology_code=laser_prof&width_mm=105&height_mm=148&color_mode=color&sides_mode=single
+// Опционально: material_id — взять sheet_width/sheet_height со склада; или sheet_width_mm + sheet_height_mm — явный формат раскладки (приоритет выше material_id и выше размеров из print_prices).
+router.get('/print-prices/derive', asyncHandler(async (req, res) => {
+  try {
+    const db = await getDb()
+    const result = await computeDerivedPrintPrice(db, req.query as DeriveQueryParams)
+    res.status(result.status).json(result.body)
   } catch (e) {
     console.error('derive print prices:', e)
     res.status(500).json({ error: 'Ошибка расчёта' })
+  }
+}))
+
+// POST /api/pricing/print-prices/derive-batch — пакетный расчёт цен печати с дедупликацией одинаковых комбинаций
+router.post('/print-prices/derive-batch', asyncHandler(async (req, res) => {
+  const items = req.body?.items
+  if (!Array.isArray(items)) {
+    res.status(400).json({ success: false, error: 'items must be an array' })
+    return
+  }
+  if (items.length > DERIVE_BATCH_MAX_ITEMS) {
+    res.status(400).json({ success: false, error: `Too many items (max ${DERIVE_BATCH_MAX_ITEMS})` })
+    return
+  }
+  try {
+    const db = await getDb()
+    const cache = new Map<string, DeriveComputeResult>()
+    const results: Array<{ status: number; ok: boolean; data: Record<string, unknown> }> = []
+    for (const rawItem of items) {
+      const params = (rawItem && typeof rawItem === 'object' ? rawItem : {}) as DeriveQueryParams
+      const key = normalizeDeriveKey(params)
+      let computed = cache.get(key)
+      if (!computed) {
+        computed = await computeDerivedPrintPrice(db, params)
+        cache.set(key, computed)
+      }
+      results.push({
+        status: computed.status,
+        ok: computed.status >= 200 && computed.status < 300,
+        data: computed.body,
+      })
+    }
+    res.json({ success: true, data: results })
+  } catch (e) {
+    console.error('derive-batch print prices:', e)
+    res.status(500).json({ success: false, error: 'Ошибка пакетного расчёта' })
   }
 }))
 

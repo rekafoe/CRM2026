@@ -74,7 +74,7 @@ export default function useProductTemplatePage(productId: number | undefined): U
 
   const [product, setProduct] = useState<ProductWithDetails | null>(null)
   const [templateConfigId, setTemplateConfigId] = useState<number | null>(null)
-  const [loading, setLoading] = useState(false)
+  const [loading, setLoading] = useState(() => Boolean(productId))
   const [loadingLists, setLoadingLists] = useState(false)
   const [saving, setSaving] = useState(false)
 
@@ -148,13 +148,20 @@ export default function useProductTemplatePage(productId: number | undefined): U
   )
 
   useEffect(() => {
-    if (!productId) return
+    if (!productId) {
+      lastLoadedProductIdRef.current = null
+      setProduct(null)
+      setTemplateConfigId(null)
+      setLoading(false)
+      return
+    }
     if (lastLoadedProductIdRef.current === productId) return
     lastLoadedProductIdRef.current = productId
 
     const load = async () => {
       try {
         setLoading(true)
+        setProduct(null)
         setTemplateConfigId(null)
         dispatch({ type: 'reset' })
 

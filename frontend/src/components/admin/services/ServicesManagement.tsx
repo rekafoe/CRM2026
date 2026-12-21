@@ -9,7 +9,7 @@ import { AppIcon } from '../../ui/AppIcon';
 import { PricingService } from '../../../types/pricing';
 import { ServiceFormState } from './components/ServiceForm';
 import usePricingServices from '../../../hooks/pricing/usePricingServices';
-import { addRangeBoundary, createServiceCategory, createServiceVariant, getServiceCategories, getServiceVariants } from '../../../services/pricing';
+import { addRangeBoundary, createServiceCategory, createServiceVariant, getPricingServicesBundle, getServiceCategories } from '../../../services/pricing';
 import { ServiceCategory } from '../../../types/pricing';
 import { getMaterials } from '../../../api';
 import { ServiceCategoriesBlock } from './components/ServiceCategoriesBlock';
@@ -191,28 +191,49 @@ const ServicesManagement: React.FC<ServicesManagementProps> = ({ showHeader = tr
 
   const combinedError = state.actionError || servicesError;
 
-  // Проверяем наличие вариантов для услуг
+  // Проверяем наличие вариантов для услуг одним батч-запросом (вместо N+1 GET на каждую услугу)
+  const serviceIdsKey = useMemo(
+    () =>
+      services
+        .map((s) => Number(s.id))
+        .filter((id) => Number.isFinite(id) && id > 0)
+        .sort((a, b) => a - b)
+        .join(','),
+    [services]
+  );
+
   useEffect(() => {
+    if (!serviceIdsKey) {
+      setServicesWithVariants(new Set());
+      return;
+    }
+    let cancelled = false;
+    const ids = serviceIdsKey.split(',').map(Number);
     const checkVariants = async () => {
       const servicesWithVariantsSet = new Set<number>();
-      await Promise.all(
-        services.map(async (service) => {
-          try {
-            const variants = await getServiceVariants(service.id);
-            if (variants.length > 0) {
-              servicesWithVariantsSet.add(service.id);
+      const CHUNK_SIZE = 200;
+      for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
+        const chunk = ids.slice(i, i + CHUNK_SIZE);
+        try {
+          const bundle = await getPricingServicesBundle(chunk);
+          for (const id of chunk) {
+            if ((bundle[id]?.variants?.length ?? 0) > 0) {
+              servicesWithVariantsSet.add(id);
             }
-          } catch (err) {
-            // Игнорируем ошибки
           }
-        })
-      );
-      setServicesWithVariants(servicesWithVariantsSet);
+        } catch {
+          // Игнорируем ошибки
+        }
+      }
+      if (!cancelled) {
+        setServicesWithVariants(servicesWithVariantsSet);
+      }
     };
-    if (services.length > 0) {
-      void checkVariants();
-    }
-  }, [services]);
+    void checkVariants();
+    return () => {
+      cancelled = true;
+    };
+  }, [serviceIdsKey]);
 
   // Хуки для операций
   const serviceOperations = useServiceOperations({

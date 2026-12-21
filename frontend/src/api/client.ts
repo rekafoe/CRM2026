@@ -122,7 +122,7 @@ apiClient.interceptors.request.use(
 );
 
 // Интерцептор: 429 Too Many Requests — пауза и повтор (сервер / прокси часто режут всплески)
-const MAX_429_RETRIES = 5;
+const MAX_429_RETRIES = 3;
 apiClient.interceptors.response.use(
   (response) => response,
   async (error) => {
@@ -135,9 +135,10 @@ apiClient.interceptors.response.use(
         cfg.__retry429 = n;
         const h = (error.response?.headers || {}) as Record<string, string>;
         const ra = h['retry-after'] ?? h['Retry-After'];
+        const jitterMs = Math.floor(Math.random() * 400);
         const waitMs = ra
-          ? Math.min(30000, Math.max(300, parseInt(String(ra), 10) * 1000))
-          : Math.min(12000, 500 * 2 ** (n - 1));
+          ? Math.min(30000, Math.max(300, parseInt(String(ra), 10) * 1000)) + jitterMs
+          : Math.min(12000, 500 * 2 ** (n - 1)) + jitterMs;
         await new Promise<void>((r) => setTimeout(r, waitMs));
         return apiClient.request(cfg);
       }

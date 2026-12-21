@@ -345,10 +345,12 @@ export async function updateBindingService(id: number, payload: UpdatePricingSer
 
 export async function deletePricingService(id: number): Promise<void> {
   await api.delete(`/pricing/services/${id}`);
+  invalidatePricingServicesBundleCache(id);
 }
 
 export async function deleteBindingService(id: number): Promise<void> {
   await api.delete(`/pricing/bindings/${id}`);
+  invalidatePricingServicesBundleCache(id);
 }
 
 export async function quoteBindingService(payload: BindingQuotePayload): Promise<BindingQuoteResponse> {
@@ -362,10 +364,40 @@ export async function quoteBindingService(payload: BindingQuotePayload): Promise
 }
 
 // --- Типы цен (price types) ---
+const PRICE_TYPES_CACHE_TTL_MS = 60_000;
+const priceTypesCache = new Map<string, { data: PriceType[]; ts: number }>();
+const priceTypesInFlight = new Map<string, Promise<PriceType[]>>();
+
+export function invalidatePriceTypesCache(): void {
+  priceTypesCache.clear();
+  priceTypesInFlight.clear();
+}
+
 export async function getPriceTypes(activeOnly = false): Promise<PriceType[]> {
-  const response = await api.get('/pricing/price-types', { params: activeOnly ? { active: '1' } : {} });
-  const payload: any = (response.data as any)?.data ?? response.data ?? [];
-  return Array.isArray(payload) ? payload : [];
+  const key = activeOnly ? 'active' : 'all';
+  const now = Date.now();
+  const cached = priceTypesCache.get(key);
+  if (cached && now - cached.ts < PRICE_TYPES_CACHE_TTL_MS) {
+    return cached.data;
+  }
+  const existing = priceTypesInFlight.get(key);
+  if (existing) return existing;
+
+  const req = api
+    .get('/pricing/price-types', { params: activeOnly ? { active: '1' } : {} })
+    .then((response) => {
+      const payload: any = (response.data as any)?.data ?? response.data ?? [];
+      const list = Array.isArray(payload) ? payload : [];
+      priceTypesCache.set(key, { data: list, ts: Date.now() });
+      return list;
+    })
+    .finally(() => {
+      if (priceTypesInFlight.get(key) === req) {
+        priceTypesInFlight.delete(key);
+      }
+    });
+  priceTypesInFlight.set(key, req);
+  return req;
 }
 
 export async function createPriceType(payload: { key: string; name: string; multiplier: number; productionDays?: number; description?: string; sortOrder?: number }): Promise<PriceType> {
@@ -377,6 +409,7 @@ export async function createPriceType(payload: { key: string; name: string; mult
     description: payload.description ?? null,
     sort_order: payload.sortOrder ?? 0,
   });
+  invalidatePriceTypesCache();
   return (response.data as any)?.data ?? response.data;
 }
 
@@ -392,11 +425,13 @@ export async function updatePriceType(id: number, data: { name?: string; multipl
     is_active: data.isActive,
     isActive: data.isActive,
   });
+  invalidatePriceTypesCache();
   return (response.data as any)?.data ?? response.data;
 }
 
 export async function deletePriceType(id: number): Promise<void> {
   await api.delete(`/pricing/price-types/${id}`);
+  invalidatePriceTypesCache();
 }
 
 // --- Категории послепечатных услуг ---
@@ -459,10 +494,12 @@ export async function createServiceVolumeTier(serviceId: number, payload: Servic
     }
     
     const response = await api.post(`/pricing/services/${serviceId}/variants/${normalizedVariantId}/tiers`, requestBody);
+    invalidatePricingServicesBundleCache(serviceId);
     const data = (response.data as any)?.data ?? response.data;
     return mapTier(data);
   }
   const response = await api.post(`/pricing/services/${serviceId}/tiers`, requestBody);
+  invalidatePricingServicesBundleCache(serviceId);
   const data = (response.data as any)?.data ?? response.data;
   return mapTier(data);
 }
@@ -473,12 +510,14 @@ export async function updateServiceVolumeTier(serviceId: number, tierId: number,
     price_per_unit: payload.rate,
     is_active: payload.isActive,
   });
+  invalidatePricingServicesBundleCache(serviceId);
   const data = (response.data as any)?.data ?? response.data;
   return mapTier(data);
 }
 
 export async function deleteServiceVolumeTier(serviceId: number, tierId: number): Promise<void> {
   await api.delete(`/pricing/services/${serviceId}/tiers/${tierId}`);
+  invalidatePricingServicesBundleCache(serviceId);
 }
 
 export async function calculatePrice(payload: CalculatePriceRequest): Promise<CalculatePriceResponse> {
@@ -571,6 +610,7 @@ export async function createServiceVariant(serviceId: number, payload: ServiceVa
     ...(payload.meter_basis !== undefined ? { meter_basis: payload.meter_basis } : {}),
     ...(payload.parentVariantId !== undefined ? { parent_variant_id: payload.parentVariantId } : {}),
   });
+  invalidatePricingServicesBundleCache(serviceId);
   const data = (response.data as any)?.data ?? response.data;
   return mapVariant(data);
 }
@@ -597,6 +637,7 @@ export async function updateServiceVariant(serviceId: number, variantId: number 
   if (payload.parentVariantId !== undefined) body.parent_variant_id = payload.parentVariantId;
 
   const response = await api.put(`/pricing/services/${serviceId}/variants/${normalizedVariantId}`, body);
+  invalidatePricingServicesBundleCache(serviceId);
   const data = (response.data as any)?.data ?? response.data;
   return mapVariant(data);
 }
@@ -612,6 +653,7 @@ export async function deleteServiceVariant(serviceId: number, variantId: number 
   }
   
   await api.delete(`/pricing/services/${serviceId}/variants/${normalizedVariantId}`);
+  invalidatePricingServicesBundleCache(serviceId);
 }
 
 export async function getServiceVariantTiers(serviceId: number, variantId: number | string): Promise<ServiceVolumeTier[]> {
@@ -660,38 +702,119 @@ export type PricingServicesBundleEntry = {
   variantTiers: Record<number, ServiceVolumeTier[]>;
 };
 
-/** Один HTTP-запрос: варианты, базовые tiers и tiers вариантов для списка услуг */
-export async function getPricingServicesBundle(serviceIds: number[]): Promise<Record<number, PricingServicesBundleEntry>> {
+const PRICING_BUNDLE_CACHE_TTL_MS = 60_000;
+const PRICING_BUNDLE_CHUNK_SIZE = 200;
+const pricingBundleCache = new Map<number, { entry: PricingServicesBundleEntry; ts: number }>();
+const pricingBundleInFlight = new Map<number, Promise<PricingServicesBundleEntry>>();
+
+function emptyPricingBundleEntry(): PricingServicesBundleEntry {
+  return { variants: [], baseTiers: [], variantTiers: {} };
+}
+
+export function invalidatePricingServicesBundleCache(serviceId?: number): void {
+  if (serviceId != null && Number.isFinite(Number(serviceId))) {
+    const sid = Number(serviceId);
+    pricingBundleCache.delete(sid);
+    pricingBundleInFlight.delete(sid);
+    return;
+  }
+  pricingBundleCache.clear();
+  pricingBundleInFlight.clear();
+}
+
+/** Один HTTP-запрос: варианты, базовые tiers и tiers вариантов для списка услуг (с TTL-кэшем и дедупликацией) */
+export async function getPricingServicesBundle(
+  serviceIds: number[],
+  force = false
+): Promise<Record<number, PricingServicesBundleEntry>> {
   const uniq = [...new Set(serviceIds.map(Number).filter((n) => Number.isFinite(n) && n > 0))];
   if (uniq.length === 0) return {};
-  const response = await apiClient.post('/pricing/services/pricing-bundle', { serviceIds: uniq }, { timeout: 60000 });
-  const payload: Record<string, unknown> =
-    ((response.data as { data?: Record<string, unknown> })?.data as Record<string, unknown>) ??
-    ((response.data as Record<string, unknown> | undefined) ?? {});
+
+  const now = Date.now();
   const out: Record<number, PricingServicesBundleEntry> = {};
-  for (const [key, raw] of Object.entries(payload)) {
-    const sid = Number(key);
-    if (!Number.isFinite(sid)) continue;
-    const entry = raw as {
-      variants?: unknown[];
-      baseTiers?: unknown[];
-      variantTiers?: Record<string, unknown[]>;
-    };
-    const variantsList = Array.isArray(entry?.variants) ? entry.variants : [];
-    const baseList = Array.isArray(entry?.baseTiers) ? entry.baseTiers : [];
-    const vtRaw = entry?.variantTiers && typeof entry.variantTiers === 'object' ? entry.variantTiers : {};
-    const variantTiers: Record<number, ServiceVolumeTier[]> = {};
-    for (const [vidStr, tiers] of Object.entries(vtRaw)) {
-      const vid = Number(vidStr);
-      if (!Number.isFinite(vid)) continue;
-      variantTiers[vid] = Array.isArray(tiers) ? tiers.map(mapTier) : [];
+  const waitPromises: Array<[number, Promise<PricingServicesBundleEntry>]> = [];
+  const missingIds: number[] = [];
+
+  for (const sid of uniq) {
+    if (!force) {
+      const cached = pricingBundleCache.get(sid);
+      if (cached && now - cached.ts < PRICING_BUNDLE_CACHE_TTL_MS) {
+        out[sid] = cached.entry;
+        continue;
+      }
+      const inFlight = pricingBundleInFlight.get(sid);
+      if (inFlight) {
+        waitPromises.push([sid, inFlight]);
+        continue;
+      }
     }
-    out[sid] = {
-      variants: variantsList.map(mapVariant),
-      baseTiers: baseList.map(mapTier),
-      variantTiers,
-    };
+    missingIds.push(sid);
   }
+
+  if (missingIds.length > 0) {
+    for (let i = 0; i < missingIds.length; i += PRICING_BUNDLE_CHUNK_SIZE) {
+      const chunk = missingIds.slice(i, i + PRICING_BUNDLE_CHUNK_SIZE);
+      const chunkPromise = apiClient
+        .post('/pricing/services/pricing-bundle', { serviceIds: chunk }, { timeout: 60000 })
+        .then((response) => {
+          const payload: Record<string, unknown> =
+            ((response.data as { data?: Record<string, unknown> })?.data as Record<string, unknown>) ??
+            ((response.data as Record<string, unknown> | undefined) ?? {});
+          const fetchedAt = Date.now();
+          const parsedChunk: Record<number, PricingServicesBundleEntry> = {};
+          for (const sid of chunk) {
+            const raw = payload[String(sid)];
+            if (raw && typeof raw === 'object') {
+              const entry = raw as {
+                variants?: unknown[];
+                baseTiers?: unknown[];
+                variantTiers?: Record<string, unknown[]>;
+              };
+              const variantsList = Array.isArray(entry.variants) ? entry.variants : [];
+              const baseList = Array.isArray(entry.baseTiers) ? entry.baseTiers : [];
+              const vtRaw = entry.variantTiers && typeof entry.variantTiers === 'object' ? entry.variantTiers : {};
+              const variantTiers: Record<number, ServiceVolumeTier[]> = {};
+              for (const [vidStr, tiers] of Object.entries(vtRaw)) {
+                const vid = Number(vidStr);
+                if (!Number.isFinite(vid)) continue;
+                variantTiers[vid] = Array.isArray(tiers) ? tiers.map(mapTier) : [];
+              }
+              parsedChunk[sid] = {
+                variants: variantsList.map(mapVariant),
+                baseTiers: baseList.map(mapTier),
+                variantTiers,
+              };
+            } else {
+              parsedChunk[sid] = emptyPricingBundleEntry();
+            }
+            pricingBundleCache.set(sid, { entry: parsedChunk[sid], ts: fetchedAt });
+          }
+          return parsedChunk;
+        });
+
+      for (const sid of chunk) {
+        const sidPromise = chunkPromise
+          .then((parsedChunk) => parsedChunk[sid] ?? emptyPricingBundleEntry())
+          .finally(() => {
+            if (pricingBundleInFlight.get(sid) === sidPromise) {
+              pricingBundleInFlight.delete(sid);
+            }
+          });
+        pricingBundleInFlight.set(sid, sidPromise);
+        waitPromises.push([sid, sidPromise]);
+      }
+    }
+  }
+
+  if (waitPromises.length > 0) {
+    const resolved = await Promise.all(
+      waitPromises.map(async ([sid, promise]) => [sid, await promise] as const)
+    );
+    for (const [sid, entry] of resolved) {
+      out[sid] = entry;
+    }
+  }
+
   return out;
 }
 
@@ -710,6 +833,7 @@ export async function createServiceVariantTier(serviceId: number, variantId: num
     price_per_unit: payload.rate,
     is_active: payload.isActive ?? true,
   });
+  invalidatePricingServicesBundleCache(serviceId);
   const data = (response.data as any)?.data ?? response.data;
   return mapTier(data);
 }
@@ -731,12 +855,14 @@ export async function updateServiceVariantTier(serviceId: number, variantId: num
     is_active: payload.isActive,
     variant_id: normalizedVariantId,
   });
+  invalidatePricingServicesBundleCache(serviceId);
   const data = (response.data as any)?.data ?? response.data;
   return mapTier(data);
 }
 
 export async function deleteServiceVariantTier(serviceId: number, tierId: number): Promise<void> {
   await api.delete(`/pricing/services/${serviceId}/tiers/${tierId}`);
+  invalidatePricingServicesBundleCache(serviceId);
 }
 
 // ========== Новые функции для оптимизированной структуры диапазонов ==========
@@ -746,6 +872,7 @@ export async function deleteServiceVariantTier(serviceId: number, tierId: number
  */
 export async function addRangeBoundary(serviceId: number, minQuantity: number): Promise<{ id: number; serviceId: number; minQuantity: number }> {
   const response = await api.post(`/pricing/services/${serviceId}/ranges`, { minQuantity });
+  invalidatePricingServicesBundleCache(serviceId);
   return response.data as { id: number; serviceId: number; minQuantity: number };
 }
 
@@ -754,6 +881,7 @@ export async function addRangeBoundary(serviceId: number, minQuantity: number): 
  */
 export async function removeRangeBoundary(serviceId: number, minQuantity: number): Promise<void> {
   await api.delete(`/pricing/services/${serviceId}/ranges/${minQuantity}`);
+  invalidatePricingServicesBundleCache(serviceId);
 }
 
 /**
@@ -761,6 +889,7 @@ export async function removeRangeBoundary(serviceId: number, minQuantity: number
  */
 export async function updateRangeBoundary(serviceId: number, oldMinQuantity: number, newMinQuantity: number): Promise<void> {
   await api.put(`/pricing/services/${serviceId}/ranges/${oldMinQuantity}`, { newMinQuantity });
+  invalidatePricingServicesBundleCache(serviceId);
 }
 
 /**
@@ -777,6 +906,7 @@ export async function updateVariantPrice(serviceId: number, variantId: number | 
   }
   
   await api.put(`/pricing/services/${serviceId}/variants/${normalizedVariantId}/prices/${minQuantity}`, { price });
+  invalidatePricingServicesBundleCache(serviceId);
 }
 
 export default {

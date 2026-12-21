@@ -134,7 +134,8 @@ export function useProductOperations(
     is_required?: boolean;
     is_default?: boolean;
     price_multiplier?: number;
-  }>) => Promise<any[]>
+  }>) => Promise<any[]>,
+  enabled = true
 ): UseProductOperationsResult {
   // Основное состояние операций (можно было бы тоже в reducer, но оставим для простоты)
   const [operationsState, setOperationsState] = useState<OperationsState>({
@@ -157,7 +158,7 @@ export function useProductOperations(
   // Загрузка операций
   useEffect(() => {
     const loadOps = async () => {
-      if (!productId) return;
+      if (!productId || !enabled) return;
       
       setOperationsState(prev => ({ ...prev, operationError: null }));
       
@@ -192,7 +193,7 @@ export function useProductOperations(
     };
     
     loadOps();
-  }, [productId]);
+  }, [productId, enabled]);
 
   const handleAddOperation = useCallback(async () => {
     if (!operationsState.selectedOperationId || !productId) return;

@@ -217,19 +217,178 @@ function uniqueTechnologyCodes(size: SimplifiedSizeConfig, onlyTech?: string): s
   return codes
 }
 
+export type DeriveRequestParams = {
+  technology_code: string
+  width_mm: number
+  height_mm: number
+  color_mode: 'color' | 'bw'
+  sides_mode: 'single' | 'duplex'
+  material_id?: number
+  cut_margin_mm?: number
+  cut_gap_mm?: number
+  items_per_sheet_override?: number
+}
+
+export type DeriveFetchResult = {
+  ok: boolean
+  status: number
+  data?: {
+    items_per_sheet?: number
+    tiers?: Array<{ min_qty: number; max_qty?: number; unit_price: number }>
+    message?: string
+    error?: string
+  }
+  error?: string
+}
+
+const DERIVE_BATCH_CHUNK_SIZE = 200
+
+export function deriveRequestKey(params: DeriveRequestParams): string {
+  const opt = (v: number | undefined) => (v == null || !Number.isFinite(Number(v)) ? '' : String(Number(v)))
+  const sides = params.sides_mode === 'duplex' ? 'duplex' : 'single'
+  return [
+    String(params.technology_code || '').trim().toLowerCase(),
+    String(Number(params.width_mm)),
+    String(Number(params.height_mm)),
+    params.color_mode === 'bw' ? 'bw' : 'color',
+    sides,
+    opt(params.material_id),
+    opt(params.cut_margin_mm),
+    opt(params.cut_gap_mm),
+    opt(params.items_per_sheet_override),
+  ].join('|')
+}
+
+function buildDeriveRequestParams(
+  size: SimplifiedSizeConfig,
+  technologyCode: string,
+  mode: PrintModeForDerive,
+  layoutMaterialId?: number,
+): DeriveRequestParams {
+  return {
+    technology_code: technologyCode,
+    width_mm: size.width_mm,
+    height_mm: size.height_mm,
+    color_mode: mode.color_mode,
+    sides_mode: mode.sides_mode === 'duplex' || mode.sides_mode === 'duplex_bw_back' ? 'duplex' : 'single',
+    ...(layoutMaterialId != null ? { material_id: layoutMaterialId } : {}),
+    ...(size.cut_margin_mm != null ? { cut_margin_mm: size.cut_margin_mm } : {}),
+    ...(size.cut_gap_mm != null ? { cut_gap_mm: size.cut_gap_mm } : {}),
+    ...(size.items_per_sheet_override != null
+      ? { items_per_sheet_override: size.items_per_sheet_override }
+      : {}),
+  }
+}
+
+function collectSizeDeriveRequests(options: {
+  size: SimplifiedSizeConfig
+  printTechs: PrintTechForDerive[]
+  allMaterials?: WarehouseMaterialSheetDims[]
+  allowedMaterialIds?: number[]
+  technologyCode?: string
+}): DeriveRequestParams[] {
+  const { size, printTechs, allMaterials, allowedMaterialIds, technologyCode } = options
+  if (!(size.width_mm > 0 && size.height_mm > 0)) return []
+  const techs = uniqueTechnologyCodes(size, technologyCode).filter((code) =>
+    isPerSheetPrintTech(printTechs, code),
+  )
+  if (techs.length === 0) return []
+  const layoutMaterialId = firstMaterialIdWithSheetDims(allMaterials, allowedMaterialIds)
+  const requests: DeriveRequestParams[] = []
+  for (const tech of techs) {
+    for (const mode of remainingPrintModesForTechnology(size, tech)) {
+      requests.push(buildDeriveRequestParams(size, tech, mode, layoutMaterialId))
+    }
+  }
+  return requests
+}
+
+export async function fetchDerivedPrintPricesBatch(
+  requests: DeriveRequestParams[],
+): Promise<Map<string, DeriveFetchResult>> {
+  const uniqueByKey = new Map<string, DeriveRequestParams>()
+  for (const req of requests) {
+    const key = deriveRequestKey(req)
+    if (!uniqueByKey.has(key)) uniqueByKey.set(key, req)
+  }
+
+  const results = new Map<string, DeriveFetchResult>()
+  const entries = [...uniqueByKey.entries()]
+  if (entries.length === 0) return results
+
+  let useFallbackGet = false
+  for (let i = 0; i < entries.length; i += DERIVE_BATCH_CHUNK_SIZE) {
+    const chunk = entries.slice(i, i + DERIVE_BATCH_CHUNK_SIZE)
+    if (!useFallbackGet) {
+      try {
+        const resp = await api.post('/pricing/print-prices/derive-batch', {
+          items: chunk.map(([, req]) => req),
+        })
+        const raw = resp.data as { data?: unknown } | undefined
+        const list = Array.isArray(raw?.data) ? raw.data : []
+        for (let j = 0; j < chunk.length; j += 1) {
+          const [key] = chunk[j]
+          const item = list[j] as { status?: number; ok?: boolean; data?: DeriveFetchResult['data'] } | undefined
+          if (!item) {
+            results.set(key, { ok: false, status: 500, error: 'Пустой ответ пакетного расчёта' })
+            continue
+          }
+          const status = Number(item.status ?? (item.ok ? 200 : 500))
+          const ok = Boolean(item.ok ?? (status >= 200 && status < 300))
+          results.set(key, {
+            ok,
+            status,
+            data: item.data,
+            ...(!ok ? { error: item.data?.error || item.data?.message || `HTTP ${status}` } : {}),
+          })
+        }
+        continue
+      } catch (e: unknown) {
+        const status = (e as { response?: { status?: number } })?.response?.status
+        if (status === 404) {
+          useFallbackGet = true
+        } else {
+          const msg = e instanceof Error ? e.message : String(e)
+          for (const [key] of chunk) {
+            results.set(key, { ok: false, status: status ?? 500, error: msg })
+          }
+          continue
+        }
+      }
+    }
+
+    // Fallback при отсутствии batch-эндпоинта (rolling deploy / rollback): дедуплицированные GET
+    for (const [key, req] of chunk) {
+      try {
+        const r = await api.get('/pricing/print-prices/derive', { params: req })
+        const raw = r.data as ({ data?: unknown } & Record<string, unknown>) | undefined
+        const data = (raw != null && raw.data !== undefined ? raw.data : raw) as DeriveFetchResult['data']
+        results.set(key, { ok: true, status: 200, data })
+      } catch (e: unknown) {
+        const status = (e as { response?: { status?: number } })?.response?.status ?? 500
+        const msg = e instanceof Error ? e.message : String(e)
+        results.set(key, { ok: false, status, error: msg })
+      }
+    }
+  }
+
+  return results
+}
+
 export async function deriveSizePrintPricesFromCentral(options: {
   size: SimplifiedSizeConfig
   printTechs: PrintTechForDerive[]
   allMaterials?: WarehouseMaterialSheetDims[]
   allowedMaterialIds?: number[]
   technologyCode?: string
+  prefetched?: Map<string, DeriveFetchResult>
 }): Promise<{
   size: SimplifiedSizeConfig
   problems: string[]
   filledModes: number
   skipped?: string
 }> {
-  const { size, printTechs, allMaterials, allowedMaterialIds, technologyCode } = options
+  const { size, printTechs, allMaterials, allowedMaterialIds, technologyCode, prefetched } = options
   if (!(size.width_mm > 0 && size.height_mm > 0)) {
     return { size, problems: [], filledModes: 0, skipped: 'нет размера изделия' }
   }
@@ -242,6 +401,9 @@ export async function deriveSizePrintPricesFromCentral(options: {
   }
 
   const layoutMaterialId = firstMaterialIdWithSheetDims(allMaterials, allowedMaterialIds)
+  const fetched =
+    prefetched ?? (await fetchDerivedPrintPricesBatch(collectSizeDeriveRequests(options)))
+
   let nextSize = size
   const problems: string[] = []
   let filledModes = 0
@@ -257,50 +419,30 @@ export async function deriveSizePrintPricesFromCentral(options: {
     let itemsPerSheet: number | undefined
 
     for (const mode of modes) {
-      try {
-        const r = await api.get('/pricing/print-prices/derive', {
-          params: {
-            technology_code: tech,
-            width_mm: nextSize.width_mm,
-            height_mm: nextSize.height_mm,
-            color_mode: mode.color_mode,
-            sides_mode: mode.sides_mode === 'duplex' || mode.sides_mode === 'duplex_bw_back' ? 'duplex' : 'single',
-            ...(layoutMaterialId != null ? { material_id: layoutMaterialId } : {}),
-            ...(nextSize.cut_margin_mm != null ? { cut_margin_mm: nextSize.cut_margin_mm } : {}),
-            ...(nextSize.cut_gap_mm != null ? { cut_gap_mm: nextSize.cut_gap_mm } : {}),
-            ...(nextSize.items_per_sheet_override != null
-              ? { items_per_sheet_override: nextSize.items_per_sheet_override }
-              : {}),
-          },
+      const req = buildDeriveRequestParams(nextSize, tech, mode, layoutMaterialId)
+      const res = fetched.get(deriveRequestKey(req))
+      if (!res || !res.ok) {
+        problems.push(`${tech} (${printModeLabel(mode)}): ${res?.error || 'Ошибка расчёта'}`)
+        continue
+      }
+      const data = res.data
+      if (data?.items_per_sheet != null) itemsPerSheet = data.items_per_sheet
+      const tiers = data?.tiers ?? []
+      const pricedTiers = tiers.filter((tier) => Number(tier.unit_price) > 0)
+      if (pricedTiers.length > 0) {
+        derivedRows.push({
+          technology_code: tech,
+          color_mode: mode.color_mode,
+          sides_mode: mode.sides_mode,
+          tiers: collapseDerivedQtyTiers(tiers.map((t) => ({
+            min_qty: Number(t.min_qty),
+            max_qty: t.max_qty == null ? undefined : Number(t.max_qty),
+            unit_price: Number(t.unit_price) || 0,
+          }))),
         })
-        const raw = r.data as { data?: unknown } & Record<string, unknown> | undefined
-        const data = (raw != null && raw.data !== undefined ? raw.data : raw) as {
-          items_per_sheet?: number
-          tiers?: Array<{ min_qty: number; max_qty?: number; unit_price: number }>
-          message?: string
-          error?: string
-        }
-        if (data?.items_per_sheet != null) itemsPerSheet = data.items_per_sheet
-        const tiers = data?.tiers ?? []
-        const pricedTiers = tiers.filter((tier) => Number(tier.unit_price) > 0)
-        if (pricedTiers.length > 0) {
-          derivedRows.push({
-            technology_code: tech,
-            color_mode: mode.color_mode,
-            sides_mode: mode.sides_mode,
-            tiers: collapseDerivedQtyTiers(tiers.map((t) => ({
-              min_qty: Number(t.min_qty),
-              max_qty: t.max_qty == null ? undefined : Number(t.max_qty),
-              unit_price: Number(t.unit_price) || 0,
-            }))),
-          })
-        } else {
-          const hint = data?.message || data?.error || 'Нет диапазонов тиража для этой комбинации в центральных ценах печати.'
-          problems.push(`${tech} (${printModeLabel(mode)}): ${hint}`)
-        }
-      } catch (e: unknown) {
-        const msg = e instanceof Error ? e.message : String(e)
-        problems.push(`${tech} (${printModeLabel(mode)}): ${msg}`)
+      } else {
+        const hint = data?.message || data?.error || 'Нет диапазонов тиража для этой комбинации в центральных ценах печати.'
+        problems.push(`${tech} (${printModeLabel(mode)}): ${hint}`)
       }
     }
 
@@ -335,6 +477,23 @@ export async function deriveAllProductPrintPricesFromCentral(options: {
 
   const typed = Array.isArray(config.types) && config.types.length > 0 && config.typeConfigs
   if (typed) {
+    const allRequests: DeriveRequestParams[] = []
+    for (const type of config.types || []) {
+      const typeConfig = config.typeConfigs?.[String(type.id)]
+      if (!typeConfig || !typeUsesSheetPrintPrices(typeConfig, config)) continue
+      for (const size of typeConfig.sizes || []) {
+        allRequests.push(
+          ...collectSizeDeriveRequests({
+            size,
+            printTechs,
+            allMaterials,
+            allowedMaterialIds: getEffectiveAllowedMaterialIds(typeConfig, size),
+          }),
+        )
+      }
+    }
+    const prefetched = await fetchDerivedPrintPricesBatch(allRequests)
+
     const nextTypeConfigs = { ...config.typeConfigs }
     for (const type of config.types || []) {
       const typeKey = String(type.id)
@@ -351,6 +510,7 @@ export async function deriveAllProductPrintPricesFromCentral(options: {
           printTechs,
           allMaterials,
           allowedMaterialIds: getEffectiveAllowedMaterialIds(typeConfig, size),
+          prefetched,
         })
         const label = `${type.name || typeKey} / ${size.label || size.id}`
         if (result.filledModes > 0) {
@@ -379,6 +539,19 @@ export async function deriveAllProductPrintPricesFromCentral(options: {
     return { config, filledSizes: 0, skippedSizes: (config.sizes || []).length, problems }
   }
 
+  const allRequests: DeriveRequestParams[] = []
+  for (const size of config.sizes || []) {
+    allRequests.push(
+      ...collectSizeDeriveRequests({
+        size,
+        printTechs,
+        allMaterials,
+        allowedMaterialIds: size.allowed_material_ids,
+      }),
+    )
+  }
+  const prefetched = await fetchDerivedPrintPricesBatch(allRequests)
+
   const nextSizes: SimplifiedSizeConfig[] = []
   for (const size of config.sizes || []) {
     const result = await deriveSizePrintPricesFromCentral({
@@ -386,6 +559,7 @@ export async function deriveAllProductPrintPricesFromCentral(options: {
       printTechs,
       allMaterials,
       allowedMaterialIds: size.allowed_material_ids,
+      prefetched,
     })
     const label = String(size.label || size.id)
     if (result.filledModes > 0) {
