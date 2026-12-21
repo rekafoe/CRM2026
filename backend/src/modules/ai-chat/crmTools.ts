@@ -505,6 +505,10 @@ async function execCalculatePriceMatrix(args: Record<string, unknown>) {
     productId,
     quantity,
     configurationUsed: baseConfig,
+    tariffGuide: {
+      forClientUrgent: 'urgent (или standard, если urgent нет) — базовая цена «Срочно»',
+      forClientWebsite: 'promo (ОБЯЗАТЕЛЬНО брать самый дешёвый тариф promo для фразы «через сайт printcore.by, до 48 ч», НЕ online и НЕ standard!)',
+    },
     quotes,
   }
 }
