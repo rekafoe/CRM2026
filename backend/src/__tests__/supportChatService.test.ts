@@ -4,6 +4,7 @@ import { getDb } from '../config/database'
 import { up } from '../migrations/20261021180000_create_support_chats'
 import { up as linkOrders } from '../migrations/20261021200000_support_chat_order_link'
 import { up as staffThreads } from '../migrations/20261022140000_support_staff_threads'
+import { up as deduplicateConversations } from '../migrations/20261221130000_deduplicate_support_conversations'
 import { keysMatch, readSupportCustomer } from '../modules/support/supportCustomerAuth'
 import { SupportError } from '../modules/support/supportErrors'
 import { assertOperatorRole, formatTelegramOperatorReply, SupportService } from '../modules/support/supportService'
@@ -490,5 +491,122 @@ describe('support chats', () => {
       headers: { 'x-api-key': 'support-test-key', 'x-support-user': encode({ ...anna, id: "1' OR '1'='1" }) },
     } as never)).toThrow(SupportError)
     expect(() => readSupportCustomer({ headers: { 'x-api-key': 'nope' } } as never)).toThrow(SupportError)
+  })
+
+  it('deduplicates repeated createForCustomer submissions and reuses an open thread for the same order/topic', async () => {
+    const text = 'Добрый день. Когда я перехожу на свой заказ там указано, что файлы макета не обнаружены.'
+    const first = await SupportService.createForCustomer(anna, {
+      topic: 'other',
+      text,
+      orderId: 'WEB-17084',
+    })
+
+    // Exact duplicate submission (e.g. retry / double-submit 3 min later)
+    const duplicate = await SupportService.createForCustomer(anna, {
+      topic: 'other',
+      text: `  ${text}  `,
+      orderId: 'web-17084',
+    })
+    expect(duplicate.conversation.id).toBe(first.conversation.id)
+
+    // Operator replies to the first conversation
+    await SupportService.addOperatorMessage(maria, first.conversation.id, 'Файлы дошли, всё нормально')
+
+    // Stale retry with the exact same text must not spawn a new thread or flip awaitingReply back
+    const staleRetry = await SupportService.createForCustomer(anna, {
+      topic: 'other',
+      text,
+      orderId: 'WEB-17084',
+    })
+    expect(staleRetry.conversation.id).toBe(first.conversation.id)
+
+    // Even if topic differed on retry with identical text, do not duplicate
+    const diffTopicRetry = await SupportService.createForCustomer(anna, {
+      topic: 'design_help',
+      text,
+      orderId: 'WEB-17084',
+    })
+    expect(diffTopicRetry.conversation.id).toBe(first.conversation.id)
+
+    const detailAfterRetry = await SupportService.getForOperator(maria, first.conversation.id)
+    expect(detailAfterRetry.messages).toHaveLength(2)
+    expect(detailAfterRetry.conversation.awaitingReply).toBe(false)
+
+    // Different message on the same open (topic, orderId) appends to the same thread
+    const followUp = await SupportService.createForCustomer(anna, {
+      topic: 'other',
+      text: 'Спасибо, а когда будет готов заказ?',
+      orderId: 'WEB-17084',
+    })
+    expect(followUp.conversation.id).toBe(first.conversation.id)
+    const detailAfterFollowUp = await SupportService.getForOperator(maria, first.conversation.id)
+    expect(detailAfterFollowUp.messages).toHaveLength(3)
+    expect(detailAfterFollowUp.conversation.awaitingReply).toBe(true)
+
+    const openList = await SupportService.listForOperator(maria, 'open')
+    expect(openList.conversations).toHaveLength(1)
+
+    // Once closed, a new submission opens a fresh conversation
+    await SupportService.close(maria, first.conversation.id)
+    const fresh = await SupportService.createForCustomer(anna, {
+      topic: 'other',
+      text: 'Новый вопрос по этому заказу',
+      orderId: 'WEB-17084',
+    })
+    expect(fresh.conversation.id).not.toBe(first.conversation.id)
+  })
+
+  it('deduplicates rapid identical messages in addCustomerMessage and addOperatorMessage', async () => {
+    const created = await SupportService.createForCustomer(anna, {
+      topic: 'shipping',
+      text: 'Где заказ?',
+    })
+    const id = created.conversation.id
+
+    const c1 = await SupportService.addCustomerMessage(anna, id, 'Подскажите статус')
+    const c2 = await SupportService.addCustomerMessage(anna, id, 'Подскажите   статус')
+    expect(c2.message.id).toBe(c1.message.id)
+
+    const o1 = await SupportService.addOperatorMessage(maria, id, 'Уже в пути')
+    const o2 = await SupportService.addOperatorMessage(maria, id, 'Уже   в пути')
+    expect(o2.message.id).toBe(o1.message.id)
+
+    const detail = await SupportService.getForOperator(maria, id)
+    expect(detail.messages.map((m) => m.text)).toEqual(['Где заказ?', 'Подскажите статус', 'Уже в пути'])
+  })
+
+  it('cleans up existing duplicate open website conversations via migration', async () => {
+    await db.run(
+      `INSERT INTO support_conversations (
+        id, public_id, channel, website_user_id, customer_name, topic, subject, order_ref,
+        status, assigned_user_id, last_message_at, last_message_preview, customer_unread, operator_unread,
+        created_at, updated_at
+      ) VALUES
+        (101, 'conv-primary', 'website', 'user-kristina', 'кристина пилипович', 'other', 'Другое', 'WEB-17084',
+         'open', 2, '2026-12-21T09:44:00.000Z', 'Добрый день Наблюдаем сбой', 1, 0,
+         '2026-12-21T09:40:00.000Z', '2026-12-21T09:44:00.000Z'),
+        (102, 'conv-dup', 'website', 'user-kristina', 'кристина пилипович', 'other', 'Другое', 'WEB-17084',
+         'open', NULL, '2026-12-21T09:43:00.000Z', 'Добрый день. Когда я перехожу...', 0, 1,
+         '2026-12-21T09:43:00.000Z', '2026-12-21T09:43:00.000Z')`,
+    )
+    await db.run(
+      `INSERT INTO support_messages (conversation_id, direction, body, operator_user_id, operator_name, created_at) VALUES
+        (101, 'in', 'Добрый день. Когда я перехожу на свой заказ...', NULL, NULL, '2026-12-21T09:40:00.000Z'),
+        (101, 'out', 'Добрый день Наблюдаем сбой', 2, 'Мария', '2026-12-21T09:44:00.000Z'),
+        (102, 'in', 'Добрый день. Когда я перехожу на свой заказ...', NULL, NULL, '2026-12-21T09:43:00.000Z')`,
+    )
+
+    await deduplicateConversations(db)
+
+    const remaining = await db.all<Array<{ public_id: string }>>(
+      `SELECT public_id FROM support_conversations WHERE website_user_id = 'user-kristina'`,
+    )
+    expect(remaining.map((r) => r.public_id)).toEqual(['conv-primary'])
+
+    const messages = await db.all<Array<{ direction: string; body: string }>>(
+      `SELECT direction, body FROM support_messages WHERE conversation_id = 101 ORDER BY id`,
+    )
+    expect(messages).toHaveLength(2)
+    expect(messages.map((m) => m.direction)).toEqual(['in', 'out'])
   })
 })

@@ -25,6 +25,9 @@ const FILTERS = new Set<ChatFilter>(['unassigned', 'mine', 'open', 'closed'])
 const MESSAGE_MAX = 4000
 const SCRIPT_MAX = 2000
 const TITLE_MAX = 40
+const CONVERSATION_DEDUP_WINDOW_MS = 15 * 60 * 1000
+const CUSTOMER_MESSAGE_DEDUP_WINDOW_MS = 2 * 60 * 1000
+const OPERATOR_MESSAGE_DEDUP_WINDOW_MS = 30 * 1000
 
 export interface StaffActor {
   id: number
@@ -97,6 +100,17 @@ function topicLabel(topic: string): string {
 
 function preview(text: string): string {
   return text.replace(/\s+/g, ' ').trim().slice(0, 140)
+}
+
+function normalizeForDedup(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+function isWithinWindow(previousIso: string, currentIso: string, windowMs: number): boolean {
+  const previous = Date.parse(previousIso)
+  const current = Date.parse(currentIso)
+  if (!Number.isFinite(previous) || !Number.isFinite(current)) return false
+  return Math.abs(current - previous) <= windowMs
 }
 
 function publicId(): string {
@@ -621,10 +635,89 @@ export class SupportService {
     const topic = cleanTopic(input.topic)
     const text = cleanMessage(input.text)
     const orderRef = cleanOrder(input.orderId)
+    const normalizedText = normalizeForDedup(text)
     const createdAt = nowIso()
     const idValue = publicId()
 
-    const row = await withTx(async (db) => {
+    const saved = await withTx(async (db) => {
+      const existingSameContext = await db.get<{ id: number; public_id: string }>(
+        `SELECT id, public_id FROM support_conversations
+         WHERE channel = 'website'
+           AND website_user_id = ?
+           AND status != 'closed'
+           AND topic = ?
+           AND LOWER(COALESCE(order_ref, '')) = LOWER(COALESCE(?, ''))
+         ORDER BY datetime(last_message_at) DESC, id DESC
+         LIMIT 1`,
+        customer.id,
+        topic,
+        orderRef,
+      )
+
+      if (existingSameContext) {
+        const recentInbound = await db.all<Array<{ body: string; created_at: string }>>(
+          `SELECT body, created_at FROM support_messages
+           WHERE conversation_id = ? AND direction = 'in'
+           ORDER BY id DESC
+           LIMIT 5`,
+          existingSameContext.id,
+        )
+        const isDuplicate = recentInbound.some(
+          (msg) =>
+            normalizeForDedup(msg.body) === normalizedText &&
+            isWithinWindow(msg.created_at, createdAt, CONVERSATION_DEDUP_WINDOW_MS),
+        )
+        if (isDuplicate) {
+          const row = await requireRow(db, existingSameContext.public_id, customer.id)
+          return { row, opened: false, notify: false }
+        }
+
+        await db.run(
+          `UPDATE support_conversations
+           SET customer_name = ?, customer_email = ?, customer_phone = ?,
+               last_message_at = ?, last_message_preview = ?,
+               operator_unread = operator_unread + 1, updated_at = ?
+           WHERE id = ?`,
+          customer.name,
+          emptyToNull(customer.email),
+          emptyToNull(customer.phone),
+          createdAt,
+          preview(text),
+          createdAt,
+          existingSameContext.id,
+        )
+        await db.run(
+          `INSERT INTO support_messages (conversation_id, direction, body, created_at) VALUES (?, 'in', ?, ?)`,
+          existingSameContext.id,
+          text,
+          createdAt,
+        )
+        const row = await requireRow(db, existingSameContext.public_id, customer.id)
+        return { row, opened: false, notify: true }
+      }
+
+      const recentOpenInbound = await db.all<Array<{ public_id: string; body: string; created_at: string }>>(
+        `SELECT c.public_id, m.body, m.created_at
+         FROM support_messages m
+         INNER JOIN support_conversations c ON c.id = m.conversation_id
+         WHERE c.channel = 'website'
+           AND c.website_user_id = ?
+           AND c.status != 'closed'
+           AND m.direction = 'in'
+         ORDER BY m.id DESC
+         LIMIT 10`,
+        customer.id,
+      )
+      const recentExactMatch = recentOpenInbound.find(
+        (msg) =>
+          normalizeForDedup(msg.body) === normalizedText &&
+          isWithinWindow(msg.created_at, createdAt, CONVERSATION_DEDUP_WINDOW_MS),
+      )
+      if (recentExactMatch) {
+        const row = await requireRow(db, recentExactMatch.public_id, customer.id)
+        return { row, opened: false, notify: false }
+      }
+
       const inserted = await db.run(
         `INSERT INTO support_conversations (
           public_id, channel, website_user_id, customer_name, customer_email, customer_phone,
@@ -652,10 +745,13 @@ export class SupportService {
         createdAt,
       )
       await insertEvent(db, conversationId, 'opened', null, { topic })
-      return requireRow(db, idValue, customer.id)
+      const row = await requireRow(db, idValue, customer.id)
+      return { row, opened: true, notify: true }
     })
-    const linked = await rememberOrder(await getDb(), row)
-    await notifyCustomerWrote(linked, text, true)
+    const linked = await rememberOrder(await getDb(), saved.row)
+    if (saved.notify) {
+      await notifyCustomerWrote(linked, text, saved.opened)
+    }
     return { conversation: presentCustomer(linked) }
   }
 
@@ -673,9 +769,31 @@ export class SupportService {
 
   static async addCustomerMessage(customer: WebsiteCustomer, publicIdValue: string, textValue: unknown) {
     const text = cleanMessage(textValue)
+    const normalizedText = normalizeForDedup(text)
     const createdAt = nowIso()
     const saved = await withTx(async (db) => {
       const row = await requireRow(db, publicIdValue, customer.id)
+      const latest = await db.get<MessageRow>(
+        `SELECT id, direction, body, operator_name, created_at
+         FROM support_messages
+         WHERE conversation_id = ?
+         ORDER BY id DESC
+         LIMIT 1`,
+        row.id,
+      )
+      if (
+        latest &&
+        latest.direction === 'in' &&
+        normalizeForDedup(latest.body) === normalizedText &&
+        isWithinWindow(latest.created_at, createdAt, CUSTOMER_MESSAGE_DEDUP_WINDOW_MS)
+      ) {
+        return {
+          publicId: row.public_id,
+          duplicate: true,
+          message: presentMessage(latest, row.public_id),
+        }
+      }
+
       const reopened = row.status === 'closed'
       await db.run(
         `UPDATE support_conversations
@@ -700,6 +818,7 @@ export class SupportService {
       if (reopened) await insertEvent(db, row.id, 'reopened', null)
       return {
         publicId: row.public_id,
+        duplicate: false,
         message: presentMessage({
           id: Number(inserted.lastID),
           direction: 'in',
@@ -709,9 +828,11 @@ export class SupportService {
         }, row.public_id),
       }
     })
-    const fresh = await requireRow(await getDb(), saved.publicId, customer.id)
-    const linked = await rememberOrder(await getDb(), fresh)
-    await notifyCustomerWrote(linked, text, false)
+    if (!saved.duplicate) {
+      const fresh = await requireRow(await getDb(), saved.publicId, customer.id)
+      const linked = await rememberOrder(await getDb(), fresh)
+      await notifyCustomerWrote(linked, text, false)
+    }
     return { message: saved.message }
   }
 
@@ -958,10 +1079,42 @@ export class SupportService {
 
   static async addOperatorMessage(staff: StaffActor, publicIdValue: string, textValue: unknown) {
     const text = cleanMessage(textValue)
+    const normalizedText = normalizeForDedup(text)
     const createdAt = nowIso()
     const result = await withTx(async (db) => {
       const current = await requireOperatorRow(db, publicIdValue, staff)
+      const latest = await db.get<MessageRow>(
+        `SELECT id, direction, body, operator_user_id, operator_name, created_at
+         FROM support_messages
+         WHERE conversation_id = ?
+         ORDER BY id DESC
+         LIMIT 1`,
+        current.id,
+      )
       if (current.channel === 'staff') {
+        if (
+          latest &&
+          latest.direction === 'out' &&
+          latest.operator_user_id === staff.id &&
+          normalizeForDedup(latest.body) === normalizedText &&
+          isWithinWindow(latest.created_at, createdAt, OPERATOR_MESSAGE_DEDUP_WINDOW_MS)
+        ) {
+          return {
+            duplicate: true,
+            staffMessage: true,
+            telegramChatId: null as string | null,
+            peerId: current.staff_low_id === staff.id ? current.staff_high_id : current.staff_low_id,
+            publicId: current.public_id,
+            conversation: presentStaff(current, staff.id),
+            message: {
+              id: String(latest.id),
+              direction: 'out' as const,
+              text: latest.body,
+              operatorName: latest.operator_name || staff.name,
+              createdAt: latest.created_at,
+            },
+          }
+        }
         const inserted = await db.run(
           `INSERT INTO support_messages (conversation_id, direction, body, operator_user_id, operator_name, created_at)
            VALUES (?, 'out', ?, ?, ?, ?)`,
@@ -986,6 +1139,7 @@ export class SupportService {
         )
         const row = await requireOperatorRow(db, publicIdValue, staff)
         return {
+          duplicate: false,
           staffMessage: true,
           telegramChatId: null as string | null,
           peerId: row.staff_low_id === staff.id ? row.staff_high_id : row.staff_low_id,
@@ -1004,6 +1158,29 @@ export class SupportService {
       if (current.status === 'closed') throw new SupportError(409, 'Чат закрыт')
       if (current.assigned_user_id != null && current.assigned_user_id !== staff.id) {
         throw new SupportError(409, 'Чат ведёт другой сотрудник')
+      }
+      if (
+        latest &&
+        latest.direction === 'out' &&
+        latest.operator_user_id === staff.id &&
+        normalizeForDedup(latest.body) === normalizedText &&
+        isWithinWindow(latest.created_at, createdAt, OPERATOR_MESSAGE_DEDUP_WINDOW_MS)
+      ) {
+        return {
+          duplicate: true,
+          staffMessage: false,
+          telegramChatId: null as string | null,
+          peerId: null as number | null,
+          publicId: current.public_id,
+          conversation: presentOperator(current, staff.id),
+          message: {
+            id: String(latest.id),
+            direction: 'out' as const,
+            text: latest.body,
+            operatorName: latest.operator_name || staff.name,
+            createdAt: latest.created_at,
+          },
+        }
       }
       if (current.assigned_user_id == null) {
         const claimed = await db.run(
@@ -1038,6 +1215,7 @@ export class SupportService {
       )
       const row = await requireRow(db, publicIdValue)
       return {
+        duplicate: false,
         staffMessage: false,
         telegramChatId: telegramChatIdOf(row.website_user_id),
         peerId: null as number | null,
@@ -1052,8 +1230,8 @@ export class SupportService {
         },
       }
     })
-    if (result.staffMessage) await notifyStaffMessage(result.peerId, staff, text, result.publicId)
-    if (result.telegramChatId) {
+    if (!result.duplicate && result.staffMessage) await notifyStaffMessage(result.peerId, staff, text, result.publicId)
+    if (!result.duplicate && result.telegramChatId) {
       try {
         await TelegramService.sendMessageToUser(
           result.telegramChatId,

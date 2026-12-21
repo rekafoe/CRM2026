@@ -124,6 +124,7 @@ export const ChatsPage: React.FC = () => {
   const [newTitle, setNewTitle] = useState('');
   const [newBody, setNewBody] = useState('');
   const logRef = useRef<HTMLDivElement>(null);
+  const sendingRef = useRef(false);
 
   const selected = conversations.find((item) => item.id === selectedId) || null;
 
@@ -243,7 +244,8 @@ export const ChatsPage: React.FC = () => {
   const onSend = (event?: FormEvent) => {
     event?.preventDefault();
     const text = draft.trim();
-    if (!selectedId || !text || busy) return;
+    if (!selectedId || !text || busy || sendingRef.current) return;
+    sendingRef.current = true;
     void run(async () => {
       const result = await supportChatsApi.reply(selectedId, text);
       setDraft('');
@@ -252,6 +254,8 @@ export const ChatsPage: React.FC = () => {
       setConversations((current) => current.map((item) => (
         item.id === result.conversation.id ? result.conversation : item
       )));
+    }).finally(() => {
+      sendingRef.current = false;
     });
   };
 
