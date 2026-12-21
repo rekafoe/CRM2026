@@ -61,6 +61,14 @@ export const OrderPoolPaymentSummary: React.FC<OrderPoolPaymentSummaryProps> = (
             <MoneyAmount value={debt} />
           </span>
         </div>
+        {Number(order.bonusSpent ?? order.bonus_spent ?? 0) > 0 && (
+          <div className="order-detail-payment__chip order-detail-payment__chip--bonus">
+            <span className="order-detail-payment__label">Скидка за бонусы</span>
+            <span className="order-detail-payment__bonus">
+              −<MoneyAmount value={Number(order.bonusSpent ?? order.bonus_spent ?? 0)} />
+            </span>
+          </div>
+        )}
       </div>
       {order.paymentUrl && (
         <div className="order-detail-payment__url">

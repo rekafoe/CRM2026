@@ -125,7 +125,14 @@ export const CustomerDetailOrdersPanel: React.FC<CustomerDetailOrdersPanelProps>
                       order.created_at || (order as { created_at?: string }).created_at || '',
                     ).toLocaleDateString('ru-RU')}
                   </td>
-                  <td><MoneyAmount value={getOrderTotal(order)} /></td>
+                  <td>
+                    <MoneyAmount value={getOrderTotal(order)} />
+                    {Number(order.bonusSpent ?? order.bonus_spent ?? 0) > 0 ? (
+                      <div className="customers-order-bonus-badge">
+                        бонусы −<MoneyAmount value={Number(order.bonusSpent ?? order.bonus_spent ?? 0)} />
+                      </div>
+                    ) : null}
+                  </td>
                   <td>{order.status ?? '—'}</td>
                 </tr>
               ))}

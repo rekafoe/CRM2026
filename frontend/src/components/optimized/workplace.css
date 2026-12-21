@@ -610,6 +610,15 @@
   font-size: 11px;
 }
 
+.pc-passport__cell--bonus .pc-passport__value {
+  color: #1b5e20;
+}
+
+.pc-passport__note--bonus {
+  color: #1b5e20;
+  font-weight: 600;
+}
+
 .pc-spec-list {
   display: flex;
   flex-direction: column;

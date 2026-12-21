@@ -18,6 +18,7 @@ import { OrderService } from '../modules/orders/services/orderService'
 import { sendOrderSmsManual } from '../services/orderStatusSmsService'
 import { enqueueMail } from '../services/mailOutboxService'
 import { tryEnqueueWebsiteOrderCompletedEmail } from '../services/websiteOrderEmailService'
+import { CustomerBonusService } from '../modules/customers/services/customerBonusService'
 import {
   createBePaidCheckout,
   BePaidCheckoutError,
@@ -748,6 +749,8 @@ router.post('/with-auto-deduction', asyncHandler(OrderController.createOrderWith
 router.put('/:id/status', asyncHandler(OrderController.updateOrderStatus))
 router.put('/:id/customer', asyncHandler(OrderController.updateOrderCustomer))
 router.put('/:id/discount', asyncHandler(OrderController.updateOrderDiscount))
+router.post('/:id/bonuses/spend', asyncHandler(OrderController.spendOrderBonuses))
+router.post('/:id/bonuses/refund', asyncHandler(OrderController.refundOrderBonuses))
 router.put('/:id/payment-channel', asyncHandler(OrderController.updateOrderPaymentChannel))
 router.put('/:id/notes', asyncHandler(OrderController.updateOrderNotes))
 router.put('/:id/assignees', asyncHandler(OrderController.updateOrderAssignees))
@@ -1437,6 +1440,9 @@ router.post('/:id/issue', asyncHandler(async (req, res) => {
   }
   if (debtClosed && order.source === 'website') {
     void tryEnqueueWebsiteOrderCompletedEmail(id)
+  }
+  if (debtClosed) {
+    void CustomerBonusService.tryEarnForOrder(id, { forceEligible: true })
   }
 
   const updated = await db.get<any>('SELECT * FROM orders WHERE id = ?', id)

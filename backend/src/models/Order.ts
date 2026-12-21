@@ -36,6 +36,9 @@ export interface Order {
   fulfillment_department_code?: string | null;
   /** Скидка на заказ, % */
   discount_percent?: number;
+  /** Списанные клиентские бонусы, BYN */
+  bonus_spent?: number;
+  bonusSpent?: number;
   /** Суммы с attachAmountsToOrder / computeOrderAmounts */
   subtotal?: number;
   discountAmount?: number;

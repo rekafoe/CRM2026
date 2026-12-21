@@ -138,7 +138,12 @@ async function loadOrderVolumeWorkDay(reportDate: string, departmentId?: number)
   const db = await getDb()
   const columnExists = await hasFulfillmentDepartmentColumn()
   const fulfillmentScope = scopeByFulfillmentDepartment('o', departmentId, { columnExists })
-  const totalExpr = sqlOrderTotalAfterDiscount('o.id', 'COALESCE(o.discount_percent, 0)')
+  const hasBonusSpent = await hasColumn('orders', 'bonus_spent').catch(() => false)
+  const totalExpr = sqlOrderTotalAfterDiscount(
+    'o.id',
+    'COALESCE(o.discount_percent, 0)',
+    hasBonusSpent ? 'COALESCE(o.bonus_spent, 0)' : undefined,
+  )
   const row = await db.get<{ s: number }>(
     `SELECT COALESCE(SUM(${totalExpr}), 0) as s
        FROM orders o

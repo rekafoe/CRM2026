@@ -7,6 +7,7 @@ import { Menu, MenuItem } from '../../ui/Menu';
 import './OrderDetailSection.css';
 import '../workplace.css';
 import { OrderTotal } from '../../order/OrderTotal';
+import { OrderBonusControl } from '../../order/OrderBonusControl';
 import { MemoizedOrderItem } from '../MemoizedOrderItem';
 import { OrderDates } from '../../order/OrderDates';
 import { useToast } from '../../Toast';
@@ -22,6 +23,7 @@ import { OrderCostSheetPanel } from '../../orders/OrderCostSheetPanel';
 import { AssignableUserSelect } from '../../orders/AssignableUserSelect';
 import { OrderTransferModal } from '../../orders/OrderTransferModal';
 import { useAssignableUsers } from '../../../hooks/useAssignableUsers';
+import { isCompletedOrderStatusId } from '../../../hooks/useOrderStatuses';
 import { useOrderLegalDocuments } from '../hooks/useOrderLegalDocuments';
 import { useFreshOrderItem } from '../../order/useFreshOrderItem';
 import { websiteWaitingLineAccess } from '../../../utils/websiteWaitingLineAccess';
@@ -741,9 +743,26 @@ export const OrderDetailSection: React.FC<OrderDetailSectionProps> = React.memo(
         onError={(msg) => addToast({ type: 'error', title: 'Ошибка', message: msg })}
       />
 
+      <OrderBonusControl
+        orderId={selectedOrder.id}
+        customerId={selectedOrder.customer_id}
+        subtotal={orderAmounts.subtotal}
+        discountPercent={discountPercent}
+        bonusSpent={orderAmounts.bonusSpent}
+        paymentChannel={selectedOrder.payment_channel}
+        isCancelled={selectedOrder.is_cancelled === 1}
+        isCompleted={isCompletedOrderStatusId(Number(selectedOrder.status))}
+        onUpdated={() => {
+          onLoadOrders();
+        }}
+        onSuccess={(msg) => addToast({ type: 'success', title: 'Бонусы', message: msg })}
+        onError={(msg) => addToast({ type: 'error', title: 'Ошибка', message: msg })}
+      />
+
       <OrderTotal
         variant="passport"
         discountPercent={discountPercent}
+        bonusSpent={orderAmounts.bonusSpent}
         prepaymentUpdatedAt={selectedOrder.prepaymentUpdatedAt}
         subtotal={orderAmounts.subtotal}
         discountAmount={orderAmounts.discountAmount}

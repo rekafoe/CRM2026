@@ -134,6 +134,11 @@ const OrderItem = memo<{
       {hasMaterialShortage && (
         <div className="order-item__material-shortage">Мало материала</div>
       )}
+      {Number(order.bonusSpent ?? order.bonus_spent ?? 0) > 0 && (
+        <div className="order-item__bonus-badge">
+          Скидка за бонусы: −<MoneyAmount value={Number(order.bonusSpent ?? order.bonus_spent ?? 0)} />
+        </div>
+      )}
       {showDebt && debt != null && debt > 0 && (
         <div className="order-item__debt">
           Долг: <MoneyAmount value={debt} />

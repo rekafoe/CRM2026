@@ -18,6 +18,8 @@ router.get('/', CustomerController.getAll)
  */
 router.get('/:id/projects', CustomerController.listProjects)
 router.get('/:id/orders', CustomerController.listOrders)
+router.get('/:id/bonuses', CustomerController.getBonuses)
+router.post('/:id/bonuses/adjust', CustomerController.adjustBonuses)
 router.get('/:id/legal-ledger', CustomerController.legalLedger)
 router.post('/:customerId/legal-payments', uploadLegalPaymentFiles.array('files', 8), CustomerController.createLegalPayment)
 router.get('/:customerId/legal-payments/:paymentId/files/:fileId', CustomerController.downloadLegalPaymentFile)

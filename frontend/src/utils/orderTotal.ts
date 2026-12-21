@@ -41,6 +41,7 @@ export type OrderAmountsView = {
   subtotal: number;
   discountPercent: number;
   discountAmount: number;
+  bonusSpent: number;
   total: number;
   prepayment: number;
   debt: number;
@@ -50,6 +51,7 @@ const zero: OrderAmountsView = {
   subtotal: 0,
   discountPercent: 0,
   discountAmount: 0,
+  bonusSpent: 0,
   total: 0,
   prepayment: 0,
   debt: 0,
@@ -65,6 +67,8 @@ export function getOrderAmounts(
     | 'subtotal'
     | 'discountAmount'
     | 'discount_percent'
+    | 'bonusSpent'
+    | 'bonus_spent'
     | 'totalAmount'
     | 'prepaymentAmount'
     | 'debt'
@@ -89,6 +93,7 @@ export function getOrderAmounts(
     subtotal: Number(order.subtotal) || 0,
     discountPercent: Number(order.discount_percent) || 0,
     discountAmount: Number(order.discountAmount) || 0,
+    bonusSpent: Number(order.bonusSpent ?? order.bonus_spent) || 0,
     total: Number(order.totalAmount) || 0,
     prepayment: Number(order.prepaymentAmount) || 0,
     debt: Number(order.debt) || 0,

@@ -202,7 +202,9 @@ router.get('/daily/:date/summary', asyncHandler(async (req, res) => {
   const ordersCount = await db.get<any>(
     `SELECT COUNT(1) as c FROM orders WHERE substr(COALESCE(createdAt, created_at),1,10) = ? AND ${notWaitingStatusSql('status')}`, d
   )
-  const orderTotalExpr = sqlOrderTotalAfterDiscount('o.id', 'COALESCE(o.discount_percent, 0)')
+  const hasBonusSpent = await hasColumn('orders', 'bonus_spent').catch(() => false)
+  const bonusSpentRef = hasBonusSpent ? 'COALESCE(o.bonus_spent, 0)' : undefined
+  const orderTotalExpr = sqlOrderTotalAfterDiscount('o.id', 'COALESCE(o.discount_percent, 0)', bonusSpentRef)
   const dayCreated = `substr(COALESCE(o.created_at, o.createdAt), 1, 10) = ?`
   const notWaiting = notWaitingStatusSql('o.status')
   const sums = await db.get<any>(
@@ -254,7 +256,7 @@ router.get('/daily/:date/summary', asyncHandler(async (req, res) => {
       ORDER BY spent DESC
       LIMIT 5`, d
   )
-  const ordTotalSql = sqlOrderTotalAfterDiscount('o.id', 'COALESCE(o.discount_percent, 0)')
+  const ordTotalSql = sqlOrderTotalAfterDiscount('o.id', 'COALESCE(o.discount_percent, 0)', bonusSpentRef)
   const debtInfo = await db.get<any>(
     `SELECT
        COALESCE(SUM(${ordTotalSql}), 0) AS total_orders_amount,

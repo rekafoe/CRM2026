@@ -40,6 +40,7 @@ import {
   type OrderStatusCode,
 } from '../components/order/orderStatusCode';
 import { OrderTotal } from '../components/order/OrderTotal';
+import { OrderBonusControl } from '../components/order/OrderBonusControl';
 import { FilesModal } from '../components/FilesModal';
 import { PrepaymentModal } from '../components/PrepaymentModal';
 import { PrepaymentDetailsModal } from '../components/PrepaymentDetailsModal';
@@ -1221,23 +1222,42 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
                 onExecutorChange={handleExecutorChange}
               />
 
-              <OrderTotal
-                {...(() => {
-                  const amounts = getOrderAmounts(selectedOrder);
-                  return {
-                    subtotal: amounts.subtotal,
-                    discountAmount: amounts.discountAmount,
-                    discountPercent: amounts.discountPercent,
-                    total: amounts.total,
-                    debt: amounts.debt,
-                  };
-                })()}
-                taxRate={0}
-                prepaymentAmount={selectedOrder.prepaymentAmount}
-                prepaymentStatus={selectedOrder.prepaymentStatus}
-                paymentMethod={selectedOrder.paymentMethod}
-                variant="passport"
-              />
+              {(() => {
+                const amounts = getOrderAmounts(selectedOrder);
+                return (
+                  <>
+                    <OrderBonusControl
+                      orderId={selectedOrder.id}
+                      customerId={selectedOrder.customer_id}
+                      subtotal={amounts.subtotal}
+                      discountPercent={amounts.discountPercent}
+                      bonusSpent={amounts.bonusSpent}
+                      paymentChannel={selectedOrder.payment_channel}
+                      isCancelled={selectedOrder.is_cancelled === 1}
+                      isCompleted={isCompletedOrderStatusId(Number(selectedOrder.status))}
+                      onUpdated={() => {
+                        void loadSelectedOrderActivity(selectedOrder.id, selectedOrder.notes || '');
+                        void reloadPoolList(true);
+                      }}
+                      onSuccess={(msg) => toast.success('Бонусы', msg)}
+                      onError={(msg) => toast.error('Ошибка', msg)}
+                    />
+                    <OrderTotal
+                      subtotal={amounts.subtotal}
+                      discountAmount={amounts.discountAmount}
+                      discountPercent={amounts.discountPercent}
+                      bonusSpent={amounts.bonusSpent}
+                      total={amounts.total}
+                      debt={amounts.debt}
+                      taxRate={0}
+                      prepaymentAmount={selectedOrder.prepaymentAmount}
+                      prepaymentStatus={selectedOrder.prepaymentStatus}
+                      paymentMethod={selectedOrder.paymentMethod}
+                      variant="passport"
+                    />
+                  </>
+                );
+              })()}
             </OrderPoolDetailHeader>
 
             <div className="order-activity-panel pool-notes">

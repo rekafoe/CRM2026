@@ -20,6 +20,11 @@ import {
   parseOrderLookupId,
 } from '../modules/orders/utils/orderSearchQuery'
 
+async function bonusSpentSelectSql(): Promise<string> {
+  const has = await hasColumn('orders', 'bonus_spent').catch(() => false)
+  return has ? 'COALESCE(o.bonus_spent, 0) as bonus_spent' : '0 as bonus_spent'
+}
+
 function attachDeliveryFromRow<T extends { delivery_json?: string | null }>(order: T): T & { delivery?: ReturnType<typeof parseWebsiteOrderDeliveryJson> } {
   const delivery = parseWebsiteOrderDeliveryJson(order.delivery_json ?? null)
   if (!delivery) {
@@ -196,6 +201,7 @@ export const OrderRepository = {
       hasResponsibleUserId = await hasColumn('orders', 'responsible_user_id')
       hasOpenedOn = await hasColumn('orders', 'opened_on')
     } catch { /* ignore */ }
+    const bonusSpentSel = await bonusSpentSelectSql()
     const paymentChannelSel = hasPaymentChannel
       ? (hasIsInternal ? "CASE WHEN COALESCE(o.is_internal,0)=1 THEN 'internal' ELSE COALESCE(o.payment_channel, 'cash') END as payment_channel" : "COALESCE(o.payment_channel, 'cash') as payment_channel")
       : "'cash' as payment_channel"
@@ -311,6 +317,7 @@ export const OrderRepository = {
         ${responsibleSel},
         ${openedSel},
         o.source, o.customer_id, COALESCE(o.discount_percent, 0) as discount_percent,
+        ${bonusSpentSel},
         ${paymentChannelSel},
         ${notesSel},
         ${deliverySel},
@@ -373,6 +380,7 @@ export const OrderRepository = {
       hasIsInternal = await hasColumn('orders', 'is_internal')
       hasNotes = await hasColumn('orders', 'notes')
     } catch { /* ignore */ }
+    const bonusSpentSel = await bonusSpentSelectSql()
     const paymentChannelSel = hasPaymentChannel
       ? (hasIsInternal ? "CASE WHEN COALESCE(o.is_internal,0)=1 THEN 'internal' ELSE COALESCE(o.payment_channel, 'cash') END as payment_channel" : "COALESCE(o.payment_channel, 'cash') as payment_channel")
       : "'cash' as payment_channel"
@@ -384,6 +392,7 @@ export const OrderRepository = {
         o.status, COALESCE(o.created_at, o.createdAt) as created_at, o.customerName, o.customerPhone, o.customerEmail, 
         o.prepaymentAmount, o.prepaymentStatus, o.paymentUrl, o.paymentId, o.paymentMethod, o.userId,
         o.source, o.customer_id, COALESCE(o.discount_percent, 0) as discount_percent,
+        ${bonusSpentSel},
         ${paymentChannelSel},
         ${notesSel},
         c.id as customer__id, c.first_name as customer__first_name, c.last_name as customer__last_name,
@@ -430,6 +439,7 @@ export const OrderRepository = {
       hasIsInternal = await hasColumn('orders', 'is_internal')
       hasNotes = await hasColumn('orders', 'notes')
     } catch { /* ignore */ }
+    const bonusSpentSel = await bonusSpentSelectSql()
     const paymentChannelSel = hasPaymentChannel
       ? (hasIsInternal ? "CASE WHEN COALESCE(o.is_internal,0)=1 THEN 'internal' ELSE COALESCE(o.payment_channel, 'cash') END as payment_channel" : "COALESCE(o.payment_channel, 'cash') as payment_channel")
       : "'cash' as payment_channel"
@@ -441,6 +451,7 @@ export const OrderRepository = {
         o.status, COALESCE(o.created_at, o.createdAt) as created_at, o.customerName, o.customerPhone, o.customerEmail, 
         o.prepaymentAmount, o.prepaymentStatus, o.paymentUrl, o.paymentId, o.paymentMethod, o.userId,
         o.source, o.customer_id, COALESCE(o.discount_percent, 0) as discount_percent,
+        ${bonusSpentSel},
         ${paymentChannelSel},
         ${notesSel},
         c.id as customer__id, c.first_name as customer__first_name, c.last_name as customer__last_name,
@@ -491,6 +502,7 @@ export const OrderRepository = {
       hasIsInternal = await hasColumn('orders', 'is_internal')
       hasNotes = await hasColumn('orders', 'notes')
     } catch { /* ignore */ }
+    const bonusSpentSel = await bonusSpentSelectSql()
     const paymentChannelSel = hasPaymentChannel
       ? (hasIsInternal ? "CASE WHEN COALESCE(o.is_internal,0)=1 THEN 'internal' ELSE COALESCE(o.payment_channel, 'cash') END as payment_channel" : "COALESCE(o.payment_channel, 'cash') as payment_channel")
       : "'cash' as payment_channel"
@@ -502,6 +514,7 @@ export const OrderRepository = {
         o.status, COALESCE(o.created_at, o.createdAt) as created_at, o.customerName, o.customerPhone, o.customerEmail, 
         o.prepaymentAmount, o.prepaymentStatus, o.paymentUrl, o.paymentId, o.paymentMethod, o.userId,
         o.source, o.customer_id, COALESCE(o.discount_percent, 0) as discount_percent,
+        ${bonusSpentSel},
         ${paymentChannelSel},
         ${notesSel},
         c.id as customer__id, c.first_name as customer__first_name, c.last_name as customer__last_name,
@@ -579,6 +592,7 @@ export const OrderRepository = {
       hasUsersDepartmentId = await hasColumn('users', 'department_id')
     } catch { /* ignore */ }
     const isCancelledSel = hasIsCancelled ? 'o.is_cancelled' : '0 as is_cancelled'
+    const bonusSpentSel = await bonusSpentSelectSql()
     const paymentChannelSel = hasPaymentChannel
       ? (hasIsInternal ? "CASE WHEN COALESCE(o.is_internal,0)=1 THEN 'internal' ELSE COALESCE(o.payment_channel, 'cash') END as payment_channel" : "COALESCE(o.payment_channel, 'cash') as payment_channel")
       : "'cash' as payment_channel"
@@ -629,6 +643,7 @@ export const OrderRepository = {
         ${contactUserIdSel},
         ${responsibleUserIdSel},
         o.source, o.customer_id, COALESCE(o.discount_percent, 0) as discount_percent,
+        ${bonusSpentSel},
         ${paymentChannelSel},
         ${notesSel},
         ${deliverySel},

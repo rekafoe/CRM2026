@@ -2369,3 +2369,45 @@ export const getCollageTemplates = (params?: { photo_count?: number; only_suitab
 };
 
 export const getCollageTemplate = (id: number) => api.get<CollageTemplate>(`/collage-templates/${id}`);
+
+// --- Клиентская бонусная система (правила сайта printcore.by) ---
+export type CustomerBonusKind = 'earned' | 'spent' | 'refund' | 'adjust';
+
+export interface CustomerBonusTransaction {
+  id: number;
+  customerId: number;
+  orderId: number | null;
+  orderNumber: string;
+  kind: CustomerBonusKind;
+  amount: number;
+  note: string;
+  createdByUserId: number | null;
+  createdByName: string | null;
+  createdAt: string;
+}
+
+export interface CustomerBonusAccount {
+  eligible: boolean;
+  balance: number;
+  totalEarned: number;
+  totalSpent: number;
+  totalRefunded: number;
+  totalAdjusted: number;
+  pendingEarn: number;
+  earnRate: number;
+  cap: number;
+  maxRedeemRatio: number;
+  transactions: CustomerBonusTransaction[];
+}
+
+export const getCustomerBonuses = (customerId: number) =>
+  api.get<CustomerBonusAccount>(`/customers/${customerId}/bonuses`);
+
+export const adjustCustomerBonuses = (customerId: number, payload: { amount: number; note: string }) =>
+  api.post<CustomerBonusAccount>(`/customers/${customerId}/bonuses/adjust`, payload);
+
+export const spendOrderBonuses = (orderId: number, amount: number) =>
+  api.post<{ bonusSpent: number; balance: number | null }>(`/orders/${orderId}/bonuses/spend`, { amount });
+
+export const refundOrderBonuses = (orderId: number, note?: string) =>
+  api.post<{ refunded: number; balance: number | null }>(`/orders/${orderId}/bonuses/refund`, note ? { note } : {});

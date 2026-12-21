@@ -20,12 +20,17 @@ export function sqlOrderSubtotalSubquery(orderIdSqlRef: string): string {
   return `(SELECT COALESCE(SUM(${SQL_ITEM_LINE_TOTAL_INNER}), 0) FROM items i WHERE i.orderId = ${orderIdSqlRef})`;
 }
 
-/** Итог после скидки; `discountRef` — например `COALESCE(o.discount_percent, 0)`. */
+/** Итог после скидки (и опционально вычета бонусов); `discountRef` — например `COALESCE(o.discount_percent, 0)`. */
 export function sqlOrderTotalAfterDiscount(
   orderIdSqlRef: string,
-  discountRef = 'COALESCE(discount_percent, 0)'
+  discountRef = 'COALESCE(discount_percent, 0)',
+  bonusSpentRef?: string,
 ): string {
-  return `ROUND(${sqlOrderSubtotalSubquery(orderIdSqlRef)} * (1.0 - ${discountRef} / 100.0), 2)`;
+  const afterDiscount = `${sqlOrderSubtotalSubquery(orderIdSqlRef)} * (1.0 - ${discountRef} / 100.0)`;
+  if (bonusSpentRef) {
+    return `MAX(0, ROUND(${afterDiscount} - ${bonusSpentRef}, 2))`;
+  }
+  return `ROUND(${afterDiscount}, 2)`;
 }
 
 /** Агрегация подытога по orderId (для JOIN в списках заказов). */

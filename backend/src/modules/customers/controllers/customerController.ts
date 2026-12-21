@@ -1,5 +1,6 @@
 import { Request, Response } from 'express'
 import { CustomerService } from '../services/customerService'
+import { CustomerBonusError, CustomerBonusService } from '../services/customerBonusService'
 import { CustomerLegalDocumentService } from '../services/customerLegalDocumentService'
 import { readIssuedFileForCustomer } from '../../../services/issuedDocumentService'
 import { issueCustomerReconciliation } from '../../../services/reconciliationActService'
@@ -549,6 +550,55 @@ export class CustomerController {
     }
     const orders = await OrderService.getOrdersByCustomerId(id)
     res.json(orders)
+  })
+
+  /**
+   * GET /api/customers/:id/bonuses — бонусный счёт клиента (физлицо)
+   */
+  static getBonuses = asyncHandler(async (req: Request, res: Response) => {
+    const id = parseInt(req.params.id, 10)
+    if (isNaN(id)) {
+      res.status(400).json({ error: 'Неверный ID клиента' })
+      return
+    }
+    try {
+      const account = await CustomerBonusService.getAccount(id)
+      res.json(account)
+    } catch (error: unknown) {
+      if (error instanceof CustomerBonusError) {
+        res.status(error.status).json({ error: error.message })
+        return
+      }
+      res.status(500).json({ error: error instanceof Error ? error.message : 'Ошибка загрузки бонусов' })
+    }
+  })
+
+  /**
+   * POST /api/customers/:id/bonuses/adjust — ручная корректировка бонусов (только admin)
+   */
+  static adjustBonuses = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+    if (!req.user || req.user.role !== 'admin') {
+      res.status(403).json({ error: 'Корректировка бонусов доступна только администраторам' })
+      return
+    }
+    const id = parseInt(req.params.id, 10)
+    if (isNaN(id)) {
+      res.status(400).json({ error: 'Неверный ID клиента' })
+      return
+    }
+    const body = (req.body || {}) as { amount?: unknown; note?: unknown }
+    const amount = Number(String(body.amount ?? '').replace(',', '.'))
+    const note = typeof body.note === 'string' ? body.note : ''
+    try {
+      const account = await CustomerBonusService.adjustBalance(id, amount, note, req.user.id)
+      res.json(account)
+    } catch (error: unknown) {
+      if (error instanceof CustomerBonusError) {
+        res.status(error.status).json({ error: error.message })
+        return
+      }
+      res.status(500).json({ error: error instanceof Error ? error.message : 'Ошибка корректировки бонусов' })
+    }
   })
 
   /**

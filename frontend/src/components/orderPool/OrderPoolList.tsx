@@ -144,7 +144,14 @@ const OrderRow = React.memo<{
           <span className="pool-sheet__pool">в пуле</span>
         )}
       </td>
-      <td className="pool-sheet__money"><MoneyAmount value={getOrderTotal(order)} /></td>
+      <td className="pool-sheet__money">
+        <div><MoneyAmount value={getOrderTotal(order)} /></div>
+        {Number(order.bonusSpent ?? order.bonus_spent ?? 0) > 0 ? (
+          <div className="pool-sheet__bonus" title="Скидка за счёт клиентских бонусов">
+            бонусы −<MoneyAmount value={Number(order.bonusSpent ?? order.bonus_spent ?? 0)} />
+          </div>
+        ) : null}
+      </td>
       <td className={debt > 0 ? 'pool-sheet__money is-due' : 'pool-sheet__money'}>
         <MoneyAmount value={debt} />
       </td>

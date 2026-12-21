@@ -27,6 +27,10 @@ import {
   WebsiteCorporateCheckoutError,
   validateWebsiteCorporateCheckout,
 } from '../../../services/websiteCorporateCheckoutService'
+import {
+  CustomerBonusError,
+  CustomerBonusService,
+} from '../../customers/services/customerBonusService'
 
 function readWebsiteDeliveryFromBody(body: Record<string, unknown>) {
   if (!Object.prototype.hasOwnProperty.call(body, 'delivery')) {
@@ -274,6 +278,27 @@ export class OrderController {
           itemIds: result.itemIds ?? [],
           editorDraftItems: editorDraftPrepared.editorDraftItems,
         })
+        const rawWebsiteBonus = body.bonusSpent ?? body.bonus_spent
+        const requestedWebsiteBonus = Number(String(rawWebsiteBonus ?? '').replace(',', '.'))
+        if (!isCorporate && Number.isFinite(requestedWebsiteBonus) && requestedWebsiteBonus > 0) {
+          try {
+            const bonusRes = await CustomerBonusService.spendForOrder(
+              result.order.id,
+              requestedWebsiteBonus,
+              undefined,
+              { fromWebsite: true },
+            )
+            if (bonusRes.bonusSpent > 0) {
+              ;(result.order as any).bonus_spent = bonusRes.bonusSpent
+              ;(result.order as any).bonusSpent = bonusRes.bonusSpent
+            }
+          } catch (err: unknown) {
+            logger.warn('createOrderFromWebsite: не удалось учесть bonusSpent', {
+              orderId: result.order.id,
+              error: err instanceof Error ? err.message : String(err),
+            })
+          }
+        }
         setLastWebsiteOrderAt(Date.now())
         res.status(201).json({
           order: result.order,
@@ -569,6 +594,27 @@ export class OrderController {
           itemIds: result.itemIds ?? [],
           editorDraftItems: editorDraftPrepared.editorDraftItems,
         })
+        const rawWebsiteBonus = body.bonusSpent ?? body.bonus_spent
+        const requestedWebsiteBonus = Number(String(rawWebsiteBonus ?? '').replace(',', '.'))
+        if (Number.isFinite(requestedWebsiteBonus) && requestedWebsiteBonus > 0) {
+          try {
+            const bonusRes = await CustomerBonusService.spendForOrder(
+              result.order.id,
+              requestedWebsiteBonus,
+              undefined,
+              { fromWebsite: true },
+            )
+            if (bonusRes.bonusSpent > 0) {
+              order.bonus_spent = bonusRes.bonusSpent
+              order.bonusSpent = bonusRes.bonusSpent
+            }
+          } catch (err: unknown) {
+            logger.warn('createOrderFromWebsiteWithFiles: не удалось учесть bonusSpent', {
+              orderId: result.order.id,
+              error: err instanceof Error ? err.message : String(err),
+            })
+          }
+        }
       } else {
         order = await OrderService.createOrder(
           customerName,
@@ -668,6 +714,53 @@ export class OrderController {
     }
   }
 
+  static async spendOrderBonuses(req: Request, res: Response) {
+    try {
+      const id = Number(req.params.id)
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'Некорректный ID заказа' })
+        return
+      }
+      const authUser = (req as any).user as { id: number } | undefined
+      const rawAmount = (req.body as { amount?: unknown })?.amount
+      const amount = Number(String(rawAmount ?? '').replace(',', '.'))
+      const result = await CustomerBonusService.spendForOrder(id, amount, authUser?.id)
+      res.json(result)
+    } catch (error: unknown) {
+      if (error instanceof CustomerBonusError) {
+        res.status(error.status).json({ error: error.message })
+        return
+      }
+      logger.error(`Error spending bonuses for order ${req.params.id}`, error)
+      res.status(500).json({ error: getSafeServerErrorMessage('Ошибка списания бонусов', error) })
+    }
+  }
+
+  static async refundOrderBonuses(req: Request, res: Response) {
+    try {
+      const id = Number(req.params.id)
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'Некорректный ID заказа' })
+        return
+      }
+      const authUser = (req as any).user as { id: number } | undefined
+      const note =
+        typeof (req.body as { note?: unknown })?.note === 'string' &&
+        (req.body as { note: string }).note.trim()
+          ? (req.body as { note: string }).note.trim()
+          : 'Возврат бонусов по заказу'
+      const result = await CustomerBonusService.refundForOrder(id, note, authUser?.id)
+      res.json(result)
+    } catch (error: unknown) {
+      if (error instanceof CustomerBonusError) {
+        res.status(error.status).json({ error: error.message })
+        return
+      }
+      logger.error(`Error refunding bonuses for order ${req.params.id}`, error)
+      res.status(500).json({ error: getSafeServerErrorMessage('Ошибка возврата бонусов', error) })
+    }
+  }
+
   static async updateOrderStatus(req: Request, res: Response) {
     try {
       const id = Number(req.params.id)
@@ -719,7 +812,9 @@ export class OrderController {
       const updated = await OrderService.updateOrderDiscount(id, discount_percent)
       res.json(updated)
     } catch (error: any) {
-      res.status(500).json({ error: getSafeServerErrorMessage('Ошибка обновления скидки заказа', error) })
+      const msg = error?.message ?? ''
+      const status = msg.includes('не найден') ? 404 : msg.includes('бонус') || msg.includes('Скидка:') ? 400 : 500
+      res.status(status).json({ error: status === 500 ? getSafeServerErrorMessage('Ошибка обновления скидки заказа', error) : msg })
     }
   }
 

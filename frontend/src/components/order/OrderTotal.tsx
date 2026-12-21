@@ -6,6 +6,7 @@ import { isPaidPrepaymentStatus } from '../../utils/numberInput';
 export interface OrderAmountsDisplayProps {
   subtotal: number;
   discountAmount?: number;
+  bonusSpent?: number;
   total: number;
   prepaymentAmount?: number;
   prepaymentStatus?: string;
@@ -33,6 +34,7 @@ const BynValue: React.FC<{ children: number }> = ({ children }) => (
 export const OrderTotal: React.FC<OrderAmountsDisplayProps> = ({
   subtotal,
   discountAmount = 0,
+  bonusSpent = 0,
   total,
   prepaymentAmount = 0,
   prepaymentStatus,
@@ -70,11 +72,28 @@ export const OrderTotal: React.FC<OrderAmountsDisplayProps> = ({
           <span className="pc-passport__label">Подытог</span>
           <span className="pc-passport__value"><BynValue>{subtotal}</BynValue></span>
         </div>
-        <div className="pc-passport__cell">
+        <div className={`pc-passport__cell${bonusSpent > 0 ? ' pc-passport__cell--bonus' : ''}`}>
           <span className="pc-passport__label">
-            {isMarkup ? `Наценка ${Math.abs(discountPercent)}%` : discountPercent > 0 ? `Скидка ${discountPercent}%` : 'Скидка'}
+            {bonusSpent > 0 && disc === 0 && !isMarkup
+              ? 'Скидка за бонусы'
+              : isMarkup
+                ? `Наценка ${Math.abs(discountPercent)}%`
+                : discountPercent > 0
+                  ? `Скидка ${discountPercent}%`
+                  : 'Скидка'}
           </span>
-          <span className="pc-passport__value"><BynValue>{isMarkup ? adjustment : disc}</BynValue></span>
+          <span className="pc-passport__value">
+            {bonusSpent > 0 && disc === 0 && !isMarkup ? (
+              <>−<BynValue>{bonusSpent}</BynValue></>
+            ) : (
+              <BynValue>{isMarkup ? adjustment : disc}</BynValue>
+            )}
+          </span>
+          {bonusSpent > 0 && (disc !== 0 || isMarkup) ? (
+            <span className="pc-passport__note pc-passport__note--bonus">
+              бонусы −<BynValue>{bonusSpent}</BynValue>
+            </span>
+          ) : null}
         </div>
         <div className="pc-passport__cell">
           <span className="pc-passport__label">Предоплата</span>
@@ -108,6 +127,10 @@ export const OrderTotal: React.FC<OrderAmountsDisplayProps> = ({
           ) : isMarkup ? (
             <span className="order-total-bar__note">
               наценка <BynValue>{adjustment}</BynValue>
+            </span>
+          ) : bonusSpent > 0 ? (
+            <span className="order-total-bar__note">
+              скидка за бонусы −<BynValue>{bonusSpent}</BynValue>
             </span>
           ) : null}
         </div>
@@ -148,6 +171,14 @@ export const OrderTotal: React.FC<OrderAmountsDisplayProps> = ({
           <span>Наценка:</span>
           <span>
             +<BynValue>{adjustment}</BynValue>
+          </span>
+        </div>
+      )}
+      {bonusSpent > 0 && (
+        <div className="order-total__line">
+          <span>Скидка за бонусы:</span>
+          <span>
+            −<BynValue>{bonusSpent}</BynValue>
           </span>
         </div>
       )}

@@ -486,12 +486,19 @@ export class PDFReportService {
         console.error('Error formatting ready date:', e);
       }
 
-      // Та же база, что в карточке заказа: storedTotalCost, затем скидка заказа.
+      // Та же база, что в карточке заказа: storedTotalCost, затем скидка заказа и бонусы.
       const discountPercent = Number(order.discount_percent ?? order.discountPercent) || 0;
       const blankItems = Array.isArray(items) ? items : [];
+      const rawBonusSpent = Math.max(0, Number(order.bonus_spent ?? order.bonusSpent) || 0);
+      const beforeBonusTotal = computeOrderAmounts({
+        items: blankItems,
+        discount_percent: discountPercent,
+      }).totalAmount;
+      const bonusSpent = Math.round(Math.min(rawBonusSpent, Math.max(0, beforeBonusTotal)) * 100) / 100;
       const calculatedTotalAmount = computeOrderAmounts({
         items: blankItems,
         discount_percent: discountPercent,
+        bonus_spent: bonusSpent,
       }).totalAmount;
       const discountedLineTotals = discountedItemAmounts(blankItems, discountPercent);
 
@@ -660,7 +667,15 @@ export class PDFReportService {
               <td style="text-align: center;">${item.quantity}</td>
               <td style="text-align: right;"><strong>${(item.rowTotal != null ? item.rowTotal : item.price * item.quantity).toFixed(2)}</strong></td>
             </tr>
-          `).join('');
+          `).join('') + (bonusSpent > 0 ? `
+            <tr>
+              <td></td>
+              <td><strong>Скидка за бонусы</strong></td>
+              <td style="font-size: 7px; color: #555;">Оплата бонусными баллами</td>
+              <td style="text-align: center;">1</td>
+              <td style="text-align: right;"><strong>−${bonusSpent.toFixed(2)}</strong></td>
+            </tr>
+          ` : '');
           const logoImgOrder = org.logo_url && (org.logo_url.startsWith('data:') || org.logo_url.startsWith('http'))
             ? `<img src="${org.logo_url.replace(/"/g, '&quot;')}" alt="Logo" style="max-width:150px;max-height:60px;object-fit:contain;" />`
             : '';
@@ -676,6 +691,7 @@ export class PDFReportService {
             .replace(/\{\{customerPhone\}\}/g, this.escapeHtml(order.customerPhone || ''))
             .replace(/\{\{pickupPoint\}\}/g, this.escapeHtml(pickupPoint))
             .replace(/\{\{cost\}\}/g, calculatedTotalAmount.toFixed(2))
+            .replace(/\{\{bonusSpent\}\}/g, bonusSpent.toFixed(2))
             .replace(/\{\{prepaymentAmount\}\}/g, prepaymentAmount.toFixed(2))
             .replace(/\{\{debt\}\}/g, debt.toFixed(2))
             .replace(/\{\{totalAmount\}\}/g, calculatedTotalAmount.toFixed(2))
@@ -695,6 +711,7 @@ export class PDFReportService {
             customerPhone: order.customerPhone || '',
             pickupPoint,
             cost: calculatedTotalAmount,
+            bonusSpent,
             prepaymentAmount,
             debt,
             items: mappedItems,
@@ -716,6 +733,7 @@ export class PDFReportService {
           customerPhone: order.customerPhone || '',
           pickupPoint,
           cost: calculatedTotalAmount,
+          bonusSpent,
           prepaymentAmount,
           debt,
           items: mappedItems,
@@ -754,6 +772,7 @@ export class PDFReportService {
     customerPhone: string;
     pickupPoint?: string;
     cost: number;
+    bonusSpent?: number;
     prepaymentAmount: number;
     debt: number;
     items: Array<{
@@ -770,7 +789,7 @@ export class PDFReportService {
     companySchedule?: string;
     executedBy?: string;
   }): string {
-    const { orderNumber, createdDate, readyDate, customerName, customerPhone, pickupPoint = '', cost, prepaymentAmount, debt, items, totalAmount, companyPhone: companyPhoneValue, companyName: companyNameVal, companyAddress: companyAddressVal, companySchedule: companyScheduleVal, executedBy } = data;
+    const { orderNumber, createdDate, readyDate, customerName, customerPhone, pickupPoint = '', cost, bonusSpent = 0, prepaymentAmount, debt, items, totalAmount, companyPhone: companyPhoneValue, companyName: companyNameVal, companyAddress: companyAddressVal, companySchedule: companyScheduleVal, executedBy } = data;
     const companyPhone = companyPhoneValue;
     const companyAddress = companyAddressVal || 'г. Минск, пр-т Дзержинского, 3Б';
     const companySchedule = companyScheduleVal || 'пн-пт: 9:00 - 20:00, сб-вс: 10:00-19:00';
@@ -1109,6 +1128,12 @@ export class PDFReportService {
                     <span class="tear-off-summary-label">Заказ №:</span>
                     <span class="tear-off-summary-value">${orderNumber}</span>
                 </div>
+                ${bonusSpent > 0 ? `
+                <div class="tear-off-summary-item">
+                    <span class="tear-off-summary-label">Скидка за бонусы:</span>
+                    <span class="tear-off-summary-value">−${bonusSpent.toFixed(2)} ${bynSymbolHtmlForPrint()}</span>
+                </div>
+                ` : ''}
                 <div class="tear-off-summary-item">
                     <span class="tear-off-summary-label">Стоимость:</span>
                     <span class="tear-off-summary-value">${cost.toFixed(2)} ${bynSymbolHtmlForPrint()}</span>
@@ -1202,6 +1227,12 @@ export class PDFReportService {
                     <span class="order-summary-label">Заказ №:</span>
                     <span class="order-summary-value">${orderNumber}</span>
                 </div>
+                ${bonusSpent > 0 ? `
+                <div class="order-summary-item">
+                    <span class="order-summary-label">Скидка за бонусы:</span>
+                    <span class="order-summary-value">−${bonusSpent.toFixed(2)} ${bynSymbolHtmlForPrint()}</span>
+                </div>
+                ` : ''}
                 <div class="order-summary-item">
                     <span class="order-summary-label">Стоимость:</span>
                     <span class="order-summary-value">${cost.toFixed(2)} ${bynSymbolHtmlForPrint()}</span>
@@ -1242,6 +1273,12 @@ export class PDFReportService {
                     <div class="order-header-label">Заказ №:</div>
                     <div class="order-header-value">${orderNumber}</div>
                 </div>
+                ${bonusSpent > 0 ? `
+                <div class="order-header-item">
+                    <div class="order-header-label">Скидка за бонусы:</div>
+                    <div class="order-header-value">−${bonusSpent.toFixed(2)}</div>
+                </div>
+                ` : ''}
                 <div class="order-header-item">
                     <div class="order-header-label">Стоимость:</div>
                     <div class="order-header-value">${cost.toFixed(2)}</div>
@@ -1282,6 +1319,12 @@ export class PDFReportService {
             </table>
 
             <div class="summary-section">
+                ${bonusSpent > 0 ? `
+                <div class="summary-item">
+                    <div class="summary-label">Скидка за бонусы:</div>
+                    <div class="summary-value">−${bonusSpent.toFixed(2)} ${bynSymbolHtmlForPrint()}</div>
+                </div>
+                ` : ''}
                 <div class="summary-item">
                     <div class="summary-label">ИТОГО:</div>
                     <div class="summary-value">${totalAmount.toFixed(2)} ${bynSymbolHtmlForPrint()}</div>
@@ -1649,7 +1692,10 @@ export class PDFReportService {
           }
         });
       }
-      const totalAmount = Math.round(rows.reduce((s: number, r: any) => s + r.sum, 0) * 100) / 100;
+      const rawTotal = Math.round(rows.reduce((s: number, r: any) => s + r.sum, 0) * 100) / 100;
+      const bonusSpent = Math.max(0, Number(order.bonus_spent ?? order.bonusSpent) || 0);
+      const appliedBonus = Math.round(Math.min(bonusSpent, Math.max(0, rawTotal)) * 100) / 100;
+      const totalAmount = Math.round(Math.max(0, rawTotal - appliedBonus) * 100) / 100;
       const amountInWords = this.amountInWordsBel(totalAmount);
       const manager = order.executedByName || executedBy || '';
 
@@ -1668,11 +1714,20 @@ export class PDFReportService {
           <td>${fmtPrice(r.price)}</td>
           <td>${fmt(r.sum)}</td>
         </tr>
-      `).join('');
+      `).join('') + (appliedBonus > 0 ? `
+        <tr>
+          <td></td>
+          <td>Скидка за бонусы</td>
+          <td>1 шт.</td>
+          <td>−${fmt(appliedBonus)}</td>
+          <td>−${fmt(appliedBonus)}</td>
+        </tr>
+      ` : '');
+      const bonusNote = appliedBonus > 0 ? ` Скидка за бонусы: −${fmt(appliedBonus)} бел. руб.` : '';
       const vatNote = vatRate
         ? ` В том числе НДС ${vatRate}%: ${fmt(Math.round(totalAmount * vatRate / (100 + vatRate) * 100) / 100)}.`
         : '';
-      const summaryLine = `Всего наименований ${rows.length}, на сумму ${fmt(totalAmount)} бел. руб. ${amountInWords}${vatNote}`;
+      const summaryLine = `Всего наименований ${rows.length}, на сумму ${fmt(totalAmount)} бел. руб. ${amountInWords}${bonusNote}${vatNote}`;
       const managerLine = manager ? `Менеджер: ${this.escapeHtml(manager)}` : 'Менеджер: ________________';
       const templateRow = await db.get<{ html_content: string }>('SELECT html_content FROM receipt_templates WHERE organization_id = ?', org.id);
       const sourceHash = documentSourceHash({
@@ -1681,6 +1736,7 @@ export class PDFReportService {
         orderNumber,
         orderDate,
         discountPercent,
+        bonusSpent: appliedBonus,
         rows,
         totalAmount,
         sellerName: org.name,
@@ -1724,6 +1780,7 @@ export class PDFReportService {
               companyName: org.name,
               unp: org.unp,
               rows,
+              bonusSpent: appliedBonus,
               totalAmount,
               amountInWords,
               manager,
@@ -1805,6 +1862,7 @@ export class PDFReportService {
     companyName: string;
     unp: string;
     rows: Array<{ num: number; name: string; quantity: number; unit?: string; price: number; sum: number }>;
+    bonusSpent?: number;
     totalAmount: number;
     amountInWords: string;
     manager: string;
@@ -1815,7 +1873,8 @@ export class PDFReportService {
       const exactKopecks = Math.abs(n * 100 - Math.round(n * 100)) < 1e-6;
       return n.toLocaleString('ru-RU', { minimumFractionDigits: 2, maximumFractionDigits: exactKopecks ? 2 : 4 });
     };
-    const { receiptNumber, orderNumber, orderDate, companyName, unp, rows, totalAmount, amountInWords, manager, isBlank } = data;
+    const { receiptNumber, orderNumber, orderDate, companyName, unp, rows, bonusSpent = 0, totalAmount, amountInWords, manager, isBlank } = data;
+    const effectiveBonus = !isBlank && bonusSpent > 0 ? bonusSpent : 0;
 
     const tableRows = isBlank
       ? `
@@ -1833,13 +1892,22 @@ export class PDFReportService {
           <td>${fmtPrice(r.price)}</td>
           <td>${fmt(r.sum)}</td>
         </tr>
-      `).join('');
+      `).join('') + (effectiveBonus > 0 ? `
+        <tr>
+          <td></td>
+          <td>Скидка за бонусы</td>
+          <td>1 шт.</td>
+          <td>−${fmt(effectiveBonus)}</td>
+          <td>−${fmt(effectiveBonus)}</td>
+        </tr>
+      ` : '');
 
     const totalStr = isBlank ? '' : fmt(totalAmount);
     const itemsCount = rows.length;
+    const bonusNote = effectiveBonus > 0 ? ` Скидка за бонусы: −${fmt(effectiveBonus)} бел. руб.` : '';
     const summaryLine = isBlank
       ? 'Всего наименований ______, на сумму ________________ бел. руб. _________________________________________'
-      : `Всего наименований ${itemsCount}, на сумму ${fmt(totalAmount)} бел. руб. ${amountInWords}`;
+      : `Всего наименований ${itemsCount}, на сумму ${fmt(totalAmount)} бел. руб. ${amountInWords}${bonusNote}`;
 
     const html = `
 <!DOCTYPE html>
@@ -1884,6 +1952,7 @@ export class PDFReportService {
     </thead>
     <tbody>${tableRows}</tbody>
   </table>
+  ${effectiveBonus > 0 ? `<div class="total">Скидка за бонусы: −${fmt(effectiveBonus)}</div>` : ''}
   <div class="total">Итого: ${totalStr}</div>
   <div class="summary">${summaryLine}</div>
   <div class="manager">${manager ? `Менеджер: ${this.escapeHtml(manager)}` : 'Менеджер: ________________'}</div>
@@ -1975,7 +2044,21 @@ export class PDFReportService {
         });
       }
 
-      const totalAmount = Math.round(receiptItems.reduce((sum, it) => sum + it.amount, 0) * 100) / 100;
+      const rawTotal = Math.round(receiptItems.reduce((sum, it) => sum + it.amount, 0) * 100) / 100;
+      const bonusSpent = Math.max(0, Number(order.bonus_spent ?? order.bonusSpent) || 0);
+      const appliedBonus = Math.round(Math.min(bonusSpent, Math.max(0, rawTotal)) * 100) / 100;
+      if (appliedBonus > 0) {
+        itemNumber++;
+        receiptItems.push({
+          number: itemNumber,
+          name: 'Скидка за бонусы',
+          quantity: 1,
+          unit: 'шт.',
+          price: -appliedBonus,
+          amount: -appliedBonus,
+        });
+      }
+      const totalAmount = Math.round(Math.max(0, rawTotal - appliedBonus) * 100) / 100;
 
       // Форматируем дату
       let createdDate = '';

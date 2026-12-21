@@ -1,0 +1,205 @@
+.customer-bonuses {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.customer-bonuses__summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 12px;
+}
+
+.customer-bonuses__stat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 16px;
+  border: 1px solid var(--pc-border, #e2ded6);
+  border-radius: 10px;
+  background: var(--pc-surface, #ffffff);
+}
+
+.customer-bonuses__stat--balance {
+  border-color: var(--pc-accent, #2f6fde);
+  background: var(--pc-accent-soft, rgba(47, 111, 222, 0.06));
+}
+
+.customer-bonuses__stat-label {
+  color: var(--pc-muted, #6f6c66);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.customer-bonuses__stat-value {
+  color: var(--pc-text, #1c1b19);
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.customer-bonuses__stat-hint {
+  color: var(--pc-muted, #6f6c66);
+  font-size: 11.5px;
+}
+
+.customer-bonuses__progress {
+  width: 100%;
+  height: 6px;
+  margin-top: 6px;
+  border: none;
+  border-radius: 999px;
+  background: var(--pc-border-control, #d0ccc2);
+  accent-color: var(--pc-accent, #2f6fde);
+  overflow: hidden;
+  appearance: none;
+}
+
+.customer-bonuses__progress::-webkit-progress-bar {
+  background: var(--pc-border-control, #d0ccc2);
+  border-radius: 999px;
+}
+
+.customer-bonuses__progress::-webkit-progress-value {
+  background: var(--pc-accent, #2f6fde);
+  border-radius: 999px;
+}
+
+.customer-bonuses__progress::-moz-progress-bar {
+  background: var(--pc-accent, #2f6fde);
+  border-radius: 999px;
+}
+
+.customer-bonuses__rules {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  padding: 10px 14px;
+  border: 1px solid var(--pc-border, #e2ded6);
+  border-radius: 8px;
+  background: var(--pc-surface-subtle, #f7f6f2);
+  color: var(--pc-muted, #6f6c66);
+  font-size: 12.5px;
+}
+
+.customer-bonuses__adjust {
+  padding: 14px 16px;
+  border: 1px solid var(--pc-border, #e2ded6);
+  border-radius: 10px;
+  background: var(--pc-surface, #ffffff);
+}
+
+.customer-bonuses__adjust-title {
+  margin: 0 0 10px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--pc-text, #1c1b19);
+}
+
+.customer-bonuses__adjust-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.customer-bonuses__input {
+  height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--pc-border-control, #d0ccc2);
+  border-radius: 7px;
+  background: var(--pc-surface, #ffffff);
+  color: var(--pc-text, #1c1b19);
+  font: inherit;
+  font-size: 13px;
+}
+
+.customer-bonuses__input--amount {
+  width: 140px;
+}
+
+.customer-bonuses__input--note {
+  flex: 1 1 260px;
+  min-width: 200px;
+}
+
+.customer-bonuses__table-wrap {
+  border: 1px solid var(--pc-border, #e2ded6);
+  border-radius: 10px;
+  background: var(--pc-surface, #ffffff);
+  overflow-x: auto;
+}
+
+.customer-bonuses__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.customer-bonuses__table th,
+.customer-bonuses__table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--pc-border, #e2ded6);
+  text-align: left;
+  vertical-align: middle;
+}
+
+.customer-bonuses__table th {
+  color: var(--pc-muted, #6f6c66);
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  background: var(--pc-surface-subtle, #f7f6f2);
+}
+
+.customer-bonuses__table tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.customer-bonuses__amount--plus {
+  color: #1b5e20;
+  font-weight: 600;
+}
+
+.customer-bonuses__amount--minus {
+  color: #b71c1c;
+  font-weight: 600;
+}
+
+.customer-bonuses__badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.customer-bonuses__badge--earned {
+  background: rgba(46, 125, 50, 0.12);
+  color: #1b5e20;
+}
+
+.customer-bonuses__badge--spent {
+  background: rgba(183, 28, 28, 0.12);
+  color: #b71c1c;
+}
+
+.customer-bonuses__badge--refund {
+  background: rgba(47, 111, 222, 0.12);
+  color: #1e4fb3;
+}
+
+.customer-bonuses__badge--adjust {
+  background: rgba(237, 108, 2, 0.14);
+  color: #9a4a00;
+}
+
+.customer-bonuses__empty {
+  padding: 24px 16px;
+  text-align: center;
+  color: var(--pc-muted, #6f6c66);
+  font-size: 13px;
+}

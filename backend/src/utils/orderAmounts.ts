@@ -14,6 +14,8 @@ export type ItemLike = {
 export type OrderLike = {
   items?: ItemLike[];
   discount_percent?: number | string | null;
+  bonus_spent?: number | string | null;
+  bonusSpent?: number | string | null;
   prepaymentAmount?: number | string | null;
   subtotal?: number;
   discountAmount?: number;
@@ -25,6 +27,7 @@ export type OrderAmounts = {
   subtotal: number;
   discountPercent: number;
   discountAmount: number;
+  bonusSpent: number;
   totalAmount: number;
   prepayment: number;
   debt: number;
@@ -167,7 +170,10 @@ export function computeOrderAmounts(order: OrderLike): OrderAmounts {
   );
   const discountPercent = parseNum(order.discount_percent);
   const discountAmount = round2(subtotal * (discountPercent / 100));
-  const totalAmount = round2(subtotal - discountAmount);
+  const afterDiscount = round2(subtotal - discountAmount);
+  const rawBonusSpent = parseNum(order.bonus_spent ?? order.bonusSpent);
+  const bonusSpent = rawBonusSpent > 0 ? round2(Math.min(rawBonusSpent, Math.max(0, afterDiscount))) : 0;
+  const totalAmount = round2(Math.max(0, afterDiscount - bonusSpent));
   const prepayment = round2(parseNum(order.prepaymentAmount));
   const debt = round2(Math.max(0, totalAmount - prepayment));
 
@@ -175,13 +181,14 @@ export function computeOrderAmounts(order: OrderLike): OrderAmounts {
     subtotal,
     discountPercent,
     discountAmount,
+    bonusSpent,
     totalAmount,
     prepayment,
     debt,
   };
 }
 
-/** Обогащает заказ: lineTotal на позициях + subtotal, discountAmount, totalAmount, debt. */
+/** Обогащает заказ: lineTotal на позициях + subtotal, discountAmount, bonusSpent, totalAmount, debt. */
 export function attachAmountsToOrder<T extends OrderLike>(order: T): T & OrderAmounts & { items: Array<ItemLike & { lineTotal: number }> } {
   const items = attachAmountsToItems(order.items ?? []);
   const amounts = computeOrderAmounts({ ...order, items });
@@ -190,6 +197,8 @@ export function attachAmountsToOrder<T extends OrderLike>(order: T): T & OrderAm
     items,
     subtotal: amounts.subtotal,
     discountAmount: amounts.discountAmount,
+    bonusSpent: amounts.bonusSpent,
+    bonus_spent: amounts.bonusSpent,
     totalAmount: amounts.totalAmount,
     debt: amounts.debt,
     discount_percent: amounts.discountPercent,

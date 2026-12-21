@@ -20,6 +20,7 @@ import { syncWebsitePickedUpReadyEmail } from '../../../services/websiteOrderEma
 import { tryScheduleOrderStatusSms } from '../../../services/orderStatusSmsService'
 import { tryNotifyTelegramOrderStatusForMiniappOrder } from '../../../services/miniappOrderStatusTelegramService'
 import { trySyncWebsiteOrderStatusFromCrm } from '../../../services/websiteOrderStatusSyncService'
+import { CustomerBonusService } from '../../customers/services/customerBonusService'
 import { isPoolStatusId } from '../../../utils/orderStatusCatalog'
 import { logger } from '../../../utils/logger'
 import { MINIAPP_CHECKOUT_STATE_FINALIZED, type MiniappCheckoutState } from '../../../utils/miniappCheckoutState'
@@ -298,17 +299,20 @@ export class OrderService {
   /** Суммы заказа по id (единая логика orderAmounts). */
   static async getOrderAmountsById(orderId: number) {
     const db = await getDb()
+    const hasBonusSpent = await hasColumn('orders', 'bonus_spent').catch(() => false)
     const orderRow = await db.get<{
       discount_percent?: number | null
       prepaymentAmount?: number | null
+      bonus_spent?: number | null
     }>(
-      'SELECT COALESCE(discount_percent, 0) as discount_percent, prepaymentAmount FROM orders WHERE id = ?',
+      `SELECT COALESCE(discount_percent, 0) as discount_percent, prepaymentAmount${hasBonusSpent ? ', COALESCE(bonus_spent, 0) as bonus_spent' : ''} FROM orders WHERE id = ?`,
       orderId
     )
     const items = await OrderRepository.getItemsByOrderId(orderId)
     return computeOrderAmounts({
       items: items as Parameters<typeof computeOrderAmounts>[0]['items'],
       discount_percent: orderRow?.discount_percent ?? 0,
+      bonus_spent: orderRow?.bonus_spent ?? 0,
       prepaymentAmount: orderRow?.prepaymentAmount,
     })
   }
@@ -1639,6 +1643,15 @@ export class OrderService {
     if (!Number.isFinite(p) || !OrderService.ALLOWED_DISCOUNT_PERCENTS.has(p)) {
       throw new Error('Скидка: 0, 5, 10, 15, 20 или 25%. Наценка: 5, 10, 15, 20, 25 или 30%')
     }
+    if (p > 0 && (await hasColumn('orders', 'bonus_spent').catch(() => false))) {
+      const row = await db.get<{ bonus_spent?: number | null }>(
+        'SELECT bonus_spent FROM orders WHERE id = ?',
+        [id],
+      )
+      if (Number(row?.bonus_spent ?? 0) > 0) {
+        throw new Error('Нельзя применить скидку к заказу со списанными бонусами — сначала верните бонусы')
+      }
+    }
 
     await db.run(
       'UPDATE orders SET discount_percent = ?, updated_at = datetime("now") WHERE id = ?',
@@ -1737,6 +1750,7 @@ export class OrderService {
           newStatusId: targetStatus,
         });
         void trySyncWebsiteOrderStatusFromCrm(db, id);
+        void CustomerBonusService.tryEarnForOrder(id);
 
         void EarningsService.recalculateEarningsForOrderDays({ orderId: id }).catch((e) => {
           logger.error('Earnings recalc after status change failed', {
@@ -2023,6 +2037,7 @@ export class OrderService {
         if (/^\d{4}-\d{2}-\d{2}$/.test(date)) await EarningsService.recalculateForDate(date)
       }
       void trySyncWebsiteOrderStatusFromCrm(db, id)
+      void CustomerBonusService.refundForOrder(id, 'Возврат бонусов за отменённый заказ', userId)
       void syncWebsitePickedUpReadyEmail({
         orderId: id,
         oldStatusId: Number(ord?.status ?? 0),

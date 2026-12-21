@@ -105,7 +105,30 @@ describe('orderAmounts', () => {
     } as any);
     expect(order.items[0].lineTotal).toBe(30);
     expect(order.subtotal).toBe(30);
+    expect(order.bonusSpent).toBe(0);
     expect(order.totalAmount).toBe(30);
+  });
+
+  it('computeOrderAmounts subtracts bonus_spent from totalAmount and debt without going negative', () => {
+    const amounts = computeOrderAmounts({
+      items: [{ price: 50, quantity: 2, params: { storedTotalCost: 100 } }],
+      discount_percent: 0,
+      bonus_spent: 25,
+      prepaymentAmount: 30,
+    });
+    expect(amounts.subtotal).toBe(100);
+    expect(amounts.bonusSpent).toBe(25);
+    expect(amounts.totalAmount).toBe(75);
+    expect(amounts.debt).toBe(45);
+
+    const capped = computeOrderAmounts({
+      items: [{ price: 20, quantity: 1, params: { storedTotalCost: 20 } }],
+      bonus_spent: 50,
+      prepaymentAmount: 0,
+    });
+    expect(capped.bonusSpent).toBe(20);
+    expect(capped.totalAmount).toBe(0);
+    expect(capped.debt).toBe(0);
   });
 
   it('issue remainder ignores unpaid BePaid and keeps paid prepayment', () => {

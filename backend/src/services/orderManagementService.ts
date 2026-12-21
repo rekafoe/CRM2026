@@ -5,6 +5,7 @@ import { UserOrderPageService } from './userOrderPageService';
 import { NotificationService } from './notificationService';
 import { trySyncWebsiteOrderStatusFromCrm } from './websiteOrderStatusSyncService';
 import { tryEnqueueWebsiteOrderCompletedEmail } from './websiteOrderEmailService';
+import { CustomerBonusService } from '../modules/customers/services/customerBonusService';
 import { sqlOrderSubtotalSubquery } from '../utils/orderAmountsSql';
 import { resolveInvoiceIssueSettlement } from '../utils/invoiceIssueCash';
 import { OrderService } from '../modules/orders/services/orderService';
@@ -556,6 +557,7 @@ export class OrderManagementService {
         await db.run('COMMIT');
         if (websiteDebtClosed) {
           void tryEnqueueWebsiteOrderCompletedEmail(orderId);
+          void CustomerBonusService.tryEarnForOrder(orderId, { forceEligible: true });
         }
         if (orderType === 'website') {
           void trySyncWebsiteOrderStatusFromCrm(db, orderId);

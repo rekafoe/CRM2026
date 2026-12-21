@@ -2456,6 +2456,15 @@
   font-size: 11px;
 }
 
+.order-pool-detail .pc-passport__cell--bonus .pc-passport__value {
+  color: #1b5e20;
+}
+
+.order-pool-detail .pc-passport__note--bonus {
+  color: #1b5e20;
+  font-weight: 600;
+}
+
 .order-pool-detail .detail-body,
 .order-pool-detail .detail-body .item,
 .order-pool-detail .order-total,
@@ -2765,6 +2774,24 @@
 .pool-sheet__pool {
   color: var(--pc-accent-warm-ink, #a83a23);
   font-weight: 500;
+}
+
+.pool-sheet__bonus {
+  margin-top: 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #1b5e20;
+  white-space: nowrap;
+}
+
+.order-detail-payment__chip--bonus {
+  border-color: rgba(46, 125, 50, 0.28);
+  background: rgba(46, 125, 50, 0.08);
+}
+
+.order-detail-payment__bonus {
+  color: #1b5e20;
+  font-weight: 600;
 }
 
 .pool-passport__title .pool-passport__transfer {
