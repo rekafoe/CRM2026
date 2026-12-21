@@ -17,11 +17,13 @@ export type ReadySlaItem = {
 export const HOUR_SLA_MS = 3 * 60 * 60 * 1000
 export const DAY_SLA_MS = 24 * 60 * 60 * 1000
 export const TWO_DAY_SLA_MS = 48 * 60 * 60 * 1000
+export const THREE_DAY_SLA_MS = 72 * 60 * 60 * 1000
 export const SPECIAL_SLA_MS = 5 * 24 * 60 * 60 * 1000
 
 export const READY_LABELS: Record<string, string> = {
   urgent: '1–3 часа',
   promo: '48 часов',
+  photo_standard: '3 дня',
   special: '4–5 дней',
   standard: '24 часа',
   online: '24 часа',
@@ -30,6 +32,7 @@ export const READY_LABELS: Record<string, string> = {
 const CRM_OFFSET_MS: Record<string, number> = {
   urgent: HOUR_SLA_MS,
   promo: TWO_DAY_SLA_MS,
+  photo_standard: THREE_DAY_SLA_MS,
   special: SPECIAL_SLA_MS,
   standard: DAY_SLA_MS,
   online: DAY_SLA_MS,
@@ -39,6 +42,7 @@ const WEBSITE_OFFSET_MS: Record<string, number> = {
   urgent: HOUR_SLA_MS,
   standard: HOUR_SLA_MS,
   promo: TWO_DAY_SLA_MS,
+  photo_standard: THREE_DAY_SLA_MS,
   special: TWO_DAY_SLA_MS,
   online: TWO_DAY_SLA_MS,
 }
@@ -47,6 +51,7 @@ const WEBSITE_LABELS: Record<string, string> = {
   urgent: '1–3 часа',
   standard: '1–3 часа',
   promo: '48 часов',
+  photo_standard: '3 дня',
   special: '48 часов',
   online: '48 часов',
 }
@@ -129,11 +134,50 @@ export function extractPriceTypeKey(item: ReadySlaItem): string {
   return normalizePriceTypeKey(extractRawPriceType(item))
 }
 
+function isStandardPhotoDigitalItem(
+  item: ReadySlaItem,
+  params: Record<string, unknown>,
+  specs: Record<string, unknown> | null
+): boolean {
+  const printType = String(specs?.printType ?? '').toLowerCase().trim()
+  const productId = Number(params.productId ?? specs?.productId ?? NaN)
+  const productType = String(specs?.productType ?? params.productType ?? '')
+    .toLowerCase()
+    .trim()
+  const photoType = String(specs?.photoType ?? params.photoType ?? '')
+    .toLowerCase()
+    .trim()
+  const title = String(item.type ?? params.productName ?? params.description ?? '')
+    .toLowerCase()
+    .trim()
+
+  if (
+    printType === 'premium' ||
+    /^премиум\b/i.test(title) ||
+    productType === 'polaroid' ||
+    photoType === 'polaroid' ||
+    photoType === 'square' ||
+    productId === 51 ||
+    productId === 52 ||
+    /полароид|квадрат/i.test(title)
+  ) {
+    return false
+  }
+
+  const isStandardPhotoProduct =
+    productId === 43 ||
+    photoType === 'standard' ||
+    /печать фото стандартных размеров|фото стандарт/i.test(title)
+  const isDigital = printType === 'digital' || /(?:^|\s)стандарт\s*[-–—]/i.test(title)
+  return isStandardPhotoProduct && isDigital
+}
+
 function photoSlaKey(item: ReadySlaItem): string | null {
   const params = parseItemParams(item.params)
   const specs = asRecord(params.specifications)
   const printType = String(specs?.printType ?? '').toLowerCase().trim()
   if (printType === 'premium') return 'urgent'
+  if (isStandardPhotoDigitalItem(item, params, specs)) return 'photo_standard'
   if (printType === 'digital') return 'promo'
   const productType = String(specs?.productType ?? params.productType ?? '')
     .toLowerCase()

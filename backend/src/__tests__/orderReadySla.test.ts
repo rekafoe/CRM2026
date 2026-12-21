@@ -7,6 +7,7 @@ import {
   HOUR_SLA_MS,
   resolveItemReadyMs,
   resolveOrderReadyAtMs,
+  THREE_DAY_SLA_MS,
   TWO_DAY_SLA_MS,
 } from '../utils/orderReadySla'
 
@@ -108,6 +109,71 @@ describe('orderReadySla', () => {
           params: {
             priceType: 'standard',
             specifications: { withWhiteBorders: false, paperType: 'glossy' },
+          },
+        },
+        'website'
+      )
+    ).toBe(TWO_DAY_SLA_MS)
+  })
+
+  it('maps standard digital photo (product 43) to 3 days', () => {
+    const item = {
+      params: {
+        productId: 43,
+        priceType: 'online',
+        specifications: {
+          printType: 'digital',
+          photoType: 'standard',
+          withWhiteBorders: false,
+          paperType: 'glossy',
+        },
+      },
+    }
+    expect(getItemReadyOffsetMs(item, 'website')).toBe(THREE_DAY_SLA_MS)
+    expect(getItemReadyLabel(item, 'website')).toBe('3 дня')
+  })
+
+  it('maps legacy standard photo without printType to 3 days', () => {
+    const item = {
+      type: 'Стандарт - Печать фото стандартных размеров',
+      params: {
+        productId: 43,
+        specifications: { withWhiteBorders: false, paperType: 'glossy' },
+      },
+    }
+    expect(getItemReadyOffsetMs(item, 'website')).toBe(THREE_DAY_SLA_MS)
+    expect(getItemReadyLabel(item, 'website')).toBe('3 дня')
+  })
+
+  it('keeps standard photo premium at 1–3 hours', () => {
+    const item = {
+      params: {
+        productId: 43,
+        specifications: { printType: 'premium', photoType: 'standard' },
+      },
+    }
+    expect(getItemReadyOffsetMs(item, 'website')).toBe(HOUR_SLA_MS)
+    expect(getItemReadyLabel(item, 'website')).toBe('1–3 часа')
+  })
+
+  it('keeps square and polaroid digital at 48 hours', () => {
+    expect(
+      getItemReadyOffsetMs(
+        {
+          params: {
+            productId: 51,
+            specifications: { printType: 'digital', photoType: 'square' },
+          },
+        },
+        'website'
+      )
+    ).toBe(TWO_DAY_SLA_MS)
+    expect(
+      getItemReadyOffsetMs(
+        {
+          params: {
+            productId: 52,
+            specifications: { printType: 'digital', productType: 'polaroid' },
           },
         },
         'website'
