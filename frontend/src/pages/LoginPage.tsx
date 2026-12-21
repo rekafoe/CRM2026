@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { api, createShift, getShifts, setAuthToken } from '../api';
 import { APP_CONFIG } from '../types';
-import { useNavigate } from 'react-router-dom';
 import './LoginPage.css';
 import '../styles/admin-surface.css';
 
@@ -11,7 +10,6 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [step, setStep] = useState<'login' | 'shift'>('login');
   const [hours, setHours] = useState('');
-  const navigate = useNavigate();
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -28,7 +26,9 @@ export default function LoginPage() {
       try {
         const shifts = await getShifts({ date: today });
         if (Array.isArray(shifts.data) && shifts.data.length > 0) {
-          navigate('/', { replace: true });
+          // Полная перезагрузка после логина: сбрасывает кэши прошлого пользователя
+          // и гарантирует актуальный манифест lazy-чанков (избегает ErrorBoundary после деплоя).
+          window.location.replace('/');
         } else {
           setStep('shift');
         }
@@ -51,7 +51,7 @@ export default function LoginPage() {
     const today = new Date().toISOString().slice(0, 10);
     try {
       await createShift({ date: today, hours: hoursValue });
-      navigate('/', { replace: true });
+      window.location.replace('/');
     } catch (e: any) {
       setError('Не удалось сохранить часы');
     }
