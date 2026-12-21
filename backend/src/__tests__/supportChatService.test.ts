@@ -101,7 +101,7 @@ describe('support chats', () => {
     })).rejects.toMatchObject({ status: 400 })
   })
 
-  it('claims, blocks the other operator, then allows a transfer', async () => {
+  it('claims, lets another operator reply or take over, and keeps transfer/close guarded', async () => {
     const created = await SupportService.createForCustomer(anna, {
       topic: 'print_quality',
       text: 'Белые полосы по краю',
@@ -109,20 +109,27 @@ describe('support chats', () => {
     })
     const id = created.conversation.id
     await SupportService.claim(maria, id)
-    await expect(SupportService.addOperatorMessage(ivan, id, 'Я отвечу'))
-      .rejects.toMatchObject({ status: 409 })
     await expect(SupportService.transfer(ivan, id, maria.id)).rejects.toMatchObject({ status: 403 })
     await expect(SupportService.close(ivan, id)).rejects.toMatchObject({ status: 403 })
+    await expect(SupportService.release(ivan, id)).rejects.toMatchObject({ status: 403 })
 
-    const sent = await SupportService.addOperatorMessage(maria, id, 'Тираж ушёл в перепечатку')
-    expect(sent.message.operatorName).toBe('Мария')
-    expect(sent.conversation.mine).toBe(true)
+    const ivanSent = await SupportService.addOperatorMessage(ivan, id, 'Я отвечу, Мария не на смене')
+    expect(ivanSent.message.operatorName).toBe('Иван')
+    expect(ivanSent.conversation.assignedUserId).toBe(ivan.id)
+    expect(ivanSent.conversation.mine).toBe(true)
+
+    const takenEvent = await db.get<{ type: string; actor_user_id: number }>(
+      `SELECT type, actor_user_id FROM support_events WHERE type = 'taken_over' ORDER BY id DESC LIMIT 1`,
+    )
+    expect(takenEvent).toMatchObject({ type: 'taken_over', actor_user_id: ivan.id })
+
+    const reclaimed = await SupportService.claim(maria, id)
+    expect(reclaimed.conversation.assignedUserId).toBe(maria.id)
+    expect(reclaimed.conversation.mine).toBe(true)
 
     const moved = await SupportService.transfer(maria, id, ivan.id)
     expect(moved.conversation.assignedUserName).toBe('Иван')
     expect(moved.conversation.mine).toBe(false)
-    await expect(SupportService.addOperatorMessage(maria, id, 'Ещё строка'))
-      .rejects.toMatchObject({ status: 409 })
     await expect(SupportService.release(maria, id)).rejects.toMatchObject({ status: 403 })
     await expect(SupportService.close(maria, id)).rejects.toMatchObject({ status: 403 })
 
@@ -182,7 +189,7 @@ describe('support chats', () => {
     expect(operators.operators.map((item) => item.name)).toEqual(['Иван', 'Мария'])
   })
 
-  it('counts unanswered chats for the pool and for the assignee only', async () => {
+  it('counts unanswered customer chats for all operators on shift', async () => {
     const free = await SupportService.createForCustomer(anna, {
       topic: 'print_quality',
       text: 'Полосы на наклейке',
@@ -193,19 +200,20 @@ describe('support chats', () => {
     })
     await SupportService.claim(ivan, taken.conversation.id)
 
-    expect(await SupportService.countAttention(maria)).toEqual({ count: 1 })
+    expect(await SupportService.countAttention(maria)).toEqual({ count: 2 })
     expect(await SupportService.countAttention(ivan)).toEqual({ count: 2 })
 
     await SupportService.addOperatorMessage(maria, free.conversation.id, 'Смотрим тираж')
-    expect(await SupportService.countAttention(maria)).toEqual({ count: 0 })
+    expect(await SupportService.countAttention(maria)).toEqual({ count: 1 })
     expect(await SupportService.countAttention(ivan)).toEqual({ count: 1 })
 
     await SupportService.addCustomerMessage(igor, taken.conversation.id, 'Уже вечер')
     expect(await SupportService.countAttention(ivan)).toEqual({ count: 1 })
-    expect(await SupportService.countAttention(maria)).toEqual({ count: 0 })
+    expect(await SupportService.countAttention(maria)).toEqual({ count: 1 })
 
     await SupportService.close(ivan, taken.conversation.id)
     expect(await SupportService.countAttention(ivan)).toEqual({ count: 0 })
+    expect(await SupportService.countAttention(maria)).toEqual({ count: 0 })
   })
 
   it('shows the operator reply to the customer and ignores extra body fields', async () => {
@@ -288,11 +296,11 @@ describe('support chats', () => {
 
     await SupportService.claim(ivan, byPhone.conversation.id)
     await SupportService.addCustomerMessage(anna, byPhone.conversation.id, 'Уже вечер')
-    const replies = await db.all<Array<{ user_id: number; title: string; payload: string }>>(
-      `SELECT user_id, title, payload FROM user_inbox_notifications WHERE title = 'Клиент ответил в диалоге'`,
+    const replies = await db.all<Array<{ user_id: number; title: string; message: string; payload: string }>>(
+      `SELECT user_id, title, message, payload FROM user_inbox_notifications WHERE title = 'Клиент ответил в диалоге' ORDER BY user_id`,
     )
-    expect(replies).toHaveLength(1)
-    expect(replies[0].user_id).toBe(ivan.id)
+    expect(replies.map((item) => item.user_id)).toEqual([maria.id, ivan.id])
+    expect(replies[0].message).toContain('ведёт Иван')
     expect(JSON.parse(replies[0].payload).path).toContain(byPhone.conversation.id)
     const viewers = await db.get<{ c: number }>(
       `SELECT COUNT(1) as c FROM user_inbox_notifications WHERE user_id = 5`,

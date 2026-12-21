@@ -76,6 +76,9 @@ function assignment(chat: OperatorConversation): { text: string; tone: string } 
   if (chat.status === 'closed') return { text: 'Закрыт', tone: 'closed' };
   if (chat.awaitingReply && !chat.assignedUserId) return { text: 'Ждёт ответ', tone: '' };
   if (chat.awaitingReply && chat.mine) return { text: 'Ждёт ответ', tone: '' };
+  if (chat.awaitingReply && chat.assignedUserId && !chat.mine) {
+    return { text: `Ждёт ответ · ${chat.assignedUserName || 'сотрудник'}`, tone: '' };
+  }
   if (!chat.assignedUserId) return { text: 'Не взят', tone: '' };
   if (chat.mine) return { text: 'Взяли вы', tone: 'mine' };
   return { text: `Взял: ${chat.assignedUserName || 'сотрудник'}`, tone: 'held' };
@@ -272,12 +275,12 @@ export const ChatsPage: React.FC = () => {
     if (selected.status === 'closed') return 'Чат закрыт';
     if (!selected.assignedUserId) return 'Отправка заберёт чат на вас';
     if (selected.mine) return 'Сообщение уйдёт клиенту от вашего имени';
-    return `Чат ведёт ${selected.assignedUserName || 'другой сотрудник'}`;
+    return `Чат ведёт ${selected.assignedUserName || 'другой сотрудник'} — ваш ответ уйдёт клиенту и переведёт чат на вас`;
   }, [selected]);
 
   const canSend = selected?.channel === 'staff'
     ? Boolean(draft.trim())
-    : Boolean(selected && selected.status !== 'closed' && (selected.mine || !selected.assignedUserId) && draft.trim());
+    : Boolean(selected && selected.status !== 'closed' && draft.trim());
 
   const colleagues = operators.filter((operator) => operator.id !== me?.id);
 
@@ -381,6 +384,15 @@ export const ChatsPage: React.FC = () => {
                         })}
                         >
                           Взять
+                        </button>
+                      )}
+                      {chat.assignedUserId && !chat.mine && (
+                        <button type="button" className="chats-btn go" disabled={busy} onClick={() => void run(async () => {
+                          const result = await supportChatsApi.claim(chat.id);
+                          setConversations((current) => current.map((item) => item.id === chat.id ? result.conversation : item));
+                        })}
+                        >
+                          Перехватить
                         </button>
                       )}
                       {(chat.mine || me?.role === 'admin' || !chat.assignedUserId) && (

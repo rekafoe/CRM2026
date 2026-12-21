@@ -511,21 +511,17 @@ async function notifyCustomerWrote(row: ConversationRow, text: string, opened: b
       `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'user_inbox_notifications'`,
     )
     if (!table) return
-    let userIds: number[] = []
-    if (row.assigned_user_id) {
-      userIds = [row.assigned_user_id]
-    } else {
-      const staff = await db.all<Array<{ id: number }>>(
-        `SELECT id FROM users
-         WHERE COALESCE(is_active, 1) = 1 AND COALESCE(role, 'user') != 'viewer'`,
-      )
-      userIds = staff.map((item) => Number(item.id))
-    }
+    const staff = await db.all<Array<{ id: number }>>(
+      `SELECT id FROM users
+       WHERE COALESCE(is_active, 1) = 1 AND COALESCE(role, 'user') != 'viewer'`,
+    )
+    const userIds = staff.map((item) => Number(item.id))
+    const ownerNote = !opened && row.assigned_name ? ` (ведёт ${row.assigned_name})` : ''
     await UserInboxNotificationService.createMany({
       userIds,
       type: opened ? 'support_opened' : 'support_customer_reply',
       title: opened ? 'Новое обращение' : 'Клиент ответил в диалоге',
-      message: `${row.customer_name}: ${preview(text)}`,
+      message: `${row.customer_name}${ownerNote}: ${preview(text)}`,
       payload: { path: `/adminpanel/chats?chat=${encodeURIComponent(row.public_id)}` },
     })
   } catch (error) {
@@ -997,17 +993,23 @@ export class SupportService {
       assertWebsiteChat(current)
       if (current.status === 'closed') throw new SupportError(409, 'Чат закрыт')
       if (current.assigned_user_id === staff.id) return current
-      if (current.assigned_user_id != null) throw new SupportError(409, 'Чат уже ведёт другой сотрудник')
       const updated = await db.run(
         `UPDATE support_conversations
          SET assigned_user_id = ?, updated_at = ?
-         WHERE id = ? AND assigned_user_id IS NULL AND status != 'closed'`,
+         WHERE id = ? AND status != 'closed'`,
         staff.id,
         nowIso(),
         current.id,
       )
-      if (!updated.changes) throw new SupportError(409, 'Чат уже взяли')
-      await insertEvent(db, current.id, 'claimed', staff.id)
+      if (!updated.changes) throw new SupportError(409, 'Чат закрыт')
+      if (current.assigned_user_id != null) {
+        await insertEvent(db, current.id, 'taken_over', staff.id, {
+          fromUserId: current.assigned_user_id,
+          fromName: current.assigned_name,
+        })
+      } else {
+        await insertEvent(db, current.id, 'claimed', staff.id)
+      }
       return requireRow(db, publicIdValue)
     })
     return { conversation: presentOperator(row, staff.id) }
@@ -1156,9 +1158,6 @@ export class SupportService {
       }
       assertWebsiteChat(current)
       if (current.status === 'closed') throw new SupportError(409, 'Чат закрыт')
-      if (current.assigned_user_id != null && current.assigned_user_id !== staff.id) {
-        throw new SupportError(409, 'Чат ведёт другой сотрудник')
-      }
       if (
         latest &&
         latest.direction === 'out' &&
@@ -1186,13 +1185,28 @@ export class SupportService {
         const claimed = await db.run(
           `UPDATE support_conversations
            SET assigned_user_id = ?, updated_at = ?
-           WHERE id = ? AND assigned_user_id IS NULL`,
+           WHERE id = ? AND assigned_user_id IS NULL AND status != 'closed'`,
           staff.id,
           createdAt,
           current.id,
         )
-        if (!claimed.changes) throw new SupportError(409, 'Чат уже взяли')
+        if (!claimed.changes) throw new SupportError(409, 'Чат закрыт')
         await insertEvent(db, current.id, 'claimed', staff.id)
+      } else if (current.assigned_user_id !== staff.id) {
+        const takenOver = await db.run(
+          `UPDATE support_conversations
+           SET assigned_user_id = ?, updated_at = ?
+           WHERE id = ? AND status != 'closed'`,
+          staff.id,
+          createdAt,
+          current.id,
+        )
+        if (!takenOver.changes) throw new SupportError(409, 'Чат закрыт')
+        await insertEvent(db, current.id, 'taken_over', staff.id, {
+          fromUserId: current.assigned_user_id,
+          fromName: current.assigned_name,
+          via: 'reply',
+        })
       }
       const inserted = await db.run(
         `INSERT INTO support_messages (conversation_id, direction, body, operator_user_id, operator_name, created_at)
@@ -1336,7 +1350,6 @@ export class SupportService {
          FROM support_conversations c
          WHERE c.channel IN ('website', 'telegram')
            AND c.status != 'closed'
-           AND (c.assigned_user_id IS NULL OR c.assigned_user_id = ?)
            AND (
              SELECT direction FROM support_messages
              WHERE conversation_id = c.id
@@ -1352,7 +1365,6 @@ export class SupportService {
              OR (staff_high_id = ? AND staff_high_unread > 0)
            )
        ) AS c`,
-      staff.id,
       staff.id,
       staff.id,
     )
