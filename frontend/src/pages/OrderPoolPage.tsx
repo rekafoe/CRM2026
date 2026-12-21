@@ -15,6 +15,7 @@ import {
   issueOrder,
   getOperatorsToday,
   updateOrderItem,
+  updateOrderStatus,
   addOrderItem,
   getOrderActivity,
   updateOrderNotes,
@@ -33,6 +34,11 @@ import { mergeSelectedOrderFromList } from '../utils/orderNotes';
 import { MoneyAmount } from '../components/ui';
 import { OrderContent } from '../components/optimized/OrderContent';
 import { StatusTrack } from '../components/order/StatusTrack';
+import {
+  orderStatusCodeName,
+  resolveOrderStatusCode,
+  type OrderStatusCode,
+} from '../components/order/orderStatusCode';
 import { OrderTotal } from '../components/order/OrderTotal';
 import { FilesModal } from '../components/FilesModal';
 import { PrepaymentModal } from '../components/PrepaymentModal';
@@ -94,6 +100,7 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
   const [orderActivity, setOrderActivity] = useState<OrderActivityEvent[]>([]);
   const [notesDraft, setNotesDraft] = useState('');
   const [notesSaving, setNotesSaving] = useState(false);
+  const [statusUpdatingOrderId, setStatusUpdatingOrderId] = useState<number | null>(null);
   const notesDirtyRef = useRef(false);
   const [activityLoading, setActivityLoading] = useState(false);
   const { statuses: orderStatuses } = useOrderStatuses();
@@ -872,6 +879,84 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
     [reloadPoolList, selectedOrder, toast],
   );
 
+  const pickupStatusOptions = useMemo(() => {
+    const allowedCodes: OrderStatusCode[] = ['at_pickup', 'picked_up'];
+    return allowedCodes
+      .map((code) => {
+        const row = orderStatuses.find((status) => resolveOrderStatusCode(status) === code);
+        if (!row) return null;
+        return {
+          code,
+          id: Number(row.id),
+          name: row.name?.trim() || orderStatusCodeName(code),
+        };
+      })
+      .filter((item): item is { code: OrderStatusCode; id: number; name: string } => item !== null);
+  }, [orderStatuses]);
+
+  const handlePickupStatusChange = useCallback(
+    async (nextStatusId: number) => {
+      if (!selectedOrder) return;
+      if (selectedOrder.is_cancelled === 1 || isCompletedOrderStatusId(Number(selectedOrder.status))) {
+        return;
+      }
+      const target = pickupStatusOptions.find((item) => item.id === Number(nextStatusId));
+      if (!target) return;
+      if (Number(selectedOrder.status) === target.id) return;
+
+      const currentRow = orderStatuses.find((s) => Number(s.id) === Number(selectedOrder.status));
+      const currentCode = resolveOrderStatusCode(currentRow ?? { id: Number(selectedOrder.status) }, orderStatuses);
+      const isEarlyStage =
+        currentCode === 'waiting' || currentCode === 'placed' || currentCode === 'in_work';
+      if (isEarlyStage) {
+        const currentLabel = currentRow?.name?.trim() || 'текущий статус';
+        const confirmed = window.confirm(
+          `Заказ ${selectedOrder.number || `#${selectedOrder.id}`} сейчас в статусе «${currentLabel}». Отметить как «${target.name}»?`,
+        );
+        if (!confirmed) return;
+      }
+
+      try {
+        setStatusUpdatingOrderId(selectedOrder.id);
+        const res = await updateOrderStatus(selectedOrder.id, target.id);
+        const updatedStatus = Number(res?.data?.status ?? target.id);
+        updateOrderInList(selectedOrder.id, { status: updatedStatus });
+        if (target.code === 'picked_up' && selectedOrder.source === 'website') {
+          toast.success(
+            `Статус: «${target.name}»`,
+            'Письмо о готовности поставлено в очередь (уйдёт за 24 ч до даты или сразу).',
+          );
+        } else {
+          toast.success('Статус обновлён', `Установлен статус «${target.name}».`);
+        }
+        void loadSelectedOrderActivity(selectedOrder.id, selectedOrder.notes || '');
+        void reloadPoolList(true);
+      } catch (err: unknown) {
+        logger.error('Failed to update pickup status in order pool', err);
+        const message = err instanceof Error ? err.message : 'Не удалось обновить статус заказа';
+        toast.error('Ошибка', message);
+      } finally {
+        setStatusUpdatingOrderId((prev) => (prev === selectedOrder.id ? null : prev));
+      }
+    },
+    [
+      loadSelectedOrderActivity,
+      logger,
+      orderStatuses,
+      pickupStatusOptions,
+      reloadPoolList,
+      selectedOrder,
+      toast,
+      updateOrderInList,
+    ],
+  );
+
+  const selectedCurrentStatusCode = useMemo(() => {
+    if (!selectedOrder) return null;
+    const row = orderStatuses.find((s) => Number(s.id) === Number(selectedOrder.status));
+    return resolveOrderStatusCode(row ?? { id: Number(selectedOrder.status) }, orderStatuses);
+  }, [orderStatuses, selectedOrder]);
+
   const itemCountLabel = (count: number) => {
     const n10 = count % 10;
     const n100 = count % 100;
@@ -892,6 +977,16 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
   const selectedDebt = selectedOrder ? getOrderDebt(selectedOrder) : 0;
   const selectedPrepay = selectedOrder ? getOrderPrepayment(selectedOrder) : 0;
   const selectedTotal = selectedOrder ? getOrderTotal(selectedOrder) : 0;
+
+  const selectedCanChangePickupStatus = Boolean(
+    selectedOrder &&
+      selectedOrder.is_cancelled !== 1 &&
+      !isCompletedOrderStatusId(Number(selectedOrder.status)) &&
+      pickupStatusOptions.length > 0,
+  );
+  const isUpdatingSelectedStatus = Boolean(
+    selectedOrder && statusUpdatingOrderId === selectedOrder.id,
+  );
 
   const selectedItemCount = selectedOrder?.items?.length ?? 0;
   const lineAccess = selectedOrder
@@ -1041,10 +1136,40 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
             >
               {orderStatuses.length > 0 && (
                 <div className="order-pool-status">
-                  <div className="order-pool-status__label">Статус заказа</div>
+                  <div className="order-pool-status__header">
+                    <div className="order-pool-status__label">Статус заказа</div>
+                    {selectedCanChangePickupStatus && (
+                      <div className="order-pool-status__actions" role="group" aria-label="Статусы получения на ПВЗ">
+                        {pickupStatusOptions.map((option) => {
+                          const isCurrent = selectedCurrentStatusCode === option.code;
+                          const isPrimary = option.code === 'picked_up' && !isCurrent;
+                          return (
+                            <button
+                              key={option.code}
+                              type="button"
+                              className={[
+                                'order-pool-status__btn',
+                                isCurrent ? 'is-current' : '',
+                                isPrimary ? 'is-primary' : '',
+                              ].filter(Boolean).join(' ')}
+                              disabled={isCurrent || isUpdatingSelectedStatus}
+                              onClick={() => {
+                                void handlePickupStatusChange(option.id);
+                              }}
+                            >
+                              {isUpdatingSelectedStatus && !isCurrent ? 'Сохраняем…' : option.name}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
                   <StatusTrack
                     statuses={orderStatuses}
                     currentStatusId={Number(selectedOrder.status)}
+                    onStatusChange={selectedCanChangePickupStatus ? handlePickupStatusChange : undefined}
+                    clickableCodes={selectedCanChangePickupStatus ? ['at_pickup', 'picked_up'] : undefined}
+                    disabled={isUpdatingSelectedStatus}
                     createdAt={selectedOrder.created_at ?? (selectedOrder as { createdAt?: string }).createdAt}
                     readyAt={
                       selectedOrder.actualCompletion
@@ -1052,6 +1177,11 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
                       ?? null
                     }
                   />
+                  {selectedCanChangePickupStatus && selectedOrder.source === 'website' ? (
+                    <div className="order-pool-status__hint">
+                      Для заказов с сайта «Получен в ПВЗ» ставит письмо о готовности в очередь (за 24 ч до плановой даты).
+                    </div>
+                  ) : null}
                   {(selectedOrder.items?.length ?? 0) === 0 ? (
                     <div className="order-status-timeline__empty">Пока нет позиций</div>
                   ) : null}

@@ -13,6 +13,9 @@ interface StatusTrackProps {
   currentStatusId: number;
   statuses: OrderStatusRef[];
   onStatusChange?: (statusId: number) => void;
+  /** Если задано — кликабельны только перечисленные коды статусов. */
+  clickableCodes?: OrderStatusCode[];
+  disabled?: boolean;
   createdAt?: string | null;
   readyAt?: string | null;
 }
@@ -49,6 +52,8 @@ export const StatusTrack: React.FC<StatusTrackProps> = ({
   currentStatusId,
   statuses,
   onStatusChange,
+  clickableCodes,
+  disabled = false,
   createdAt,
   readyAt,
 }) => {
@@ -65,7 +70,8 @@ export const StatusTrack: React.FC<StatusTrackProps> = ({
       {steps.map((step, index) => {
         const isCurrent = index === currentIndex;
         const isDone = currentIndex >= 0 && index < currentIndex;
-        const clickable = Boolean(onStatusChange) && step.id != null;
+        const codeAllowed = !clickableCodes || clickableCodes.includes(step.code);
+        const clickable = Boolean(onStatusChange) && !disabled && codeAllowed && step.id != null;
         const className = [
           'pc-track__step',
           isCurrent ? 'is-current' : '',
