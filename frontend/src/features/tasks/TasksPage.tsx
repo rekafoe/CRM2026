@@ -53,8 +53,15 @@ export const TasksPage: React.FC = () => {
   const [departmentFilter, setDepartmentFilter] = useState('');
   const [showDone, setShowDone] = useState(false);
   const [editingTask, setEditingTask] = useState<InternalTask | null | undefined>(undefined);
+  const [createInitialStatus, setCreateInitialStatus] = useState<TaskStatus>('todo');
   const [updatingIds, setUpdatingIds] = useState<Set<number>>(new Set());
   const [draggingId, setDraggingId] = useState<number | null>(null);
+  const [dragOverStatus, setDragOverStatus] = useState<TaskStatus | null>(null);
+
+  const openCreateModal = (status: TaskStatus = 'todo') => {
+    setCreateInitialStatus(status);
+    setEditingTask(null);
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -111,6 +118,7 @@ export const TasksPage: React.FC = () => {
         const completed = task.completedAt?.slice(0, 10);
         return task.status === 'done' && completed && completed >= weekAgo && completed <= dateIso(1);
       }).length,
+      doneTotal: matchingTasks.filter((task) => task.status === 'done').length,
     };
   }, [matchingTasks]);
 
@@ -179,7 +187,7 @@ export const TasksPage: React.FC = () => {
           <button type="button" className="task-icon-btn" onClick={() => void load()} title="Обновить" aria-label="Обновить задачи">
             <AppIcon name="refresh" size="sm" />
           </button>
-          <button type="button" className="task-btn task-btn--primary" onClick={() => setEditingTask(null)}>
+          <button type="button" className="task-btn task-btn--primary" onClick={() => openCreateModal('todo')}>
             <AppIcon name="plus" size="xs" /> Новая задача
           </button>
         </div>
@@ -195,22 +203,42 @@ export const TasksPage: React.FC = () => {
 
         <section className="task-summary" aria-label="Сводка по задачам">
           <div className="task-summary__card">
-            <span>Активные</span>
+            <div className="task-summary__head">
+              <span>Активные</span>
+              <span className="task-summary__icon" aria-hidden="true">
+                <AppIcon name="clipboard" size="xs" />
+              </span>
+            </div>
             <strong>{summary.active}</strong>
             <small>Все незавершённые</small>
           </div>
           <div className={`task-summary__card${summary.overdue ? ' task-summary__card--danger' : ''}`}>
-            <span>Просрочено</span>
+            <div className="task-summary__head">
+              <span>Просрочено</span>
+              <span className="task-summary__icon" aria-hidden="true">
+                <AppIcon name="warning" size="xs" />
+              </span>
+            </div>
             <strong>{summary.overdue}</strong>
             <small>Требуют внимания</small>
           </div>
           <div className={`task-summary__card${summary.dueToday ? ' task-summary__card--warning' : ''}`}>
-            <span>Срок сегодня</span>
+            <div className="task-summary__head">
+              <span>Срок сегодня</span>
+              <span className="task-summary__icon" aria-hidden="true">
+                <AppIcon name="clock" size="xs" />
+              </span>
+            </div>
             <strong>{summary.dueToday}</strong>
             <small>{new Intl.DateTimeFormat('ru-RU', { day: 'numeric', month: 'long' }).format(new Date())}</small>
           </div>
           <div className="task-summary__card task-summary__card--success">
-            <span>Готово за 7 дней</span>
+            <div className="task-summary__head">
+              <span>Готово за 7 дней</span>
+              <span className="task-summary__icon" aria-hidden="true">
+                <AppIcon name="check" size="xs" />
+              </span>
+            </div>
             <strong>{summary.doneWeek}</strong>
             <small>Завершённые задачи</small>
           </div>
@@ -225,6 +253,17 @@ export const TasksPage: React.FC = () => {
               placeholder="Название, описание или исполнитель"
               aria-label="Поиск задач"
             />
+            {search ? (
+              <button
+                type="button"
+                className="task-search__clear"
+                onClick={() => setSearch('')}
+                aria-label="Очистить поиск"
+                title="Очистить поиск"
+              >
+                <AppIcon name="x" size="xs" />
+              </button>
+            ) : null}
           </label>
           <select value={assigneeFilter} onChange={(event) => setAssigneeFilter(event.target.value)} aria-label="Исполнитель">
             <option value="all">Все исполнители</option>
@@ -239,9 +278,15 @@ export const TasksPage: React.FC = () => {
               <option key={department.id} value={department.id}>{department.name}</option>
             ))}
           </select>
-          <label className="task-done-toggle">
-            <input type="checkbox" checked={showDone} onChange={(event) => setShowDone(event.target.checked)} />
-            <span>Завершённые</span>
+          <label className={`task-done-toggle${showDone ? ' is-active' : ''}`}>
+            <input
+              type="checkbox"
+              checked={showDone}
+              onChange={(event) => setShowDone(event.target.checked)}
+            />
+            <span className="task-done-toggle__switch" aria-hidden="true" />
+            <span className="task-done-toggle__label">Завершённые</span>
+            <span className="task-done-toggle__count">{summary.doneTotal}</span>
           </label>
           {hasFilters ? <button type="button" className="task-filter-reset" onClick={resetFilters}>Сбросить</button> : null}
         </section>
@@ -252,41 +297,64 @@ export const TasksPage: React.FC = () => {
           <div className={`task-board${showDone ? '' : ' task-board--without-done'}`}>
             {STATUS_ORDER.filter((status) => showDone || status !== 'done').map((status) => {
               const items = grouped.get(status) ?? [];
+              const isDragOver = dragOverStatus === status && draggingId != null;
               return (
                 <section
                   key={status}
-                  className={`task-column task-column--${status}`}
+                  className={`task-column task-column--${status}${isDragOver ? ' is-drag-over' : ''}`}
                   onDragOver={(event) => {
                     event.preventDefault();
                     event.dataTransfer.dropEffect = 'move';
+                    if (dragOverStatus !== status) setDragOverStatus(status);
+                  }}
+                  onDragLeave={(event) => {
+                    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                      setDragOverStatus((prev) => (prev === status ? null : prev));
+                    }
                   }}
                   onDrop={(event) => {
                     event.preventDefault();
                     const id = Number(event.dataTransfer.getData('text/plain'));
                     const task = tasks.find((item) => item.id === id);
                     setDraggingId(null);
+                    setDragOverStatus(null);
                     if (task) void handleStatusChange(task, status);
                   }}
                 >
                   <header className="task-column__header">
                     <h2>{TASK_STATUS_LABELS[status]}</h2>
-                    <span>{items.length}</span>
+                    <span className="task-column__count">{items.length}</span>
+                    {status !== 'done' ? (
+                      <button
+                        type="button"
+                        className="task-column__add"
+                        onClick={() => openCreateModal(status)}
+                        title={`Добавить в «${TASK_STATUS_LABELS[status]}»`}
+                        aria-label={`Добавить задачу в «${TASK_STATUS_LABELS[status]}»`}
+                      >
+                        <AppIcon name="plus" size="xs" />
+                      </button>
+                    ) : null}
                   </header>
                   <div className="task-column__body">
                     {items.map((task) => {
                       const overdue = task.status !== 'done' && task.dueDate != null && task.dueDate < today;
                       const dueToday = task.status !== 'done' && task.dueDate === today;
+                      const isDone = task.status === 'done';
                       return (
                         <article
                           key={task.id}
-                          className={`task-card task-card--${task.priority}${draggingId === task.id ? ' is-dragging' : ''}`}
+                          className={`task-card task-card--${task.priority}${isDone ? ' task-card--done' : ''}${draggingId === task.id ? ' is-dragging' : ''}`}
                           draggable={!updatingIds.has(task.id)}
                           onDragStart={(event) => {
                             event.dataTransfer.setData('text/plain', String(task.id));
                             event.dataTransfer.effectAllowed = 'move';
                             setDraggingId(task.id);
                           }}
-                          onDragEnd={() => setDraggingId(null)}
+                          onDragEnd={() => {
+                            setDraggingId(null);
+                            setDragOverStatus(null);
+                          }}
                         >
                           <button type="button" className="task-card__main" onClick={() => setEditingTask(task)}>
                             <span className="task-card__labels">
@@ -303,10 +371,10 @@ export const TasksPage: React.FC = () => {
                                   <AppIcon name="calendar" size="xs" />
                                   {overdue ? 'Просрочено · ' : ''}{formatDueDate(task.dueDate)}
                                 </span>
-                              ) : <span>Без срока</span>}
+                              ) : <span className="task-due task-due--empty">Без срока</span>}
                               <span className="task-assignee" title={task.assigneeName ?? 'Исполнитель не назначен'}>
                                 <span className="task-avatar">{initials(task.assigneeName)}</span>
-                                {task.assigneeName ?? 'Не назначен'}
+                                <span className="task-assignee__name">{task.assigneeName ?? 'Не назначен'}</span>
                               </span>
                             </span>
                           </button>
@@ -319,7 +387,25 @@ export const TasksPage: React.FC = () => {
                             >
                               {STATUS_ORDER.map((value) => <option key={value} value={value}>{TASK_STATUS_LABELS[value]}</option>)}
                             </select>
-                            <button type="button" onClick={() => setEditingTask(task)} aria-label={`Изменить задачу «${task.title}»`}>
+                            {!isDone ? (
+                              <button
+                                type="button"
+                                className="task-card__action task-card__action--done"
+                                disabled={updatingIds.has(task.id)}
+                                onClick={() => void handleStatusChange(task, 'done')}
+                                title="Отметить завершённой"
+                                aria-label={`Завершить задачу «${task.title}»`}
+                              >
+                                <AppIcon name="check" size="xs" />
+                              </button>
+                            ) : null}
+                            <button
+                              type="button"
+                              className="task-card__action"
+                              onClick={() => setEditingTask(task)}
+                              title="Редактировать"
+                              aria-label={`Изменить задачу «${task.title}»`}
+                            >
                               <AppIcon name="pencil" size="xs" />
                             </button>
                           </div>
@@ -341,7 +427,7 @@ export const TasksPage: React.FC = () => {
         {!loading && tasks.length === 0 ? (
           <div className="tasks-first-task">
             <p>Создайте первую внутреннюю задачу — она не попадёт в заказы и производственные отчёты.</p>
-            <button type="button" className="task-btn task-btn--primary" onClick={() => setEditingTask(null)}>
+            <button type="button" className="task-btn task-btn--primary" onClick={() => openCreateModal('todo')}>
               <AppIcon name="plus" size="xs" /> Создать задачу
             </button>
           </div>
@@ -351,6 +437,7 @@ export const TasksPage: React.FC = () => {
       {editingTask !== undefined && currentUser ? (
         <TaskFormModal
           task={editingTask}
+          initialStatus={createInitialStatus}
           users={users}
           departments={departments}
           currentUser={currentUser}

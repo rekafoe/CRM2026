@@ -15,6 +15,7 @@ import {
 
 interface TaskFormModalProps {
   task: InternalTask | null;
+  initialStatus?: TaskStatus;
   users: AssignableUser[];
   departments: Department[];
   currentUser: { id: number; name: string; role: string };
@@ -25,6 +26,7 @@ interface TaskFormModalProps {
 
 export const TaskFormModal: React.FC<TaskFormModalProps> = ({
   task,
+  initialStatus = 'todo',
   users,
   departments,
   currentUser,
@@ -34,7 +36,7 @@ export const TaskFormModal: React.FC<TaskFormModalProps> = ({
 }) => {
   const [title, setTitle] = useState(task?.title ?? '');
   const [description, setDescription] = useState(task?.description ?? '');
-  const [status, setStatus] = useState<TaskStatus>(task?.status ?? 'todo');
+  const [status, setStatus] = useState<TaskStatus>(task?.status ?? initialStatus);
   const [priority, setPriority] = useState<TaskPriority>(task?.priority ?? 'medium');
   const [dueDate, setDueDate] = useState(task?.dueDate ?? '');
   const [assigneeId, setAssigneeId] = useState(task?.assigneeId == null ? '' : String(task.assigneeId));
