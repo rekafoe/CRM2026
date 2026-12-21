@@ -220,6 +220,50 @@ async function execSearchProducts(args: Record<string, unknown>) {
   }
 }
 
+function parseJsonSafe(raw: unknown): any {
+  if (!raw) return null
+  if (typeof raw === 'object') return raw
+  if (typeof raw === 'string') {
+    try {
+      return JSON.parse(raw)
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
+function normalizeAllowedPriceTypes(raw: unknown): string[] | null {
+  if (!Array.isArray(raw)) return null
+  const list = [...new Set(raw.map((k) => String(k ?? '').trim().toLowerCase()).filter(Boolean))]
+  return list.length > 0 ? list : null
+}
+
+/**
+ * Достаёт разрешённые типы цен продукта/подтипа из product_template_configs:
+ * 1) simplified.typeConfigs[typeId].allowed_price_types
+ * 2) simplified.allowed_price_types
+ * 3) constraints.allowed_price_types
+ */
+function resolveAllowedPriceTypes(
+  configData: any,
+  constraintsRaw: unknown,
+  typeId?: unknown,
+): string[] | null {
+  const simplified = configData?.simplified ?? null
+  if (simplified && typeId != null && simplified.typeConfigs) {
+    const tc = simplified.typeConfigs[String(typeId)]
+    const fromType = normalizeAllowedPriceTypes(tc?.allowed_price_types)
+    if (fromType) return fromType
+  }
+  const fromSimplified = normalizeAllowedPriceTypes(simplified?.allowed_price_types)
+  if (fromSimplified) return fromSimplified
+  const constraints = parseJsonSafe(constraintsRaw)
+  const fromConstraints = normalizeAllowedPriceTypes(constraints?.allowed_price_types)
+  if (fromConstraints) return fromConstraints
+  return null
+}
+
 async function execGetProductSchema(args: Record<string, unknown>) {
   const productId = Number(args.productId)
   if (!Number.isInteger(productId) || productId <= 0) {
@@ -356,6 +400,9 @@ async function execGetProductSchema(args: Record<string, unknown>) {
       ? simplified.types.map((t: any) => ({
           type_id: t.id,
           name: t.name,
+          allowed_price_types: normalizeAllowedPriceTypes(
+            simplified.typeConfigs?.[String(t.id)]?.allowed_price_types,
+          ) ?? undefined,
           plotter_enabled: simplified.typeConfigs?.[String(t.id)]?.plotter?.enabled === true,
           sizes: Array.isArray(simplified.typeConfigs?.[String(t.id)]?.sizes)
             ? simplified.typeConfigs[String(t.id)].sizes.map(summarizeSize)
@@ -377,6 +424,10 @@ async function execGetProductSchema(args: Record<string, unknown>) {
   )
 
   const priceTypes = await PriceTypeService.list(true)
+  const productAllowedPriceTypes = resolveAllowedPriceTypes(configData, templateRow?.constraints)
+  const filteredActivePriceTypes = productAllowedPriceTypes
+    ? priceTypes.filter((pt) => productAllowedPriceTypes.includes(pt.key.toLowerCase()))
+    : priceTypes
 
   return {
     product: {
@@ -386,6 +437,7 @@ async function execGetProductSchema(args: Record<string, unknown>) {
       calculator_type: product.calculator_type,
       description: product.description,
     },
+    allowed_price_types: productAllowedPriceTypes ?? undefined,
     simplified: simplifiedSummary,
     materials: Array.from(materialsMap.values()).slice(0, 80),
     finishingServices: servicesSummary,
@@ -398,7 +450,7 @@ async function execGetProductSchema(args: Record<string, unknown>) {
       min: p.min_value,
       max: p.max_value,
     })),
-    activePriceTypes: priceTypes.map((pt) => ({
+    activePriceTypes: (filteredActivePriceTypes.length > 0 ? filteredActivePriceTypes : priceTypes).map((pt) => ({
       key: pt.key,
       name: pt.name,
       multiplier: pt.multiplier,
@@ -437,11 +489,45 @@ async function execCalculatePriceMatrix(args: Record<string, unknown>) {
       : {}
 
   const activePriceTypes = await PriceTypeService.list(true)
+
+  // Читаем allowed_price_types именно этого продукта/подтипа из CRM, чтобы отдавать клиенту только разрешённые цены
+  let allowedPriceTypes: string[] | null = null
+  try {
+    const db = await getDb()
+    const tpl = await db.get<any>(
+      `SELECT config_data, constraints FROM product_template_configs
+       WHERE product_id = ? AND name = 'template' AND is_active = 1
+       ORDER BY id DESC LIMIT 1`,
+      [productId],
+    )
+    if (tpl) {
+      const parsedCfg = parseJsonSafe(tpl.config_data)
+      const normCfg = parsedCfg ? normalizeConfigDataForPersistence(parsedCfg) : null
+      allowedPriceTypes = resolveAllowedPriceTypes(
+        normCfg,
+        tpl.constraints,
+        (baseConfig as any).type_id ?? (baseConfig as any).typeId,
+      )
+    }
+  } catch (err) {
+    logger.warn('Failed to resolve allowed_price_types for calculate_price_matrix', {
+      productId,
+      error: (err as Error).message,
+    })
+  }
+
   const requestedKeys = Array.isArray(args.priceTypes) && args.priceTypes.length > 0
     ? args.priceTypes.map((k) => String(k).trim().toLowerCase()).filter(Boolean)
-    : activePriceTypes.map((pt) => pt.key)
+    : allowedPriceTypes ?? activePriceTypes.map((pt) => pt.key)
 
-  const selectedTypes = requestedKeys
+  const effectiveKeys = allowedPriceTypes
+    ? (() => {
+        const intersected = requestedKeys.filter((k) => allowedPriceTypes!.includes(k))
+        return intersected.length > 0 ? intersected : allowedPriceTypes!
+      })()
+    : requestedKeys
+
+  const selectedTypes = effectiveKeys
     .map((key) => activePriceTypes.find((pt) => pt.key.toLowerCase() === key) ?? {
       key,
       name: key,
@@ -504,10 +590,10 @@ async function execCalculatePriceMatrix(args: Record<string, unknown>) {
   return {
     productId,
     quantity,
+    allowed_price_types: allowedPriceTypes ?? undefined,
     configurationUsed: baseConfig,
     tariffGuide: {
-      forClientUrgent: 'urgent (или standard, если urgent нет) — базовая цена «Срочно»',
-      forClientWebsite: 'promo (ОБЯЗАТЕЛЬНО брать самый дешёвый тариф promo для фразы «через сайт printcore.by, до 48 ч», НЕ online и НЕ standard!)',
+      rule: 'Показывай клиенту ТОЛЬКО тарифы из массива quotes (они уже отфильтрованы по allowed_price_types этого продукта в CRM). Называй их точно по priceTypeName и переписывай finalPrice без округлений.',
     },
     quotes,
   }
