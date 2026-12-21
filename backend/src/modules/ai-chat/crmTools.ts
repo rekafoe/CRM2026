@@ -503,11 +503,12 @@ async function execCalculatePriceMatrix(args: Record<string, unknown>) {
     if (tpl) {
       const parsedCfg = parseJsonSafe(tpl.config_data)
       const normCfg = parsedCfg ? normalizeConfigDataForPersistence(parsedCfg) : null
-      allowedPriceTypes = resolveAllowedPriceTypes(
-        normCfg,
-        tpl.constraints,
-        (baseConfig as any).type_id ?? (baseConfig as any).typeId,
-      )
+      let effectiveTypeId = (baseConfig as any).type_id ?? (baseConfig as any).typeId
+      // Если модель не передала type_id, но у продукта всего 1 подтип — берём его автоматически
+      if (effectiveTypeId == null && Array.isArray(normCfg?.simplified?.types) && normCfg.simplified.types.length === 1) {
+        effectiveTypeId = normCfg.simplified.types[0]?.id
+      }
+      allowedPriceTypes = resolveAllowedPriceTypes(normCfg, tpl.constraints, effectiveTypeId)
     }
   } catch (err) {
     logger.warn('Failed to resolve allowed_price_types for calculate_price_matrix', {
@@ -516,16 +517,13 @@ async function execCalculatePriceMatrix(args: Record<string, unknown>) {
     })
   }
 
+  // Когда у продукта/подтипа задан allowed_price_types — ВСЕГДА считаем ровно его,
+  // чтобы модель не могла случайно запросить только ['standard', 'online'] и потерять 'special'/'promo'.
   const requestedKeys = Array.isArray(args.priceTypes) && args.priceTypes.length > 0
     ? args.priceTypes.map((k) => String(k).trim().toLowerCase()).filter(Boolean)
-    : allowedPriceTypes ?? activePriceTypes.map((pt) => pt.key)
+    : activePriceTypes.map((pt) => pt.key)
 
-  const effectiveKeys = allowedPriceTypes
-    ? (() => {
-        const intersected = requestedKeys.filter((k) => allowedPriceTypes!.includes(k))
-        return intersected.length > 0 ? intersected : allowedPriceTypes!
-      })()
-    : requestedKeys
+  const effectiveKeys = allowedPriceTypes ?? requestedKeys
 
   const selectedTypes = effectiveKeys
     .map((key) => activePriceTypes.find((pt) => pt.key.toLowerCase() === key) ?? {
