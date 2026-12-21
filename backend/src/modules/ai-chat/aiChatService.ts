@@ -23,6 +23,7 @@ const GEMINI_FETCH_TIMEOUT_MS = 45_000
 const GEMINI_FALLBACK_FAST_TIMEOUT_MS = 20_000
 const MODEL_COOLDOWN_MS = 5 * 60 * 1000
 const GEMINI_DRAFT_FETCH_TIMEOUT_MS = 15_000
+const GEMINI_DRAFT_LAST_TIMEOUT_MS = 25_000
 const DRAFT_FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen']
 const MAX_GENERATION_AGE_MS = 3 * 60 * 1000
 
@@ -253,7 +254,7 @@ async function callGeminiGenerateContent(
   cfg: { apiKey: string; model: string; thinkingLevel: string; baseUrl: string },
   parentSignal?: AbortSignal,
   systemInstruction: string = SYSTEM_INSTRUCTION,
-  options?: { timeoutMs?: number; fallbackModels?: string[] },
+  options?: { timeoutMs?: number; lastTimeoutMs?: number; fallbackModels?: string[] },
 ): Promise<{ parts: GeminiPart[]; usedModel: string }> {
   const rawCandidates = options?.fallbackModels
     ? [...new Set(options.fallbackModels)]
@@ -264,12 +265,14 @@ async function callGeminiGenerateContent(
   const candidates = sortCandidatesByCooldown(rawCandidates)
 
   let lastError: AiChatError | null = null
+  const failedSummary: string[] = []
 
   for (let i = 0; i < candidates.length; i++) {
     const modelName = candidates[i]
     const hasFallback = i < candidates.length - 1
-    const fetchTimeoutMs =
-      options?.timeoutMs ?? (hasFallback ? GEMINI_FALLBACK_FAST_TIMEOUT_MS : GEMINI_FETCH_TIMEOUT_MS)
+    const fetchTimeoutMs = hasFallback
+      ? (options?.timeoutMs ?? GEMINI_FALLBACK_FAST_TIMEOUT_MS)
+      : (options?.lastTimeoutMs ?? options?.timeoutMs ?? GEMINI_FETCH_TIMEOUT_MS)
 
     if (parentSignal?.aborted) {
       throw new AiChatError(499, 'Запрос отменён пользователем')
@@ -328,6 +331,7 @@ async function callGeminiGenerateContent(
           `Таймаут ответа Gemini API (${modelName}, >${Math.round(fetchTimeoutMs / 1000)} сек). Попробуйте повторить запрос.`,
         )
         markModelCooldown(modelName, `timeout_${fetchTimeoutMs}ms`)
+        failedSummary.push(`${modelName}: таймаут ${Math.round(fetchTimeoutMs / 1000)}с`)
         logger.warn('Gemini API request timed out, trying fallback model if available', {
           model: modelName,
           timeoutMs: fetchTimeoutMs,
@@ -372,6 +376,7 @@ async function callGeminiGenerateContent(
     if (!shouldFallback) {
       throw lastError
     }
+    failedSummary.push(`${modelName}: ${response.status}`)
     if (
       response.status === 429 ||
       response.status === 500 ||
@@ -382,6 +387,13 @@ async function callGeminiGenerateContent(
     ) {
       markModelCooldown(modelName, `http_${response.status}`)
     }
+  }
+
+  if (failedSummary.length > 1) {
+    throw new AiChatError(
+      503,
+      `Все модели Gemini сейчас перегружены или не отвечают (${failedSummary.join(', ')}). Попробуйте через пару минут.`,
+    )
   }
 
   throw lastError ?? new AiChatError(502, 'Не удалось получить ответ от Gemini API')
@@ -793,6 +805,17 @@ export class AiChatService {
     const systemPrompt = `${CLIENT_SYSTEM_INSTRUCTION}${channelNote}${nameNote}`
 
     const contents: GeminiContent[] = [...trimmedHistory]
+    // Gemini API отклоняет запрос с ошибкой 400, если последнее сообщение имеет роль 'model'
+    if (contents[contents.length - 1]?.role === 'model') {
+      contents.push({
+        role: 'user',
+        parts: [
+          {
+            text: 'Последнее сообщение в диалоге уже отправлено оператором. Подготовь короткое вежливое следующее сообщение (уточнение/напоминание) клиенту с учётом контекста переписки.',
+          },
+        ],
+      })
+    }
     const toolTraces: AiChatToolTrace[] = []
     let finalText = ''
     let usedModel = cfg.model
@@ -808,7 +831,11 @@ export class AiChatService {
         cfg,
         undefined,
         systemPrompt,
-        { timeoutMs: GEMINI_DRAFT_FETCH_TIMEOUT_MS, fallbackModels: draftModels },
+        {
+          timeoutMs: GEMINI_DRAFT_FETCH_TIMEOUT_MS,
+          lastTimeoutMs: GEMINI_DRAFT_LAST_TIMEOUT_MS,
+          fallbackModels: draftModels,
+        },
       )
       usedModel = roundModel
 
