@@ -5,6 +5,7 @@ import { up } from '../migrations/20261021180000_create_support_chats'
 import { up as linkOrders } from '../migrations/20261021200000_support_chat_order_link'
 import { up as staffThreads } from '../migrations/20261022140000_support_staff_threads'
 import { up as deduplicateConversations } from '../migrations/20261221130000_deduplicate_support_conversations'
+import { up as renameTestuser } from '../migrations/20261221131000_rename_testuser_to_administrator'
 import { keysMatch, readSupportCustomer } from '../modules/support/supportCustomerAuth'
 import { SupportError } from '../modules/support/supportErrors'
 import { assertOperatorRole, formatTelegramOperatorReply, SupportService } from '../modules/support/supportService'
@@ -608,5 +609,30 @@ describe('support chats', () => {
     )
     expect(messages).toHaveLength(2)
     expect(messages.map((m) => m.direction)).toEqual(['in', 'out'])
+  })
+
+  it('renames testuser to administrator in users and support_messages via migration', async () => {
+    await db.run(`INSERT INTO users (id, name, role, is_active) VALUES (10, 'testuser', 'admin', 1)`)
+    const created = await SupportService.createForCustomer(anna, {
+      topic: 'other',
+      text: 'Тест имени',
+    })
+    await SupportService.addOperatorMessage(
+      { id: 10, role: 'admin', name: 'testuser' },
+      created.conversation.id,
+      'Ответ от testuser',
+    )
+
+    await renameTestuser(db)
+
+    const user = await db.get<{ name: string }>(`SELECT name FROM users WHERE id = 10`)
+    expect(user?.name).toBe('administrator')
+
+    const detail = await SupportService.getForOperator(
+      { id: 10, role: 'admin', name: 'administrator' },
+      created.conversation.id,
+    )
+    expect(detail.conversation.assignedUserName).toBe('administrator')
+    expect(detail.messages[1].operatorName).toBe('administrator')
   })
 })
