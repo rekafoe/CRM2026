@@ -585,15 +585,32 @@ async function execCalculatePriceMatrix(args: Record<string, unknown>) {
     }
   }
 
+  const validQuotes = quotes.filter((q) => typeof q.finalPrice === 'number' && Number.isFinite(q.finalPrice))
+  let finalQuotes = quotes
+  if (validQuotes.length > 2) {
+    // Как на сайте printcore.by: оставляем РОВНО 2 цены:
+    // 1) Срочная/базовая (standard или urgent)
+    // 2) Самая выгодная промо-цена (min finalPrice — автоматически берёт special/promo вместо online)
+    const fastQuote =
+      validQuotes.find((q) => q.priceTypeKey === 'standard') ??
+      validQuotes.find((q) => q.priceTypeKey === 'urgent') ??
+      validQuotes.reduce((a, b) => (Number(a.finalPrice) >= Number(b.finalPrice) ? a : b))
+    const promoCandidates = validQuotes.filter((q) => q.priceTypeKey !== fastQuote.priceTypeKey)
+    const cheapestQuote = promoCandidates.reduce((a, b) =>
+      Number(a.finalPrice) <= Number(b.finalPrice) ? a : b,
+    )
+    finalQuotes = [fastQuote, cheapestQuote]
+  }
+
   return {
     productId,
     quantity,
     allowed_price_types: allowedPriceTypes ?? undefined,
     configurationUsed: baseConfig,
     tariffGuide: {
-      rule: 'Показывай клиенту ТОЛЬКО тарифы из массива quotes (они уже отфильтрованы по allowed_price_types этого продукта в CRM). Называй их точно по priceTypeName и переписывай finalPrice без округлений.',
+      rule: 'Показывай клиенту ТОЛЬКО цены из массива quotes (ровно 2 цены как на сайте printcore.by: срочная/базовая и самая выгодная через сайт printcore.by до 48 ч). Переписывай finalPrice точно без округлений и НЕ добавляй других тарифов.',
     },
-    quotes,
+    quotes: finalQuotes,
   }
 }
 
