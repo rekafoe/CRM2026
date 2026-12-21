@@ -362,8 +362,43 @@ async function callGeminiGenerateContent(
     }
 
     if (response.ok) {
+      const candidate = data?.candidates?.[0]
+      const parts: GeminiPart[] = Array.isArray(candidate?.content?.parts) ? candidate.content.parts : []
+      const finishReason = candidate?.finishReason ? String(candidate.finishReason) : undefined
+      const blockReason = data?.promptFeedback?.blockReason ? String(data.promptFeedback.blockReason) : undefined
+      const functionCallsCount = parts.filter((p) => p?.functionCall && p.functionCall.name).length
+      const visibleTextLen = parts
+        .filter((p) => typeof p?.text === 'string' && !p.thought)
+        .map((p) => String(p.text).trim())
+        .join('').length
+      const thoughtPartsCount = parts.filter((p) => p?.thought).length
+
+      if (functionCallsCount === 0 && visibleTextLen === 0) {
+        const reason = finishReason || blockReason || 'empty_parts'
+        logger.warn('Gemini API returned empty response, trying fallback model if available', {
+          model: modelName,
+          finishReason,
+          blockReason,
+          partsCount: parts.length,
+          thoughtPartsCount,
+          hasFallback,
+        })
+        failedSummary.push(`${modelName}: пустой ответ (${reason})`)
+        lastError = new AiChatError(
+          502,
+          `Gemini (${modelName}) вернул пустой ответ (${reason}). Попробуйте повторить запрос.`,
+        )
+        continue
+      }
+
       modelCooldownUntil.delete(modelName)
-      const parts: GeminiPart[] = data?.candidates?.[0]?.content?.parts ?? []
+      logger.info('Gemini API response ok', {
+        model: modelName,
+        finishReason,
+        functionCallsCount,
+        visibleTextLen,
+        thoughtPartsCount,
+      })
       return { parts, usedModel: modelName }
     }
 
