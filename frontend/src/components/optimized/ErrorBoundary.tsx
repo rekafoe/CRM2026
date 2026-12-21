@@ -1,4 +1,5 @@
 import React, { Component, ErrorInfo, ReactNode } from 'react';
+import { isChunkLoadError, tryReloadForStaleChunk } from '../../utils/chunkRecovery';
 
 interface Props {
   children: ReactNode;
@@ -9,36 +10,7 @@ interface Props {
 interface State {
   hasError: boolean;
   error?: Error;
-}
-
-const CHUNK_RELOAD_KEY = 'pc_chunk_reload_at';
-const CHUNK_RELOAD_COOLDOWN_MS = 15_000;
-
-function isChunkLoadError(error: Error): boolean {
-  const name = error?.name || '';
-  const message = error?.message || '';
-  return (
-    name === 'ChunkLoadError' ||
-    /Failed to fetch dynamically imported module/i.test(message) ||
-    /Loading chunk [\w-]+ failed/i.test(message) ||
-    /Importing a module script failed/i.test(message)
-  );
-}
-
-function tryReloadForStaleChunk(): boolean {
-  if (typeof window === 'undefined') return false;
-  try {
-    const last = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) || '0');
-    const now = Date.now();
-    if (last && now - last < CHUNK_RELOAD_COOLDOWN_MS) {
-      return false;
-    }
-    sessionStorage.setItem(CHUNK_RELOAD_KEY, String(now));
-    window.location.reload();
-    return true;
-  } catch {
-    return false;
-  }
+  reloadingForChunk?: boolean;
 }
 
 export class ErrorBoundary extends Component<Props, State> {
@@ -55,6 +27,7 @@ export class ErrorBoundary extends Component<Props, State> {
     console.error('ErrorBoundary caught an error:', error, errorInfo);
 
     if (isChunkLoadError(error) && tryReloadForStaleChunk()) {
+      this.setState({ reloadingForChunk: true });
       return;
     }
     
@@ -69,6 +42,12 @@ export class ErrorBoundary extends Component<Props, State> {
 
   render() {
     if (this.state.hasError) {
+      if (this.state.reloadingForChunk) {
+        return (
+          <div className="loading-overlay">Обновляем версию приложения...</div>
+        );
+      }
+
       if (this.props.fallback) {
         return this.props.fallback;
       }

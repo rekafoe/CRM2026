@@ -18,8 +18,17 @@ import { APP_CONFIG } from './types';
 import { ErrorBoundary } from './components/optimized/ErrorBoundary';
 import { ensureCrmAppearance, useCrmAppearance } from './hooks/useCrmAppearance';
 import { PoolLoader } from './components/orderPool/PoolLoader';
+import { clearChunkReloadParam, tryReloadForStaleChunk } from './utils/chunkRecovery';
 
+clearChunkReloadParam();
 ensureCrmAppearance();
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('vite:preloadError', (event) => {
+    event.preventDefault();
+    tryReloadForStaleChunk();
+  });
+}
 
 const CrmAppearance: React.FC = () => {
   useCrmAppearance();
