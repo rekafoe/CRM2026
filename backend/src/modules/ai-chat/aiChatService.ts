@@ -13,9 +13,9 @@ import type {
   AiClientDraftResult,
 } from './types'
 
-const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen'
+const DEFAULT_GEMINI_MODEL = 'gemini-helium'
 const DEFAULT_THINKING_LEVEL = 'medium'
-const FREE_TIER_FALLBACK_MODELS = ['gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']
+const FREE_TIER_FALLBACK_MODELS = ['gemini-helium', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']
 const MAX_TOOL_ROUNDS = 8
 const MAX_HISTORY_MESSAGES = 30
 const MESSAGE_MAX_LEN = 8000
@@ -24,7 +24,11 @@ const GEMINI_FALLBACK_FAST_TIMEOUT_MS = 20_000
 const MODEL_COOLDOWN_MS = 5 * 60 * 1000
 const GEMINI_DRAFT_FETCH_TIMEOUT_MS = 15_000
 const GEMINI_DRAFT_LAST_TIMEOUT_MS = 25_000
-const DRAFT_FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen']
+const DRAFT_FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-helium']
+
+function supportsThinkingLevel(modelName: string): boolean {
+  return modelName.startsWith('gemini-4-') || modelName.startsWith('gemini-helium')
+}
 const MAX_GENERATION_AGE_MS = 3 * 60 * 1000
 
 const modelCooldownUntil = new Map<string, number>()
@@ -282,10 +286,10 @@ async function callGeminiGenerateContent(
     const generationConfig: Record<string, unknown> = {
       maxOutputTokens: 16384,
     }
-    if (modelName.startsWith('gemini-4-')) {
-      // Для gemini-4-hydrogen на Free Tier используем low по умолчанию, чтобы избегать долгих >60с зависаний
+    if (supportsThinkingLevel(modelName)) {
+      // Для gemini-helium на Free Tier используем low по умолчанию, чтобы избегать долгих зависаний
       const effectiveThinkingLevel =
-        modelName === 'gemini-4-hydrogen' && !process.env.GEMINI_HYDROGEN_THINKING_LEVEL
+        modelName.startsWith('gemini-helium') && !process.env.GEMINI_HELIUM_THINKING_LEVEL
           ? 'low'
           : cfg.thinkingLevel
       generationConfig.thinkingConfig = {
@@ -650,7 +654,7 @@ export class AiChatService {
           sessionId,
           finalAssistantText,
           toolTraces.length > 0 ? JSON.stringify(toolTraces) : null,
-          usedModel.startsWith('gemini-4-') ? `${usedModel} (${cfg.thinkingLevel})` : usedModel,
+          supportsThinkingLevel(usedModel) ? `${usedModel} (${cfg.thinkingLevel})` : usedModel,
         ],
       )
       await db.run(
@@ -879,7 +883,7 @@ export class AiChatService {
     return {
       reply: finalText,
       toolCalls: toolTraces,
-      model: usedModel.startsWith('gemini-4-') ? `${usedModel} (${cfg.thinkingLevel})` : usedModel,
+      model: supportsThinkingLevel(usedModel) ? `${usedModel} (${cfg.thinkingLevel})` : usedModel,
     }
   }
 }
