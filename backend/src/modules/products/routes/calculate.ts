@@ -8,14 +8,26 @@ import { stripClientPrintWithoutMaterial } from '../../pricing/uvPrintWithoutMat
 
 const router = Router();
 
+function envPositiveInt(envKey: string, fallback: number): number {
+  const raw = process.env[envKey];
+  if (raw === undefined || raw === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return fallback;
+  return Math.min(Math.floor(n), 100_000);
+}
+
 const calculateRateLimit = rateLimiter.middleware({
-  windowMs: 60 * 1000,
-  max: 60,
+  windowMs: envPositiveInt('RATE_LIMIT_CALCULATE_WINDOW_MS', 60 * 1000),
+  max: envPositiveInt('RATE_LIMIT_CALCULATE_MAX', 300),
+  maxAuthenticated: envPositiveInt('RATE_LIMIT_CALCULATE_AUTH_MAX', 600),
+  keyPrefix: 'calculate',
   message: 'Too many price calculations, please slow down'
 });
 const validateRateLimit = rateLimiter.middleware({
-  windowMs: 60 * 1000,
-  max: 60,
+  windowMs: envPositiveInt('RATE_LIMIT_VALIDATE_WINDOW_MS', 60 * 1000),
+  max: envPositiveInt('RATE_LIMIT_VALIDATE_MAX', 300),
+  maxAuthenticated: envPositiveInt('RATE_LIMIT_VALIDATE_AUTH_MAX', 600),
+  keyPrefix: 'validate',
   message: 'Too many size validations, please slow down'
 });
 
