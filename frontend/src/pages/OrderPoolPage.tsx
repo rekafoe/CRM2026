@@ -100,6 +100,7 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
   const [filters, dispatchFilters] = useReducer(orderPoolFiltersReducer, initialOrderPoolFilters);
   const orderIdsRef = useRef<Set<number>>(new Set());
   const searchRequestSeqRef = useRef(0);
+  const searchAbortControllerRef = useRef<AbortController | null>(null);
   const fullLoadsInFlightRef = useRef(0);
   const activityRequestSeqRef = useRef(0);
   const activityOrderIdRef = useRef<number | null>(null);
@@ -141,16 +142,41 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
   const loadOrders = useCallback(
     async (options: { activeOnly?: boolean; query?: string; soft?: boolean } = {}) => {
       const requestSeq = ++searchRequestSeqRef.current;
+      if (searchAbortControllerRef.current) {
+        searchAbortControllerRef.current.abort();
+        searchAbortControllerRef.current = null;
+      }
       const query = options.query?.trim();
       const isSearch = Boolean(query);
       const useSoftLoading = isSearch || options.soft === true;
-      const canSearch = query && (/^(#|ORD-|site-ord-|tg-ord-)?\d+$/i.test(query) || query.length >= 3);
+      const isIncompleteOrderPrefix = Boolean(
+        query && /^(?:#|ord|web|map|tg|site|site-ord|tg-ord)-?$/i.test(query),
+      );
+      const isIncompletePhone = Boolean(
+        query &&
+          !/^\d+$/.test(query) &&
+          query.replace(/[\d\s+\-()./]/g, '').length === 0 &&
+          query.replace(/\D/g, '').length < 7,
+      );
+      const isOrderNumberQuery = Boolean(
+        query && /^(?:#|ORD-|WEB-|MAP-|TG-|site-ord-|tg-ord-)?\d+$/i.test(query),
+      );
+      const canSearch = Boolean(
+        query &&
+          !isIncompleteOrderPrefix &&
+          !isIncompletePhone &&
+          (isOrderNumberQuery || query.length >= 3),
+      );
       if (query && !canSearch) {
         setOrders([]);
         setError(null);
         setSearchLoading(false);
         setLoading(false);
         return;
+      }
+      const controller = canSearch ? new AbortController() : null;
+      if (controller) {
+        searchAbortControllerRef.current = controller;
       }
       try {
         if (useSoftLoading) {
@@ -165,6 +191,7 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
         const res = canSearch
           ? await api.get<Order[]>('/orders/search', {
               params: { all: '1', light: '1', query, limit: String(ORDER_POOL_SEARCH_LIMIT), ...deptParam },
+              signal: controller?.signal,
             })
           : await getOrders({
               all: true,
@@ -179,11 +206,21 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
         setOrders(list);
         setError(null);
         setSelectedOrder((prev) => mergeSelectedOrderFromList(prev, list));
-      } catch (err) {
-        if (requestSeq !== searchRequestSeqRef.current) return;
+      } catch (err: any) {
+        if (
+          requestSeq !== searchRequestSeqRef.current ||
+          err?.code === 'ERR_CANCELED' ||
+          err?.name === 'CanceledError' ||
+          err?.name === 'AbortError'
+        ) {
+          return;
+        }
         logger.error('Failed to load orders for pool', err);
         setError('Не удалось загрузить заказы.');
       } finally {
+        if (searchAbortControllerRef.current === controller) {
+          searchAbortControllerRef.current = null;
+        }
         if (useSoftLoading) {
           if (requestSeq === searchRequestSeqRef.current) {
             setSearchLoading(false);

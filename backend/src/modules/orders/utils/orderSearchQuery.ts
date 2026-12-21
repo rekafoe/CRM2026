@@ -16,7 +16,7 @@ export function escapeLikePattern(value: string): string {
 }
 
 export function isExplicitOrderNumberQuery(query: string): boolean {
-  return /^(#|ORD-|site-ord-|tg-ord-)/i.test(String(query || '').trim())
+  return /^(?:#|ORD-|WEB-|MAP-|TG-|site-ord-|tg-ord-)/i.test(String(query || '').trim())
 }
 
 /**
@@ -55,21 +55,47 @@ export function isIdentifierQuery(query: string): boolean {
   return q.replace(/[\d\s+\-()./]/g, '').length === 0
 }
 
+/**
+ * Недописанный телефон или набор разделителей (например "+375 29", "375-29", "---"):
+ * только телефонные символы, есть разделитель/плюс и меньше 7 цифр.
+ * Чистые цифры ("2112") не считаются телефоном — это точный поиск по номеру заказа.
+ */
+export function isIncompletePhoneQuery(query: string): boolean {
+  const trimmed = String(query || '').trim()
+  if (!trimmed) return false
+  if (isExplicitOrderNumberQuery(trimmed)) return false
+  if (trimmed.includes('@')) return false
+  if (trimmed.replace(/[\d\s+\-()./]/g, '').length !== 0) return false
+  if (/^\d+$/.test(trimmed)) return false
+  return digitsOnly(trimmed).length < 7
+}
+
 export function parseOrderLookupId(query: string): { numericId: number; candidates: string[] } | null {
   const normalized = String(query || '').trim().replace(/^#/, '')
-  const match = normalized.match(/^(?:ORD-|site-ord-|tg-ord-)?(\d+)$/i)
+  const match = normalized.match(/^(?:ORD-|WEB-|MAP-|TG-|site-ord-|tg-ord-)?(\d+)$/i)
   if (!match) return null
   const numericId = Number(match[1])
   if (!Number.isFinite(numericId)) return null
+  const rawDigits = match[1]
+  const paddedDigits = rawDigits.length < 4 ? rawDigits.padStart(4, '0') : rawDigits
+  const candidates = new Set<string>([
+    normalized,
+    rawDigits,
+    paddedDigits,
+    `ORD-${rawDigits}`,
+    `ORD-${paddedDigits}`,
+    `WEB-${rawDigits}`,
+    `WEB-${paddedDigits}`,
+    `MAP-${rawDigits}`,
+    `MAP-${paddedDigits}`,
+    `TG-${rawDigits}`,
+    `TG-${paddedDigits}`,
+    `site-ord-${rawDigits}`,
+    `tg-ord-${rawDigits}`,
+  ])
   return {
     numericId,
-    candidates: [
-      normalized,
-      match[1],
-      `ORD-${match[1]}`,
-      `site-ord-${match[1]}`,
-      `tg-ord-${match[1]}`,
-    ],
+    candidates: [...candidates],
   }
 }
 
@@ -112,13 +138,41 @@ export type OrderSearchClause = {
   params: unknown[]
 }
 
+export type OrderSearchSchemaOptions = {
+  useNormalizedOrderPhone?: boolean
+  useNormalizedCustomerPhone?: boolean
+  useNormalizedTaxId?: boolean
+}
+
 function pushOrderLookup(parts: string[], params: unknown[], lookup: NonNullable<ReturnType<typeof parseOrderLookupId>>): void {
   const placeholders = lookup.candidates.map(() => '?').join(', ')
   parts.push(`(o.id = ? OR o.number IN (${placeholders}))`)
   params.push(lookup.numericId, ...lookup.candidates)
 }
 
-function pushTaxIdMatch(parts: string[], params: unknown[], digits: string): void {
+/** Префиксный range-scan по ASCII-цифрам ('9' = 0x39, ':' = 0x3A) всегда использует B-tree индекс SQLite. */
+function pushDigitsPrefixRange(parts: string[], params: unknown[], column: string, digits: string): void {
+  parts.push(`(${column} >= ? AND ${column} < ?)`)
+  params.push(digits, `${digits}:`)
+}
+
+function pushTaxIdMatch(
+  parts: string[],
+  params: unknown[],
+  digits: string,
+  useNormalized = false,
+): void {
+  if (useNormalized) {
+    if (digits.length === 9) {
+      parts.push(`c.tax_id_digits = ?`)
+      params.push(digits)
+      return
+    }
+    if (digits.length >= 7 && digits.length <= 12) {
+      pushDigitsPrefixRange(parts, params, 'c.tax_id_digits', digits)
+    }
+    return
+  }
   const normalizedTax = `REPLACE(REPLACE(TRIM(COALESCE(c.tax_id, '')), ' ', ''), '-', '')`
   if (digits.length === 9) {
     parts.push(`${normalizedTax} = ?`)
@@ -131,13 +185,54 @@ function pushTaxIdMatch(parts: string[], params: unknown[], digits: string): voi
   }
 }
 
-function pushPhoneDigitsMatch(parts: string[], params: unknown[], digits: string): void {
+function pushNormalizedPhoneCondition(
+  parts: string[],
+  params: unknown[],
+  prefix: 'o.customer_phone' | 'c.phone',
+  digits: string,
+): void {
+  if (digits.length >= 9) {
+    parts.push(`${prefix}_last9 = ?`)
+    params.push(digits.slice(-9))
+    pushDigitsPrefixRange(parts, params, `${prefix}_digits`, digits)
+    return
+  }
+  if (digits.length === 8) {
+    // Сужаем выборку по индексу last7 (0–2 строки), затем точно проверяем хвост из 8 цифр.
+    parts.push(`(${prefix}_last7 = ? AND ${prefix}_last9 LIKE ? ESCAPE '#')`)
+    params.push(digits.slice(-7), `%${escapeLikePattern(digits)}`)
+    pushDigitsPrefixRange(parts, params, `${prefix}_digits`, digits)
+    return
+  }
+  // digits.length === 7
+  parts.push(`${prefix}_last7 = ?`)
+  params.push(digits)
+  pushDigitsPrefixRange(parts, params, `${prefix}_digits`, digits)
+}
+
+function pushPhoneDigitsMatch(
+  parts: string[],
+  params: unknown[],
+  digits: string,
+  options?: OrderSearchSchemaOptions,
+): void {
   if (digits.length < 7) return
   const needle = digits.length > 9 ? digits.slice(-9) : digits
   const likeNeedle = `%${escapeLikePattern(needle)}%`
-  parts.push(`${sqlPhoneDigits('o.customerPhone')} LIKE ? ESCAPE '#'`)
-  parts.push(`${sqlPhoneDigits('c.phone')} LIKE ? ESCAPE '#'`)
-  params.push(likeNeedle, likeNeedle)
+
+  if (options?.useNormalizedOrderPhone) {
+    pushNormalizedPhoneCondition(parts, params, 'o.customer_phone', digits)
+  } else {
+    parts.push(`${sqlPhoneDigits('o.customerPhone')} LIKE ? ESCAPE '#'`)
+    params.push(likeNeedle)
+  }
+
+  if (options?.useNormalizedCustomerPhone) {
+    pushNormalizedPhoneCondition(parts, params, 'c.phone', digits)
+  } else {
+    parts.push(`${sqlPhoneDigits('c.phone')} LIKE ? ESCAPE '#'`)
+    params.push(likeNeedle)
+  }
 }
 
 function pushTextLikes(parts: string[], params: unknown[], query: string): void {
@@ -161,9 +256,13 @@ function pushEmailMatch(parts: string[], params: unknown[], query: string): void
  * Условие WHERE для текстового поиска заказа.
  * Предполагает `LEFT JOIN customers c ON c.id = o.customer_id`.
  */
-export function buildOrderQuerySearchClause(rawQuery: string): OrderSearchClause | null {
+export function buildOrderQuerySearchClause(
+  rawQuery: string,
+  options?: OrderSearchSchemaOptions,
+): OrderSearchClause | null {
   const trimmed = String(rawQuery || '').trim()
   if (!trimmed) return null
+  if (isIncompletePhoneQuery(trimmed)) return null
 
   const parts: string[] = []
   const params: unknown[] = []
@@ -179,8 +278,8 @@ export function buildOrderQuerySearchClause(rawQuery: string): OrderSearchClause
   }
 
   if (identifier) {
-    pushTaxIdMatch(parts, params, digits)
-    pushPhoneDigitsMatch(parts, params, digits)
+    pushTaxIdMatch(parts, params, digits, Boolean(options?.useNormalizedTaxId))
+    pushPhoneDigitsMatch(parts, params, digits, options)
     if (trimmed.includes('@')) {
       pushEmailMatch(parts, params, trimmed)
     }
@@ -189,8 +288,8 @@ export function buildOrderQuerySearchClause(rawQuery: string): OrderSearchClause
   }
 
   pushTextLikes(parts, params, trimmed)
-  pushTaxIdMatch(parts, params, digits)
-  pushPhoneDigitsMatch(parts, params, digits)
+  pushTaxIdMatch(parts, params, digits, Boolean(options?.useNormalizedTaxId))
+  pushPhoneDigitsMatch(parts, params, digits, options)
   if (parts.length === 0) return null
   return { sql: `(${parts.join(' OR ')})`, params }
 }

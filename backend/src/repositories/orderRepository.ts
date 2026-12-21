@@ -1,5 +1,5 @@
 import { getDb } from '../config/database'
-import { hasColumn } from '../utils/tableSchemaCache'
+import { getTableColumns, hasColumn } from '../utils/tableSchemaCache'
 import { itemRowSelect, mapItemRowToItem, ItemRow } from '../models/mappers/itemMapper'
 import { Item } from '../models/Item'
 import { Order } from '../models/Order'
@@ -146,16 +146,20 @@ export const OrderRepository = {
     const db = await getDb()
     try {
       const selectList = await getItemSelectWithPrinterCol(db)
-      const placeholders = orderIds.map(() => '?').join(',')
-      const rows = await db.all<ItemRow>(
-        `SELECT ${selectList} FROM items WHERE orderId IN (${placeholders})`,
-        ...orderIds
-      )
-      for (const row of Array.isArray(rows) ? rows : []) {
-        const item = mapItemRowToItem(row)
-        const list = map.get(row.orderId) ?? []
-        list.push(item)
-        map.set(row.orderId, list)
+      const CHUNK_SIZE = 500
+      for (let i = 0; i < orderIds.length; i += CHUNK_SIZE) {
+        const chunk = orderIds.slice(i, i + CHUNK_SIZE)
+        const placeholders = chunk.map(() => '?').join(',')
+        const rows = await db.all<ItemRow>(
+          `SELECT ${selectList} FROM items WHERE orderId IN (${placeholders})`,
+          ...chunk
+        )
+        for (const row of Array.isArray(rows) ? rows : []) {
+          const item = mapItemRowToItem(row)
+          const list = map.get(row.orderId) ?? []
+          list.push(item)
+          map.set(row.orderId, list)
+        }
       }
       const allItems = [...map.values()].flat()
       const enriched = await enrichItemsWithProductNames(allItems)
@@ -934,20 +938,37 @@ export const OrderRepository = {
     }
 
     if (rawQuery) {
-      const clause = buildOrderQuerySearchClause(rawQuery)
-      if (clause) {
-        if (!isIdentifierQuery(rawQuery) && !exactOrderSearch) {
-          const itemPattern = `%${escapeLikePattern(rawQuery)}%`
-          clause.sql = `(${clause.sql} OR EXISTS (
-            SELECT 1 FROM items i
-            WHERE i.orderId = o.id
-            AND (i.type LIKE ? ESCAPE '#' OR i.params LIKE ? ESCAPE '#')
-          ))`
-          clause.params.push(itemPattern, itemPattern)
-        }
-        whereConditions.push(clause.sql)
-        params.push(...clause.params)
+      const [orderCols, customerCols] = await Promise.all([
+        getTableColumns('orders').catch(() => new Set<string>()),
+        getTableColumns('customers').catch(() => new Set<string>()),
+      ])
+      const clause = buildOrderQuerySearchClause(rawQuery, {
+        useNormalizedOrderPhone:
+          orderCols.has('customer_phone_digits') &&
+          orderCols.has('customer_phone_last9') &&
+          orderCols.has('customer_phone_last7'),
+        useNormalizedCustomerPhone:
+          customerCols.has('phone_digits') &&
+          customerCols.has('phone_last9') &&
+          customerCols.has('phone_last7'),
+        useNormalizedTaxId: customerCols.has('tax_id_digits'),
+      })
+      if (!clause) {
+        // Fail closed: неполный префикс (например «ORD-», «site-ord-», «#») или недописанный телефон («+375 29»)
+        // не должен превращаться в WHERE 1=1 или full scan по 52 LIKE + items.params.
+        return []
       }
+      if (!isIdentifierQuery(rawQuery) && !exactOrderSearch) {
+        const itemPattern = `%${escapeLikePattern(rawQuery)}%`
+        clause.sql = `(${clause.sql} OR EXISTS (
+          SELECT 1 FROM items i
+          WHERE i.orderId = o.id
+          AND (i.type LIKE ? ESCAPE '#' OR i.params LIKE ? ESCAPE '#')
+        ))`
+        clause.params.push(itemPattern, itemPattern)
+      }
+      whereConditions.push(clause.sql)
+      params.push(...clause.params)
     }
 
     if (searchParams.status !== undefined) {
@@ -988,13 +1009,13 @@ export const OrderRepository = {
 
     const whereClause = whereConditions.length > 0 ? whereConditions.join(' AND ') : '1=1'
     const hasAmountFilter = searchParams.minAmount !== undefined || searchParams.maxAmount !== undefined
-    const searchLimit = clampOrderSearchLimit(searchParams.limit)
+    const searchLimit = clampOrderSearchLimit(searchParams.limit) ?? (exactOrderSearch ? 100 : undefined)
     const searchOffset =
       searchParams.offset != null && Number.isFinite(searchParams.offset)
         ? Math.max(Math.floor(searchParams.offset), 0)
         : 0
     const hasPagination = searchLimit !== undefined || searchParams.offset !== undefined
-    const applyListLimit = hasPagination && !exactOrderSearch
+    const applyListLimit = hasPagination
     const customerJoin = 'LEFT JOIN customers c ON c.id = o.customer_id'
     const createdAtOrder = (alias: string) =>
       alias ? `COALESCE(${alias}.created_at, ${alias}.createdAt) DESC` : 'COALESCE(created_at, createdAt) DESC'
