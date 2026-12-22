@@ -77,9 +77,19 @@ async function get<T>(url: string): Promise<T> {
   }
 }
 
-async function send<T>(url: string, body?: unknown, method: 'post' | 'patch' | 'delete' = 'post'): Promise<T> {
+async function send<T>(
+  url: string,
+  body?: unknown,
+  method: 'post' | 'patch' | 'delete' = 'post',
+  timeout?: number,
+): Promise<T> {
   try {
-    const response = await apiClient.request<T>({ url, method, data: body });
+    const response = await apiClient.request<T>({
+      url,
+      method,
+      data: body,
+      ...(timeout ? { timeout } : {}),
+    });
     return response.data;
   } catch (error) {
     throw new Error(messageOf(error));
@@ -137,7 +147,12 @@ export const supportChatsApi = {
     }
   },
   generateAiDraft: (id: string) =>
-    send<InstagramAiDraftResult>(`/chats/conversations/${encodeURIComponent(id)}/ai-draft`),
+    send<InstagramAiDraftResult>(
+      `/chats/conversations/${encodeURIComponent(id)}/ai-draft`,
+      undefined,
+      'post',
+      90_000,
+    ),
   operators: () => get<{ operators: ChatOperator[] }>('/chats/operators'),
   scripts: () => get<{ scripts: ReplyScript[] }>('/chats/scripts'),
   createScript: (title: string, body: string) =>

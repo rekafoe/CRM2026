@@ -13,21 +13,25 @@ import type {
   AiClientDraftResult,
 } from './types'
 
-const DEFAULT_GEMINI_MODEL = 'gemini-helium'
-const DEFAULT_THINKING_LEVEL = 'medium'
-const FREE_TIER_FALLBACK_MODELS = ['gemini-helium', 'gemini-3.8-flash', 'gemini-3.5-flash-lite']
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite'
+const DEFAULT_THINKING_LEVEL = 'low'
+const FREE_TIER_FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen']
 const MAX_TOOL_ROUNDS = 8
 const MAX_HISTORY_MESSAGES = 30
 const MESSAGE_MAX_LEN = 8000
 const GEMINI_FETCH_TIMEOUT_MS = 45_000
-const GEMINI_FALLBACK_FAST_TIMEOUT_MS = 20_000
+const GEMINI_FALLBACK_FAST_TIMEOUT_MS = 25_000
 const MODEL_COOLDOWN_MS = 5 * 60 * 1000
-const GEMINI_DRAFT_FETCH_TIMEOUT_MS = 15_000
-const GEMINI_DRAFT_LAST_TIMEOUT_MS = 25_000
-const DRAFT_FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-helium']
+const GEMINI_DRAFT_FETCH_TIMEOUT_MS = 30_000
+const GEMINI_DRAFT_LAST_TIMEOUT_MS = 45_000
+const DRAFT_FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen']
 
 function supportsThinkingLevel(modelName: string): boolean {
-  return modelName.startsWith('gemini-4-') || modelName.startsWith('gemini-helium')
+  return (
+    modelName.startsWith('gemini-4-') ||
+    modelName.startsWith('gemini-3.5-') ||
+    modelName.startsWith('gemini-3.8-')
+  )
 }
 const MAX_GENERATION_AGE_MS = 3 * 60 * 1000
 
@@ -262,7 +266,7 @@ async function callGeminiGenerateContent(
   cfg: { apiKey: string; model: string; thinkingLevel: string; baseUrl: string },
   parentSignal?: AbortSignal,
   systemInstruction: string = SYSTEM_INSTRUCTION,
-  options?: { timeoutMs?: number; lastTimeoutMs?: number; fallbackModels?: string[] },
+  options?: { timeoutMs?: number; lastTimeoutMs?: number; fallbackModels?: string[]; thinkingLevel?: string },
 ): Promise<{ parts: GeminiPart[]; usedModel: string }> {
   const rawCandidates = options?.fallbackModels
     ? [...new Set(options.fallbackModels)]
@@ -291,11 +295,7 @@ async function callGeminiGenerateContent(
       maxOutputTokens: 16384,
     }
     if (supportsThinkingLevel(modelName)) {
-      // Для gemini-helium на Free Tier используем low по умолчанию, чтобы избегать долгих зависаний
-      const effectiveThinkingLevel =
-        modelName.startsWith('gemini-helium') && !process.env.GEMINI_HELIUM_THINKING_LEVEL
-          ? 'low'
-          : cfg.thinkingLevel
+      const effectiveThinkingLevel = options?.thinkingLevel || cfg.thinkingLevel
       generationConfig.thinkingConfig = {
         thinkingLevel: effectiveThinkingLevel,
       }
@@ -872,6 +872,8 @@ export class AiChatService {
       ? [preferredDraftModel, ...DRAFT_FALLBACK_MODELS.filter((m) => m !== preferredDraftModel)]
       : DRAFT_FALLBACK_MODELS
 
+    const draftThinkingLevel = String(process.env.GEMINI_DRAFT_THINKING_LEVEL || 'low').trim().toLowerCase() || 'low'
+
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
       const { parts, usedModel: roundModel } = await callGeminiGenerateContent(
         contents,
@@ -882,6 +884,7 @@ export class AiChatService {
           timeoutMs: GEMINI_DRAFT_FETCH_TIMEOUT_MS,
           lastTimeoutMs: GEMINI_DRAFT_LAST_TIMEOUT_MS,
           fallbackModels: draftModels,
+          thinkingLevel: draftThinkingLevel,
         },
       )
       usedModel = roundModel

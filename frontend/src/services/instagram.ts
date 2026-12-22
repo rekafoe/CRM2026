@@ -117,9 +117,9 @@ async function get<T>(url: string): Promise<T> {
   }
 }
 
-async function post<T>(url: string, body?: unknown): Promise<T> {
+async function post<T>(url: string, body?: unknown, timeout?: number): Promise<T> {
   try {
-    const res = await apiClient.post<T>(url, body);
+    const res = await apiClient.post<T>(url, body, timeout ? { timeout } : undefined);
     return res.data;
   } catch (err) {
     throw new Error(extractError(err));
@@ -147,7 +147,7 @@ export const instagramApi = {
       aiDraftText ? { text, aiDraftText } : { text },
     ),
   generateAiDraft: (id: number) =>
-    post<InstagramAiDraftResult>(`/instagram/conversations/${id}/ai-draft`),
+    post<InstagramAiDraftResult>(`/instagram/conversations/${id}/ai-draft`, undefined, 90_000),
   listReplyExamples: (status?: string) =>
     get<{ items: AiReplyExampleRecord[]; pendingCount: number; approvedCount: number }>(
       status ? `/ai-chat/reply-examples?status=${encodeURIComponent(status)}` : '/ai-chat/reply-examples',
@@ -157,7 +157,7 @@ export const instagramApi = {
     clientQuestion: string;
     operatorReply: string;
     category?: string;
-  }) => post<AiReplyConflictCheckResult>('/ai-chat/reply-examples/check-conflicts', payload),
+  }) => post<AiReplyConflictCheckResult>('/ai-chat/reply-examples/check-conflicts', payload, 30_000),
   saveReplyExample: (payload: {
     channel?: 'instagram' | 'web' | 'telegram';
     conversationId?: number | null;
