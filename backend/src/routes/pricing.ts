@@ -668,7 +668,7 @@ function normalizeDeriveKey(params: DeriveQueryParams): string {
   ].join('|')
 }
 
-async function computeDerivedPrintPrice(db: any, rawParams: DeriveQueryParams): Promise<DeriveComputeResult> {
+async function computeDerivedPrintPrice(db: Awaited<ReturnType<typeof getDb>>, rawParams: DeriveQueryParams): Promise<DeriveComputeResult> {
   const {
     technology_code,
     width_mm,
