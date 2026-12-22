@@ -96,13 +96,32 @@ async function send<T>(
   }
 }
 
+export interface TelegramAccountOption {
+  key: string;
+  label: string;
+  count: number;
+}
+
 export const supportChatsApi = {
   me: () => get<CurrentStaff>('/auth/me'),
   attention: () => get<{ count: number }>('/chats/attention'),
-  list: (filter: ChatFilter, channel?: 'website' | 'telegram') =>
-    get<{ conversations: OperatorConversation[]; unassignedCount: number }>(
-      `/chats/conversations?filter=${filter}${channel ? `&channel=${channel}` : ''}`,
-    ),
+  telegramAccounts: () => get<{ accounts: TelegramAccountOption[] }>('/chats/telegram-accounts'),
+  getStreamUrl: async (): Promise<string> => {
+    const { token } = await get<{ token: string }>('/chats/stream/token');
+    const base = (apiClient.defaults.baseURL || '/api').replace(/\/+$/, '');
+    const origin = /^https?:\/\//i.test(base)
+      ? new URL(base).origin
+      : window.location.origin;
+    return `${origin}/api/chats/stream?token=${encodeURIComponent(token)}`;
+  },
+  list: (filter: ChatFilter, channel?: 'website' | 'telegram', accountKey?: string) => {
+    const params = new URLSearchParams({ filter });
+    if (channel) params.set('channel', channel);
+    if (channel === 'telegram' && accountKey) params.set('accountKey', accountKey);
+    return get<{ conversations: OperatorConversation[]; unassignedCount: number }>(
+      `/chats/conversations?${params.toString()}`,
+    );
+  },
   listStaff: () => get<{ conversations: OperatorConversation[] }>('/chats/staff'),
   openStaff: (userId: number) =>
     send<{ conversation: OperatorConversation }>('/chats/staff', { userId }),

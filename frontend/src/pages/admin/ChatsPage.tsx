@@ -10,6 +10,7 @@ import {
   OperatorMessage,
   ReplyScript,
   supportChatsApi,
+  TelegramAccountOption,
 } from '../../services/supportChats';
 import {
   AiReplyConflictCheckResult,
@@ -186,6 +187,9 @@ export const ChatsPage: React.FC = () => {
   const [instagramUnread, setInstagramUnread] = useState(0);
   const [igControls, setIgControls] = useState<InstagramHeaderControls | null>(null);
   const [filter, setFilter] = useState<ChatFilter>('open');
+  const [tgAccounts, setTgAccounts] = useState<TelegramAccountOption[]>([]);
+  const [tgAccountFilter, setTgAccountFilter] = useState<string>('');
+  const [liveConnected, setLiveConnected] = useState(false);
   const [writeTo, setWriteTo] = useState<number | ''>('');
   const [conversations, setConversations] = useState<OperatorConversation[]>([]);
   const [unassignedCount, setUnassignedCount] = useState(0);
@@ -240,6 +244,16 @@ export const ChatsPage: React.FC = () => {
   const isCustomerMode = mode === 'site' || mode === 'telegram';
   const selected = conversations.find((item) => item.id === selectedId) || null;
 
+  const loadTgAccounts = useCallback(async () => {
+    if (!isAdmin) return;
+    try {
+      const res = await supportChatsApi.telegramAccounts();
+      setTgAccounts(res.accounts);
+    } catch {
+      // ignore
+    }
+  }, [isAdmin]);
+
   const loadList = useCallback(async (silent = false) => {
     if (mode === 'instagram') return;
     if (silent && inFlightListRef.current) return;
@@ -247,7 +261,11 @@ export const ChatsPage: React.FC = () => {
     try {
       const conversations = mode === 'team'
         ? (await supportChatsApi.listStaff()).conversations
-        : await supportChatsApi.list(filter, mode === 'telegram' ? 'telegram' : 'website').then((data) => {
+        : await supportChatsApi.list(
+          filter,
+          mode === 'telegram' ? 'telegram' : 'website',
+          mode === 'telegram' ? (tgAccountFilter || undefined) : undefined,
+        ).then((data) => {
           setUnassignedCount(data.unassignedCount);
           return data.conversations;
         });
@@ -266,7 +284,7 @@ export const ChatsPage: React.FC = () => {
       inFlightListRef.current = false;
       if (!silent) setLoading(false);
     }
-  }, [filter, mode]);
+  }, [filter, mode, tgAccountFilter]);
 
   const loadDetail = useCallback(async (id: string, silent = false) => {
     if (silent && inFlightDetailRef.current) return;
@@ -414,25 +432,95 @@ export const ChatsPage: React.FC = () => {
   }, [selectedId]);
 
   useEffect(() => {
-    if (mode === 'instagram') return;
-    const tick = () => {
+    if (isAdmin && mode === 'telegram') {
+      void loadTgAccounts();
+    }
+  }, [isAdmin, loadTgAccounts, mode]);
+
+  useEffect(() => {
+    if (mode === 'instagram' || !me) return;
+    let cancelled = false;
+    let source: EventSource | null = null;
+    let reconnectTimer: number | null = null;
+
+    const refreshActive = () => {
       if (document.visibilityState !== 'visible') return;
       void loadList(true);
       if (selectedId) void loadDetail(selectedId, true);
+      if (isAdmin && mode === 'telegram') void loadTgAccounts();
     };
-    const timer = window.setInterval(tick, 8000);
-    document.addEventListener('visibilitychange', tick);
+
+    const connect = async () => {
+      try {
+        const url = await supportChatsApi.getStreamUrl();
+        if (cancelled) return;
+        source = new EventSource(url);
+        source.addEventListener('ready', () => {
+          if (!cancelled) setLiveConnected(true);
+        });
+        source.addEventListener('chat', (ev) => {
+          if (cancelled) return;
+          try {
+            const payload = JSON.parse((ev as MessageEvent<string>).data) as {
+              conversationId?: string;
+              channel?: string;
+            };
+            const relevantChannel =
+              (mode === 'telegram' && payload.channel === 'telegram')
+              || (mode === 'site' && payload.channel === 'website')
+              || (mode === 'team' && payload.channel === 'staff');
+            if (relevantChannel) {
+              void loadList(true);
+              if (mode === 'telegram' && isAdmin) void loadTgAccounts();
+            }
+            if (payload.conversationId && payload.conversationId === selectedId) {
+              void loadDetail(selectedId, true);
+            }
+          } catch {
+            refreshActive();
+          }
+        });
+        source.onerror = () => {
+          if (cancelled) return;
+          setLiveConnected(false);
+          source?.close();
+          source = null;
+          if (reconnectTimer == null) {
+            reconnectTimer = window.setTimeout(() => {
+              reconnectTimer = null;
+              if (!cancelled) void connect();
+            }, 4000);
+          }
+        };
+      } catch {
+        if (!cancelled) setLiveConnected(false);
+      }
+    };
+
+    void connect();
+    const fallbackTimer = window.setInterval(() => {
+      if (!source || source.readyState !== EventSource.OPEN) {
+        refreshActive();
+      }
+    }, 30000);
+    document.addEventListener('visibilitychange', refreshActive);
+
     return () => {
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', tick);
+      cancelled = true;
+      setLiveConnected(false);
+      if (reconnectTimer != null) window.clearTimeout(reconnectTimer);
+      window.clearInterval(fallbackTimer);
+      document.removeEventListener('visibilitychange', refreshActive);
+      source?.close();
     };
-  }, [loadDetail, loadList, mode, selectedId]);
+  }, [isAdmin, loadDetail, loadList, loadTgAccounts, me, mode, selectedId]);
 
   const handleManualRefresh = () => {
     if (mode === 'instagram' || refreshing) return;
     setRefreshing(true);
     const jobs: Array<Promise<unknown>> = [loadList(true)];
     if (selectedId) jobs.push(loadDetail(selectedId, true));
+    if (isAdmin && mode === 'telegram') jobs.push(loadTgAccounts());
     void Promise.allSettled(jobs).finally(() => setRefreshing(false));
   };
 
@@ -742,8 +830,9 @@ export const ChatsPage: React.FC = () => {
               className="ig-btn"
               onClick={handleManualRefresh}
               disabled={refreshing}
-              title="Обновить список и текущую переписку"
+              title={liveConnected ? 'Режим реального времени подключён (SSE). Нажмите для ручного обновления' : 'Обновить список и текущую переписку'}
             >
+              <span className={`chats-live-dot${liveConnected ? '' : ' is-off'}`} aria-hidden="true" />
               <AppIcon name="refresh" size="xs" />
               {refreshing ? 'Обновление...' : 'Обновить'}
             </button>
@@ -816,18 +905,42 @@ export const ChatsPage: React.FC = () => {
               )}
             </div>
           ) : (
-          <div className="chats-tabs" role="tablist" aria-label="Фильтр чатов">
-            {FILTERS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                className={`chats-tab${filter === item.id ? ' is-on' : ''}`}
-                onClick={() => setFilter(item.id)}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
+            <>
+              <div className="chats-tabs" role="tablist" aria-label="Фильтр чатов">
+                {FILTERS.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`chats-tab${filter === item.id ? ' is-on' : ''}`}
+                    onClick={() => setFilter(item.id)}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+              {mode === 'telegram' && tgAccounts.length > 0 && (
+                <div className="chats-account-chips" role="tablist" aria-label="Фильтр по Telegram-аккаунтам">
+                  <button
+                    type="button"
+                    className={`chats-account-chip${tgAccountFilter === '' ? ' is-on' : ''}`}
+                    onClick={() => setTgAccountFilter('')}
+                  >
+                    Все
+                  </button>
+                  {tgAccounts.map((acc) => (
+                    <button
+                      key={acc.key}
+                      type="button"
+                      className={`chats-account-chip${tgAccountFilter === acc.key ? ' is-on' : ''}`}
+                      onClick={() => setTgAccountFilter(acc.key)}
+                    >
+                      {acc.label}
+                      {acc.count > 0 && <span className="chats-account-chip-count">{acc.count}</span>}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
           )}
           <div className="chats-rows">
             {loading && Array.from({ length: 6 }).map((_, idx) => (

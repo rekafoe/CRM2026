@@ -16,6 +16,11 @@ import {
   signChatAttachmentToken,
   verifyChatAttachmentToken,
 } from '../modules/support/supportAttachments'
+import {
+  signSupportStreamToken,
+  subscribeSupportChatEvents,
+  verifySupportStreamToken,
+} from '../modules/support/supportEvents'
 
 const router = Router()
 
@@ -66,9 +71,49 @@ router.post('/staff', asyncHandler(async (req: AuthenticatedRequest, res) => {
   res.status(201).json(await SupportService.openStaffThread(await staff(req), body.userId))
 }))
 
+router.get('/telegram-accounts', asyncHandler(async (req: AuthenticatedRequest, res) => {
+  res.json(await SupportService.listTelegramAccounts(await staff(req)))
+}))
+
+router.get('/stream/token', asyncHandler(async (req: AuthenticatedRequest, res) => {
+  const actor = await staff(req)
+  res.json({ token: signSupportStreamToken(actor.id, actor.role) })
+}))
+
+router.get('/stream', (req, res) => {
+  const payload = verifySupportStreamToken(req.query.token)
+  if (!payload || payload.role === 'viewer') {
+    res.status(401).json({ message: 'Unauthorized' })
+    return
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8')
+  res.setHeader('Cache-Control', 'no-cache, no-transform')
+  res.setHeader('Connection', 'keep-alive')
+  res.setHeader('X-Accel-Buffering', 'no')
+  if (typeof res.flushHeaders === 'function') res.flushHeaders()
+
+  res.write(`event: ready\ndata: ${JSON.stringify({ ok: true })}\n\n`)
+
+  const unsubscribe = subscribeSupportChatEvents((event) => {
+    if (event.channel === 'telegram' && payload.role !== 'admin') return
+    if (event.channel === 'staff' && !event.staffIds?.includes(payload.userId)) return
+    res.write(`event: chat\ndata: ${JSON.stringify(event)}\n\n`)
+  })
+
+  const heartbeat = setInterval(() => {
+    res.write(': ping\n\n')
+  }, 25_000)
+
+  req.on('close', () => {
+    clearInterval(heartbeat)
+    unsubscribe()
+  })
+})
+
 router.get('/conversations', asyncHandler(async (req: AuthenticatedRequest, res) => {
   const actor = await staff(req)
-  res.json(await SupportService.listForOperator(actor, req.query.filter || 'open', req.query.channel))
+  res.json(await SupportService.listForOperator(actor, req.query.filter || 'open', req.query.channel, req.query.accountKey))
 }))
 
 router.get('/conversations/:id', asyncHandler(async (req: AuthenticatedRequest, res) => {

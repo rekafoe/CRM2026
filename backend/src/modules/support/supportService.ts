@@ -16,6 +16,7 @@ import {
   resolveChatAttachmentPath,
   SavedChatAttachment,
 } from './supportAttachments'
+import { publishSupportChatEvent } from './supportEvents'
 
 export const SUPPORT_TOPICS = [
   { id: 'print_quality', label: 'Качество печати' },
@@ -800,6 +801,11 @@ export class SupportService {
     const linked = await rememberOrder(await getDb(), saved.row)
     if (saved.notify) {
       await notifyCustomerWrote(linked, text, saved.opened)
+      publishSupportChatEvent({
+        type: 'message_created',
+        conversationId: linked.public_id,
+        channel: 'website',
+      })
     }
     return { conversation: presentCustomer(linked) }
   }
@@ -881,6 +887,11 @@ export class SupportService {
       const fresh = await requireRow(await getDb(), saved.publicId, customer.id)
       const linked = await rememberOrder(await getDb(), fresh)
       await notifyCustomerWrote(linked, text, false)
+      publishSupportChatEvent({
+        type: 'message_created',
+        conversationId: linked.public_id,
+        channel: 'website',
+      })
     }
     return { message: saved.message }
   }
@@ -959,7 +970,55 @@ export class SupportService {
     return { conversation: presentStaff(loaded, staff.id) }
   }
 
-  static async listForOperator(staff: StaffActor, filterValue: unknown, channelValue?: unknown) {
+  static async listTelegramAccounts(staff: StaffActor) {
+    if (staff.role !== 'admin') {
+      throw new SupportError(403, 'Чаты Telegram доступны только администраторам')
+    }
+    const db = await getDb()
+    const map = new Map<string, { key: string; label: string; count: number }>()
+
+    const fromTable = await db.all<Array<{ account_key: string; label: string }>>(
+      `SELECT account_key, label FROM telegram_accounts WHERE is_active = 1 ORDER BY id ASC`,
+    ).catch(() => [])
+
+    for (const row of fromTable) {
+      map.set(row.account_key, {
+        key: row.account_key,
+        label: row.label,
+        count: 0,
+      })
+    }
+
+    const fromConvs = await db.all<Array<{ account_key: string | null; label: string | null; open_count: number }>>(
+      `SELECT
+         COALESCE(telegram_account_key, 'bot') AS account_key,
+         MAX(telegram_account_label) AS label,
+         SUM(CASE WHEN status != 'closed' THEN 1 ELSE 0 END) AS open_count
+       FROM support_conversations
+       WHERE channel = 'telegram'
+       GROUP BY COALESCE(telegram_account_key, 'bot')`,
+    )
+
+    for (const row of fromConvs) {
+      const key = row.account_key || 'bot'
+      const existing = map.get(key)
+      const label = row.label?.trim() || existing?.label || (key === 'bot' ? 'Telegram Бот' : key)
+      map.set(key, {
+        key,
+        label,
+        count: Number(row.open_count || 0),
+      })
+    }
+
+    return { accounts: Array.from(map.values()) }
+  }
+
+  static async listForOperator(
+    staff: StaffActor,
+    filterValue: unknown,
+    channelValue?: unknown,
+    accountKeyValue?: unknown,
+  ) {
     const filter = typeof filterValue === 'string' && FILTERS.has(filterValue as ChatFilter)
       ? filterValue as ChatFilter
       : null
@@ -969,24 +1028,40 @@ export class SupportService {
       throw new SupportError(403, 'Чаты Telegram доступны только администраторам')
     }
     const channel = staff.role === 'admin' ? requestedChannel : 'website'
+    const accountKey = channel === 'telegram' ? cleanTelegramAccountKey(accountKeyValue) : null
     const channelSql = channel ? `c.channel = '${channel}'` : CUSTOMER_CHANNEL_SQL
     const countChannelSql = channel ? `channel = '${channel}'` : `channel IN ('website', 'telegram')`
+    const accountSql = accountKey
+      ? accountKey === 'bot'
+        ? ` AND (c.telegram_account_key = 'bot' OR c.telegram_account_key IS NULL)`
+        : ` AND c.telegram_account_key = ?`
+      : ''
+    const countAccountSql = accountKey
+      ? accountKey === 'bot'
+        ? ` AND (telegram_account_key = 'bot' OR telegram_account_key IS NULL)`
+        : ` AND telegram_account_key = ?`
+      : ''
     const db = await getDb()
     const where = filter === 'unassigned'
-      ? `${channelSql} AND c.status != 'closed' AND c.assigned_user_id IS NULL`
+      ? `${channelSql}${accountSql} AND c.status != 'closed' AND c.assigned_user_id IS NULL`
       : filter === 'mine'
-        ? `${channelSql} AND c.status != 'closed' AND c.assigned_user_id = ?`
+        ? `${channelSql}${accountSql} AND c.status != 'closed' AND c.assigned_user_id = ?`
         : filter === 'closed'
-          ? `${channelSql} AND c.status = 'closed'`
-          : `${channelSql} AND c.status != 'closed'`
-    const params = filter === 'mine' ? [staff.id] : []
+          ? `${channelSql}${accountSql} AND c.status = 'closed'`
+          : `${channelSql}${accountSql} AND c.status != 'closed'`
+    const params: unknown[] = []
+    if (accountKey && accountKey !== 'bot') params.push(accountKey)
+    if (filter === 'mine') params.push(staff.id)
     const rows = await db.all<ConversationRow[]>(
       `${CONVERSATION_SELECT} WHERE ${where} ORDER BY c.last_message_at DESC LIMIT 100`,
       ...params,
     )
+    const countParams: unknown[] = []
+    if (accountKey && accountKey !== 'bot') countParams.push(accountKey)
     const count = await db.get<{ c: number }>(
       `SELECT COUNT(1) as c FROM support_conversations
-       WHERE ${countChannelSql} AND status != 'closed' AND assigned_user_id IS NULL`,
+       WHERE ${countChannelSql}${countAccountSql} AND status != 'closed' AND assigned_user_id IS NULL`,
+      ...countParams,
     )
     return {
       conversations: rows.map((row) => presentOperator(row, staff.id)),
@@ -1381,6 +1456,19 @@ export class SupportService {
         console.error('Telegram reply saved, delivery failed', error)
       }
     }
+    if (!result.duplicate) {
+      publishSupportChatEvent({
+        type: 'message_created',
+        conversationId: result.publicId,
+        channel: result.staffMessage
+          ? 'staff'
+          : result.telegramChatId
+            ? 'telegram'
+            : 'website',
+        telegramAccountKey: result.telegramAccountKey,
+        ...(result.staffMessage && result.peerId ? { staffIds: [staff.id, result.peerId] } : {}),
+      })
+    }
     return { conversation: result.conversation, message: result.message }
   }
 
@@ -1599,6 +1687,14 @@ export class SupportService {
     const linked = await rememberOrder(await getDb(), row)
     if (!saved.duplicate && direction === 'in') {
       await notifyCustomerWrote(linked, text, saved.created)
+    }
+    if (!saved.duplicate) {
+      publishSupportChatEvent({
+        type: 'message_created',
+        conversationId: linked.public_id,
+        channel: 'telegram',
+        telegramAccountKey: accountKey || linked.telegram_account_key || 'bot',
+      })
     }
     return { id: linked.public_id, created: saved.created, duplicate: saved.duplicate }
   }
