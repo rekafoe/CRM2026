@@ -19,6 +19,9 @@ import { sendOrderSmsManual } from '../services/orderStatusSmsService'
 import { enqueueMail } from '../services/mailOutboxService'
 import { tryEnqueueWebsiteOrderCompletedEmail } from '../services/websiteOrderEmailService'
 import { CustomerBonusService } from '../modules/customers/services/customerBonusService'
+import { LegalDiscountOrderService } from '../modules/legal-discounts/legalDiscountOrderService'
+import { OrderRepository } from '../repositories/orderRepository'
+import { attachAmountsToOrder } from '../utils/orderAmounts'
 import {
   createBePaidCheckout,
   BePaidCheckoutError,
@@ -749,6 +752,50 @@ router.post('/with-auto-deduction', asyncHandler(OrderController.createOrderWith
 router.put('/:id/status', asyncHandler(OrderController.updateOrderStatus))
 router.put('/:id/customer', asyncHandler(OrderController.updateOrderCustomer))
 router.put('/:id/discount', asyncHandler(OrderController.updateOrderDiscount))
+router.post('/:id/recalculate-discount', asyncHandler(async (req, res) => {
+  const id = Number(req.params.id)
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Некорректный ID заказа' })
+    return
+  }
+  const force = Boolean((req.body as { force?: unknown } | undefined)?.force)
+  const result = await LegalDiscountOrderService.recalculateOrderLegalDiscount(id, { force })
+  const db = await getDb()
+  const rawOrder = await db.get<Record<string, unknown>>('SELECT * FROM orders WHERE id = ?', id)
+  const items = rawOrder ? await OrderRepository.getItemsByOrderId(id) : []
+  const order = rawOrder
+    ? OrderService.toApiOrder(attachAmountsToOrder({ ...rawOrder, items }))
+    : null
+  res.json({ ...result, order })
+}))
+router.post('/:id/discount-lock', asyncHandler(async (req, res) => {
+  const id = Number(req.params.id)
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'Некорректный ID заказа' })
+    return
+  }
+  const authUser = (req as { user?: { id: number; role?: string } }).user
+  if (!authUser?.id) {
+    res.status(401).json({ error: 'Требуется авторизация' })
+    return
+  }
+  const body = (req.body ?? {}) as { locked?: unknown; reason?: unknown }
+  if (typeof body.locked !== 'boolean') {
+    res.status(400).json({ error: 'Передайте boolean поле locked' })
+    return
+  }
+  try {
+    const result = await LegalDiscountOrderService.setOrderDiscountLock(id, {
+      locked: body.locked,
+      reason: typeof body.reason === 'string' ? body.reason : undefined,
+      actor: { id: authUser.id, role: authUser.role },
+    })
+    res.json(result)
+  } catch (error: any) {
+    const status = Number(error?.status) || 500
+    res.status(status).json({ error: error?.message || 'Ошибка изменения замка скидки' })
+  }
+}))
 router.post('/:id/bonuses/spend', asyncHandler(OrderController.spendOrderBonuses))
 router.post('/:id/bonuses/refund', asyncHandler(OrderController.refundOrderBonuses))
 router.put('/:id/payment-channel', asyncHandler(OrderController.updateOrderPaymentChannel))

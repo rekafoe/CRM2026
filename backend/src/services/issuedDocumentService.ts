@@ -1,6 +1,7 @@
 import crypto from 'crypto'
 import { getDb } from '../config/database'
 import { CustomerLegalDocumentService } from '../modules/customers/services/customerLegalDocumentService'
+import { LegalDiscountOrderService } from '../modules/legal-discounts/legalDiscountOrderService'
 
 export type IssuedDocumentKind = 'receipt' | 'act' | 'invoice' | 'contract' | 'tn'
 
@@ -237,6 +238,11 @@ export async function issueOrReuse(args: {
       orderIds: args.orderIds,
       issuedAt: row?.issued_at || new Date().toISOString(),
     })
+    if (args.kind !== 'receipt') {
+      try {
+        await LegalDiscountOrderService.lockOrderDiscount(args.orderIds, `issued_${args.kind}`)
+      } catch { /* ignore in minimal test schemas */ }
+    }
     return existing
   }
 
@@ -278,6 +284,11 @@ export async function issueOrReuse(args: {
       orderIds: args.orderIds,
       issuedAt,
     })
+    if (args.kind !== 'receipt') {
+      try {
+        await LegalDiscountOrderService.lockOrderDiscount(args.orderIds, `issued_${args.kind}`)
+      } catch { /* ignore in minimal test schemas */ }
+    }
     return { id, number, filename, mimeType: args.mimeType, buffer }
   } catch (error: any) {
     const message = String(error?.message || '')

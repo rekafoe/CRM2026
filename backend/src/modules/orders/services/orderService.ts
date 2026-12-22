@@ -21,6 +21,7 @@ import { tryScheduleOrderStatusSms } from '../../../services/orderStatusSmsServi
 import { tryNotifyTelegramOrderStatusForMiniappOrder } from '../../../services/miniappOrderStatusTelegramService'
 import { trySyncWebsiteOrderStatusFromCrm } from '../../../services/websiteOrderStatusSyncService'
 import { CustomerBonusService } from '../../customers/services/customerBonusService'
+import { LegalDiscountOrderService } from '../../legal-discounts/legalDiscountOrderService'
 import { isPoolStatusId } from '../../../utils/orderStatusCatalog'
 import { logger } from '../../../utils/logger'
 import { MINIAPP_CHECKOUT_STATE_FINALIZED, type MiniappCheckoutState } from '../../../utils/miniappCheckoutState'
@@ -991,8 +992,21 @@ export class OrderService {
           error: (recalcErr as Error).message,
         });
       }
+      try {
+        await LegalDiscountOrderService.recalculateOrderLegalDiscount(order.id);
+      } catch (discountErr) {
+        logger.warn('[createOrderWithAutoDeduction] пересчёт скидки юрлица не выполнен', {
+          orderId: order.id,
+          error: (discountErr as Error).message,
+        });
+      }
+      const refreshedItems = await OrderRepository.getItemsByOrderId(order.id).catch(() => order.items ?? []);
+      const refreshedOrderRow = await db.get<any>('SELECT * FROM orders WHERE id = ?', [order.id]).catch(() => order);
+      const finalOrder = OrderService.orderForApi(
+        attachAmountsToOrder({ ...(refreshedOrderRow as any), items: refreshedItems }) as Order
+      ) as Order;
       return {
-        order,
+        order: finalOrder,
         deductionResult,
         itemIds,
       };
@@ -1071,9 +1085,19 @@ export class OrderService {
     params.push(id)
     await db.run(`UPDATE orders SET ${sets.join(', ')} WHERE id = ?`, params)
 
+    try {
+      await LegalDiscountOrderService.recalculateOrderLegalDiscount(id)
+    } catch (discountErr) {
+      logger.warn('[updateOrderCustomer] пересчёт скидки юрлица не выполнен', {
+        orderId: id,
+        error: (discountErr as Error).message,
+      })
+    }
+
     const updated = await db.get<any>('SELECT * FROM orders WHERE id = ?', [id])
+    const refreshedItems = await OrderRepository.getItemsByOrderId(id)
     return OrderService.orderForApi(
-      attachAmountsToOrder({ ...(updated as any), items }) as Order
+      attachAmountsToOrder({ ...(updated as any), items: refreshedItems }) as Order
     ) as Order
   }
 
@@ -1630,14 +1654,23 @@ export class OrderService {
    * при offline+inSync раздувал оплату при снятии скидки и сдвигал день кассы
    * (см. planPrepaymentAfterDiscountChange).
    */
-  static async updateOrderDiscount(id: number, discountPercent: number): Promise<Order> {
+  static async updateOrderDiscount(
+    id: number,
+    discountPercent: number,
+    actor?: { id?: number; role?: string },
+  ): Promise<Order> {
     const db = await getDb()
-    const order = await db.get<{ id: number }>(
-      'SELECT id FROM orders WHERE id = ?',
+    const hasLocked = await hasColumn('orders', 'discount_locked').catch(() => false)
+    const hasSource = await hasColumn('orders', 'discount_source').catch(() => false)
+    const order = await db.get<{ id: number; discount_locked?: number | null }>(
+      `SELECT id${hasLocked ? ', COALESCE(discount_locked, 0) as discount_locked' : ''} FROM orders WHERE id = ?`,
       [id]
     )
     if (!order) {
       throw new Error('Заказ не найден')
+    }
+    if (hasLocked && Number(order.discount_locked) === 1 && actor?.role !== 'admin') {
+      throw new Error('Скидка заказа зафиксирована после выпуска документа или завершения. Снять замок может администратор.')
     }
     const p = Number(discountPercent)
     if (!Number.isFinite(p) || !OrderService.ALLOWED_DISCOUNT_PERCENTS.has(p)) {
@@ -1653,10 +1686,18 @@ export class OrderService {
       }
     }
 
-    await db.run(
-      'UPDATE orders SET discount_percent = ?, updated_at = datetime("now") WHERE id = ?',
-      [p, id]
-    )
+    if (hasSource) {
+      const source = p === 0 ? 'none' : 'manual'
+      await db.run(
+        'UPDATE orders SET discount_percent = ?, discount_source = ?, updated_at = datetime("now") WHERE id = ?',
+        [p, source, id]
+      )
+    } else {
+      await db.run(
+        'UPDATE orders SET discount_percent = ?, updated_at = datetime("now") WHERE id = ?',
+        [p, id]
+      )
+    }
 
     const updated = await db.get<any>('SELECT * FROM orders WHERE id = ?', [id])
     const withItems = await OrderRepository.getItemsByOrderId(id)
@@ -1751,6 +1792,23 @@ export class OrderService {
         });
         void trySyncWebsiteOrderStatusFromCrm(db, id);
         void CustomerBonusService.tryEarnForOrder(id);
+
+        const normalizedTargetName = statusLabel(targetStatus).trim().toLowerCase().replace(/ё/g, 'е');
+        if (
+          targetStatus === 3 ||
+          targetStatus === 6 ||
+          normalizedTargetName === 'выполнен' ||
+          normalizedTargetName === 'завершен'
+        ) {
+          try {
+            await LegalDiscountOrderService.lockOrderDiscount([id], 'order_completed', userId ?? null);
+          } catch (lockErr) {
+            logger.warn('[updateOrderStatus] не удалось зафиксировать скидку заказа', {
+              orderId: id,
+              error: (lockErr as Error).message,
+            });
+          }
+        }
 
         void EarningsService.recalculateEarningsForOrderDays({ orderId: id }).catch((e) => {
           logger.error('Earnings recalc after status change failed', {
