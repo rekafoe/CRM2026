@@ -11,7 +11,7 @@ import {
   supportChatsApi,
 } from '../../services/supportChats';
 import { instagramApi } from '../../services/instagram';
-import { InstagramHeaderControls, InstagramInboxPanel } from './InstagramInboxPage';
+import { InstagramHeaderControls, InstagramInboxPage } from './InstagramInboxPage';
 import './ChatsPage.css';
 
 const FILTERS: Array<{ id: ChatFilter; label: string }> = [
@@ -411,6 +411,18 @@ export const ChatsPage: React.FC = () => {
               <button
                 type="button"
                 className="ig-btn"
+                onClick={igControls.openExamples}
+                title="Правки операторов и одобренные эталоны для обучения AI-бота"
+              >
+                <AppIcon name="sparkles" size="xs" />
+                Эталоны AI ({igControls.approvedExamplesCount})
+                {igControls.pendingExamplesCount > 0 ? (
+                  <span className="ig-unread-badge">{igControls.pendingExamplesCount}</span>
+                ) : null}
+              </button>
+              <button
+                type="button"
+                className="ig-btn"
                 onClick={igControls.refresh}
                 title="Обновить список"
               >
@@ -423,7 +435,8 @@ export const ChatsPage: React.FC = () => {
       )}
     >
       {mode === 'instagram' && isAdmin ? (
-        <InstagramInboxPanel
+        <InstagramInboxPage
+          embedded
           modeSwitcher={modeSwitcher}
           onUnreadChange={setInstagramUnread}
           onControlsReady={setIgControls}
