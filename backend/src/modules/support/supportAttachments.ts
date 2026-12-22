@@ -107,3 +107,34 @@ export function attachmentFallbackLabel(originalName: string, mimeType: string):
   if (mimeType.startsWith('audio/')) return `[Аудио] ${originalName}`
   return `[Файл] ${originalName}`
 }
+
+const DEFAULT_TOKEN_TTL_SEC = 10 * 60 // 10 minutes
+
+function signingKey(): string {
+  return `chat-attachment:${process.env.JWT_SECRET || process.env.TG_MTPROTO_INTERNAL_SECRET || 'change-me-in-production'}`
+}
+
+export function signChatAttachmentToken(storedName: string, ttlSec = DEFAULT_TOKEN_TTL_SEC): string {
+  const safeName = path.basename(String(storedName || '').trim())
+  const exp = Math.floor(Date.now() / 1000) + ttlSec
+  const payload = `${safeName}.${exp}`
+  const sig = crypto.createHmac('sha256', signingKey()).update(payload).digest('base64url')
+  return `${exp}.${sig}`
+}
+
+export function verifyChatAttachmentToken(storedName: string, token: unknown): boolean {
+  if (typeof token !== 'string' || !token) return false
+  const parts = token.split('.')
+  if (parts.length !== 2) return false
+  const [expStr, sigProvided] = parts
+  const exp = Number(expStr)
+  if (!Number.isFinite(exp) || exp < Math.floor(Date.now() / 1000)) return false
+  const safeName = path.basename(String(storedName || '').trim())
+  if (!/^[a-zA-Z0-9._-]{1,120}$/.test(safeName)) return false
+  const payload = `${safeName}.${exp}`
+  const sigExpected = crypto.createHmac('sha256', signingKey()).update(payload).digest('base64url')
+  const a = Buffer.from(sigProvided, 'utf8')
+  const b = Buffer.from(sigExpected, 'utf8')
+  if (a.length !== b.length) return false
+  return crypto.timingSafeEqual(a, b)
+}

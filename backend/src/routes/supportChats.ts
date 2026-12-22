@@ -13,6 +13,8 @@ import {
   createChatAttachmentMulter,
   resolveChatAttachmentPath,
   safeUnlinkChatAttachment,
+  signChatAttachmentToken,
+  verifyChatAttachmentToken,
 } from '../modules/support/supportAttachments'
 
 const router = Router()
@@ -91,28 +93,90 @@ router.post('/conversations/:id/close', asyncHandler(async (req: AuthenticatedRe
   res.json(await SupportService.close(await staff(req), publicId(String(req.params.id))))
 }))
 
-router.get('/attachments/:filename', asyncHandler(async (req: AuthenticatedRequest, res) => {
-  await staff(req)
-  const filePath = resolveChatAttachmentPath(String(req.params.filename || ''))
-  if (!filePath || !fs.existsSync(filePath)) {
-    res.status(404).json({ message: 'Файл не найден' })
-    return
-  }
+async function loadAttachmentMeta(storedName: string) {
   const db = await getDb()
-  const row = await db.get<{ attachment_name: string | null; attachment_mime: string | null }>(
-    `SELECT attachment_name, attachment_mime FROM support_messages WHERE attachment_file = ? LIMIT 1`,
-    String(req.params.filename),
+  return db.get<{
+    attachment_name: string | null
+    attachment_mime: string | null
+    channel: string | null
+  }>(
+    `SELECT m.attachment_name, m.attachment_mime, c.channel
+     FROM support_messages m
+     LEFT JOIN support_conversations c ON c.id = m.conversation_id
+     WHERE m.attachment_file = ?
+     LIMIT 1`,
+    storedName,
   ).catch(() => undefined)
-  const mime = row?.attachment_mime || 'application/octet-stream'
+}
+
+function sendAttachmentFile(
+  res: { setHeader: (name: string, value: string) => void; sendFile: (filePath: string) => void },
+  filePath: string,
+  meta: { attachment_name: string | null; attachment_mime: string | null } | undefined,
+  storedName: string,
+  forceAttachment = false,
+) {
+  const mime = meta?.attachment_mime || 'application/octet-stream'
   res.setHeader('Content-Type', mime)
   res.setHeader('X-Content-Type-Options', 'nosniff')
-  const isInline = mime.startsWith('image/')
-  const safeName = encodeURIComponent(row?.attachment_name || String(req.params.filename))
+  const isInline = !forceAttachment && mime.startsWith('image/')
+  const safeName = encodeURIComponent(meta?.attachment_name || storedName)
   res.setHeader(
     'Content-Disposition',
     `${isInline ? 'inline' : 'attachment'}; filename*=UTF-8''${safeName}`,
   )
   res.sendFile(filePath)
+}
+
+router.get('/attachments/:filename/link', asyncHandler(async (req: AuthenticatedRequest, res) => {
+  const actor = await staff(req)
+  const storedName = String(req.params.filename || '')
+  const filePath = resolveChatAttachmentPath(storedName)
+  if (!filePath || !fs.existsSync(filePath)) {
+    res.status(404).json({ message: 'Файл не найден' })
+    return
+  }
+  const meta = await loadAttachmentMeta(storedName)
+  if (meta?.channel === 'telegram' && actor.role !== 'admin') {
+    res.status(403).json({ message: 'Файлы Telegram доступны только администраторам' })
+    return
+  }
+  const token = signChatAttachmentToken(storedName)
+  res.json({
+    url: `/api/chats/attachments/${encodeURIComponent(storedName)}/download?token=${encodeURIComponent(token)}`,
+    expiresInSec: 600,
+  })
+}))
+
+router.get('/attachments/:filename/download', asyncHandler(async (req, res) => {
+  const storedName = String(req.params.filename || '')
+  if (!verifyChatAttachmentToken(storedName, req.query.token)) {
+    res.status(403).json({ message: 'Ссылка на скачивание недействительна или истекла' })
+    return
+  }
+  const filePath = resolveChatAttachmentPath(storedName)
+  if (!filePath || !fs.existsSync(filePath)) {
+    res.status(404).json({ message: 'Файл не найден' })
+    return
+  }
+  const meta = await loadAttachmentMeta(storedName)
+  sendAttachmentFile(res, filePath, meta, storedName, true)
+}))
+
+router.get('/attachments/:filename', asyncHandler(async (req: AuthenticatedRequest, res) => {
+  const actor = await staff(req)
+  const storedName = String(req.params.filename || '')
+  const filePath = resolveChatAttachmentPath(storedName)
+  if (!filePath || !fs.existsSync(filePath)) {
+    res.status(404).json({ message: 'Файл не найден' })
+    return
+  }
+  const meta = await loadAttachmentMeta(storedName)
+  if (meta?.channel === 'telegram' && actor.role !== 'admin') {
+    res.status(403).json({ message: 'Файлы Telegram доступны только администраторам' })
+    return
+  }
+  sendAttachmentFile(res, filePath, meta, storedName, false)
 }))
 
 router.post(

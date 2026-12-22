@@ -137,15 +137,14 @@ const ChatAttachmentView: React.FC<{ attachment: ChatAttachment }> = ({ attachme
     if (downloading) return;
     setDownloading(true);
     try {
-      const blob = await supportChatsApi.fetchAttachmentBlob(attachment.url);
-      const url = URL.createObjectURL(blob);
+      const downloadUrl = await supportChatsApi.getAttachmentDownloadUrl(attachment.fileName);
       const a = document.createElement('a');
-      a.href = url;
+      a.href = downloadUrl;
       a.download = attachment.name || 'file';
+      a.rel = 'noopener';
       document.body.appendChild(a);
       a.click();
       a.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } finally {
       setDownloading(false);
     }

@@ -146,6 +146,22 @@ export const supportChatsApi = {
       throw new Error(messageOf(error));
     }
   },
+  getAttachmentDownloadUrl: async (fileName: string): Promise<string> => {
+    try {
+      const response = await apiClient.get<{ url: string }>(
+        `/chats/attachments/${encodeURIComponent(fileName)}/link`,
+      );
+      const rawUrl = response.data.url;
+      if (/^https?:\/\//i.test(rawUrl)) return rawUrl;
+      const base = (apiClient.defaults.baseURL || '/api').replace(/\/+$/, '');
+      const origin = /^https?:\/\//i.test(base)
+        ? new URL(base).origin
+        : window.location.origin;
+      return `${origin}${rawUrl.startsWith('/') ? rawUrl : `/${rawUrl}`}`;
+    } catch (error) {
+      throw new Error(messageOf(error));
+    }
+  },
   generateAiDraft: (id: string) =>
     send<InstagramAiDraftResult>(
       `/chats/conversations/${encodeURIComponent(id)}/ai-draft`,
