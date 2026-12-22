@@ -3,6 +3,11 @@ import type {
   ContractRuleKind,
   ContractRuleScopeType,
   CustomerLegalDiscountSummary,
+  DiscountApprovalRequest,
+  DiscountApprovalStatus,
+  DiscountRoleLimit,
+  DiscountRoleLimitTargetType,
+  EffectiveDiscountRoleLimit,
   LegalContractPriceRule,
   LegalCustomerGroup,
   LegalDiscountAuditEntry,
@@ -188,3 +193,52 @@ export const getLegalDiscountAuditLog = (params?: {
   entityId?: number;
   limit?: number;
 }) => api.get<LegalDiscountAuditEntry[]>('/legal-discounts/audit', { params });
+
+// ===== Role Limits (Phase 3) =====
+export const getDiscountRoleLimits = () =>
+  api.get<DiscountRoleLimit[]>('/legal-discounts/role-limits');
+
+export const getMyDiscountRoleLimit = () =>
+  api.get<EffectiveDiscountRoleLimit>('/legal-discounts/role-limits/me');
+
+export const upsertDiscountRoleLimit = (data: {
+  targetType: DiscountRoleLimitTargetType;
+  targetKey: string;
+  maxManualDiscountPercent: number;
+  maxTotalDiscountPercent?: number;
+  canApprove?: boolean;
+  canUnlockOrderDiscount?: boolean;
+  notes?: string | null;
+}) => api.put<DiscountRoleLimit>('/legal-discounts/role-limits', data);
+
+export const deleteDiscountRoleLimit = (id: number) =>
+  api.delete(`/legal-discounts/role-limits/${id}`);
+
+// ===== Approval Requests (Phase 3) =====
+export const getDiscountApprovalRequests = (params?: {
+  status?: DiscountApprovalStatus;
+  orderId?: number;
+  mine?: boolean;
+  limit?: number;
+}) =>
+  api.get<DiscountApprovalRequest[]>('/legal-discounts/approvals', {
+    params: {
+      ...(params?.status ? { status: params.status } : {}),
+      ...(params?.orderId != null ? { orderId: params.orderId } : {}),
+      ...(params?.mine ? { mine: 1 } : {}),
+      ...(params?.limit != null ? { limit: params.limit } : {}),
+    },
+  });
+
+export const createDiscountApprovalRequest = (
+  orderId: number,
+  data: { requestedDiscountPercent: number; reason: string },
+) => api.post<DiscountApprovalRequest>(`/legal-discounts/orders/${orderId}/approval-requests`, data);
+
+export const decideDiscountApprovalRequest = (
+  id: number,
+  data: { decision: 'approved' | 'rejected'; comment?: string },
+) => api.post<DiscountApprovalRequest>(`/legal-discounts/approvals/${id}/decide`, data);
+
+export const cancelDiscountApprovalRequest = (id: number) =>
+  api.post<DiscountApprovalRequest>(`/legal-discounts/approvals/${id}/cancel`);

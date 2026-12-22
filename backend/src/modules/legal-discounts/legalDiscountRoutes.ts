@@ -35,6 +35,16 @@ router.delete('/promo-rules/:id', asyncHandler(LegalDiscountController.deletePro
 
 router.get('/audit', asyncHandler(LegalDiscountController.listAuditLog));
 
+router.get('/role-limits', asyncHandler(LegalDiscountController.listRoleLimits));
+router.get('/role-limits/me', asyncHandler(LegalDiscountController.getMyRoleLimit));
+router.put('/role-limits', asyncHandler(LegalDiscountController.upsertRoleLimit));
+router.delete('/role-limits/:id', asyncHandler(LegalDiscountController.deleteRoleLimit));
+
+router.get('/approvals', asyncHandler(LegalDiscountController.listApprovals));
+router.post('/orders/:orderId/approval-requests', asyncHandler(LegalDiscountController.createApprovalRequest));
+router.post('/approvals/:id/decide', asyncHandler(LegalDiscountController.decideApproval));
+router.post('/approvals/:id/cancel', asyncHandler(LegalDiscountController.cancelApproval));
+
 router.get('/orders/:orderId/preview', asyncHandler(LegalDiscountController.previewOrderDiscount));
 
 export default router;

@@ -3,7 +3,7 @@ import { getDb } from '../../config/database';
 import { AuthenticatedRequest } from '../../middleware/auth';
 import { LegalDiscountRepository } from './legalDiscountRepository';
 import { LegalDiscountOrderService } from './legalDiscountOrderService';
-import { LegalDiscountProfileStatus, PromoRuleType, ScaleType } from './types';
+import { DiscountApprovalStatus, LegalDiscountProfileStatus, PromoRuleType, ScaleType } from './types';
 
 function requireAdmin(req: Request, res: Response): boolean {
   const user = (req as AuthenticatedRequest).user;
@@ -507,6 +507,158 @@ export class LegalDiscountController {
     const limit = req.query.limit ? Number(req.query.limit) : 100;
     const entries = await LegalDiscountRepository.listAuditLog(db, { entityType, entityId, limit });
     res.json(entries);
+  }
+
+  // ===== Role Limits (Phase 3) =====
+  static async listRoleLimits(_req: Request, res: Response) {
+    const db = await getDb();
+    const list = await LegalDiscountRepository.listRoleLimits(db);
+    res.json(list);
+  }
+
+  static async getMyRoleLimit(req: Request, res: Response) {
+    const db = await getDb();
+    const authUser = (req as AuthenticatedRequest).user;
+    const limit = await LegalDiscountRepository.resolveEffectiveRoleLimit(db, {
+      id: authUser?.id,
+      role: authUser?.role,
+    });
+    res.json(limit);
+  }
+
+  static async upsertRoleLimit(req: Request, res: Response) {
+    if (!requireAdmin(req, res)) return;
+    try {
+      const db = await getDb();
+      const authUser = (req as AuthenticatedRequest).user;
+      const saved = await LegalDiscountRepository.upsertRoleLimit(db, req.body || {});
+      await LegalDiscountRepository.logAudit(db, {
+        entityType: 'role_limit',
+        entityId: saved.id,
+        action: 'upsert',
+        newValue: saved,
+        userId: authUser?.id ?? null,
+      });
+      res.json(saved);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  }
+
+  static async deleteRoleLimit(req: Request, res: Response) {
+    if (!requireAdmin(req, res)) return;
+    const id = parseId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Некорректный ID лимита' });
+      return;
+    }
+    const db = await getDb();
+    const authUser = (req as AuthenticatedRequest).user;
+    const deleted = await LegalDiscountRepository.deleteRoleLimit(db, id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Лимит не найден' });
+      return;
+    }
+    await LegalDiscountRepository.logAudit(db, {
+      entityType: 'role_limit',
+      entityId: id,
+      action: 'delete',
+      userId: authUser?.id ?? null,
+    });
+    res.status(204).end();
+  }
+
+  // ===== Approval Requests (Phase 3) =====
+  static async listApprovals(req: Request, res: Response) {
+    const db = await getDb();
+    const authUser = (req as AuthenticatedRequest).user;
+    const status =
+      typeof req.query.status === 'string' && req.query.status.trim()
+        ? (req.query.status.trim() as DiscountApprovalStatus)
+        : undefined;
+    const orderId = req.query.orderId ? parseId(String(req.query.orderId)) ?? undefined : undefined;
+    const mine = req.query.mine === '1' || req.query.mine === 'true';
+    const limit = req.query.limit ? Number(req.query.limit) : 100;
+    const rows = await LegalDiscountRepository.listApprovalRequests(db, {
+      status,
+      orderId,
+      requestedByUserId: mine && authUser?.id ? authUser.id : undefined,
+      limit,
+    });
+    res.json(rows);
+  }
+
+  static async createApprovalRequest(req: Request, res: Response) {
+    const orderId = parseId(req.params.orderId);
+    if (!orderId) {
+      res.status(400).json({ error: 'Некорректный ID заказа' });
+      return;
+    }
+    const authUser = (req as AuthenticatedRequest).user;
+    if (!authUser?.id) {
+      res.status(401).json({ error: 'Требуется авторизация' });
+      return;
+    }
+    try {
+      const body = req.body || {};
+      const created = await LegalDiscountOrderService.requestDiscountApproval(orderId, {
+        requestedDiscountPercent: Number(body.requestedDiscountPercent),
+        reason: String(body.reason ?? ''),
+        actor: { id: authUser.id, role: authUser.role },
+      });
+      res.status(201).json(created);
+    } catch (err: any) {
+      res.status(Number(err?.status) || 400).json({ error: err?.message || 'Ошибка создания заявки' });
+    }
+  }
+
+  static async decideApproval(req: Request, res: Response) {
+    const id = parseId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Некорректный ID заявки' });
+      return;
+    }
+    const authUser = (req as AuthenticatedRequest).user;
+    if (!authUser?.id) {
+      res.status(401).json({ error: 'Требуется авторизация' });
+      return;
+    }
+    const decision = req.body?.decision;
+    if (decision !== 'approved' && decision !== 'rejected') {
+      res.status(400).json({ error: 'decision должен быть approved или rejected' });
+      return;
+    }
+    try {
+      const updated = await LegalDiscountOrderService.decideDiscountApproval(id, {
+        decision,
+        comment: typeof req.body?.comment === 'string' ? req.body.comment : undefined,
+        actor: { id: authUser.id, role: authUser.role },
+      });
+      res.json(updated);
+    } catch (err: any) {
+      res.status(Number(err?.status) || 400).json({ error: err?.message || 'Ошибка обработки заявки' });
+    }
+  }
+
+  static async cancelApproval(req: Request, res: Response) {
+    const id = parseId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Некорректный ID заявки' });
+      return;
+    }
+    const authUser = (req as AuthenticatedRequest).user;
+    if (!authUser?.id) {
+      res.status(401).json({ error: 'Требуется авторизация' });
+      return;
+    }
+    try {
+      const updated = await LegalDiscountOrderService.cancelDiscountApproval(id, {
+        actor: { id: authUser.id, role: authUser.role },
+      });
+      res.json(updated);
+    } catch (err: any) {
+      res.status(Number(err?.status) || 400).json({ error: err?.message || 'Ошибка отмены заявки' });
+    }
   }
 
   // ===== Order Preview =====

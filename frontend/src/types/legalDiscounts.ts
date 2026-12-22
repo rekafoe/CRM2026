@@ -254,6 +254,56 @@ export interface CustomerLegalDiscountSummary {
   contractRules?: LegalContractPriceRule[];
 }
 
+export type DiscountRoleLimitTargetType = 'role' | 'user';
+
+export interface DiscountRoleLimit {
+  id: number;
+  targetType: DiscountRoleLimitTargetType;
+  targetKey: string;
+  maxManualDiscountPercent: number;
+  maxTotalDiscountPercent: number;
+  canApprove: boolean;
+  canUnlockOrderDiscount: boolean;
+  notes: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EffectiveDiscountRoleLimit {
+  maxManualDiscountPercent: number;
+  maxTotalDiscountPercent: number;
+  canApprove: boolean;
+  canUnlockOrderDiscount: boolean;
+  matchedTargetType: DiscountRoleLimitTargetType | 'fallback';
+  matchedTargetKey: string;
+}
+
+export type DiscountApprovalStatus = 'pending' | 'approved' | 'rejected' | 'cancelled' | 'expired';
+
+export interface DiscountApprovalRequest {
+  id: number;
+  orderId: number;
+  orderNumber?: string | null;
+  customerId: number | null;
+  customerName?: string | null;
+  requestedByUserId: number;
+  requestedByName?: string | null;
+  approverUserId: number | null;
+  approverName?: string | null;
+  currentDiscountPercent: number;
+  autoDiscountPercent: number;
+  requestedDiscountPercent: number;
+  orderSubtotal: number;
+  estimatedDiscountAmount: number;
+  reason: string;
+  status: DiscountApprovalStatus;
+  decisionComment: string | null;
+  decidedAt: string | null;
+  expiresAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface RecalculateOrderDiscountResponse {
   applied: boolean;
   reason?: string;

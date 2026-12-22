@@ -11,6 +11,7 @@ import {
   type PrintCostRates,
 } from '../../services/earningsDirectCost';
 import { getDesignTemplatesByIds } from '../../services/designTemplateService';
+import { UserInboxNotificationService } from '../../services/userInboxNotificationService';
 import { PriceTypeService } from '../pricing/services/priceTypeService';
 import {
   calculateOrderLegalDiscounts,
@@ -27,6 +28,7 @@ import {
 } from './legalDiscountRepository';
 import {
   CustomerLegalDiscountSummary,
+  DiscountApprovalRequest,
   EngineOrderItemInput,
   EnginePriceTypeInfo,
   OrderDiscountBreakdown,
@@ -690,8 +692,9 @@ export const LegalDiscountOrderService = {
     }
 
     if (!args.locked) {
-      if (args.actor.role !== 'admin') {
-        const err = new Error('Снять замок скидки может только администратор');
+      const effectiveLimit = await LegalDiscountRepository.resolveEffectiveRoleLimit(db, args.actor);
+      if (args.actor.role !== 'admin' && !effectiveLimit.canUnlockOrderDiscount) {
+        const err = new Error('Снять замок скидки может только администратор или уполномоченный сотрудник');
         (err as any).status = 403;
         throw err;
       }
@@ -829,5 +832,324 @@ export const LegalDiscountOrderService = {
       amountToNextTier,
       contractRules,
     };
+  },
+
+  async restoreOrderBasePrices(orderId: number, options?: { db?: Database }): Promise<void> {
+    const db = options?.db ?? (await getDb());
+    await restoreOrderItemsBasePrices(db, orderId);
+  },
+
+  // ===== Approval Requests (Phase 3) =====
+  async requestDiscountApproval(
+    orderId: number,
+    args: {
+      requestedDiscountPercent: number;
+      reason: string;
+      actor: { id: number; role?: string; name?: string };
+      expiresHours?: number;
+      db?: Database;
+    },
+  ): Promise<DiscountApprovalRequest> {
+    const db = args.db ?? (await getDb());
+    if (!(await dbTableExists(db, 'discount_approval_requests'))) {
+      const err = new Error('Таблица согласований не инициализирована (запустите миграции)');
+      (err as any).status = 500;
+      throw err;
+    }
+
+    const reqPct = round2(Number(args.requestedDiscountPercent));
+    if (!Number.isFinite(reqPct) || reqPct <= 0 || reqPct > 50) {
+      const err = new Error('Запрашиваемая скидка должна быть от 0.1% до 50%');
+      (err as any).status = 400;
+      throw err;
+    }
+    const cleanReason = String(args.reason ?? '').trim();
+    if (cleanReason.length < 3) {
+      const err = new Error('Укажите причину запроса скидки (минимум 3 символа)');
+      (err as any).status = 400;
+      throw err;
+    }
+
+    const orderCols = await dbTableColumns(db, 'orders');
+    const order = await db.get<Record<string, unknown>>(
+      `SELECT id,
+              ${orderCols.has('number') ? 'number' : 'NULL'} AS number,
+              customer_id,
+              ${orderCols.has('discount_percent') ? 'COALESCE(discount_percent, 0)' : '0'} AS discount_percent,
+              ${orderCols.has('discount_locked') ? 'COALESCE(discount_locked, 0)' : '0'} AS discount_locked,
+              ${orderCols.has('discount_breakdown_json') ? 'discount_breakdown_json' : 'NULL'} AS discount_breakdown_json,
+              ${orderCols.has('is_cancelled') ? 'COALESCE(is_cancelled, 0)' : '0'} AS is_cancelled
+       FROM orders WHERE id = ?`,
+      orderId,
+    );
+    if (!order) {
+      const err = new Error('Заказ не найден');
+      (err as any).status = 404;
+      throw err;
+    }
+    if (Number(order.is_cancelled) === 1) {
+      const err = new Error('Нельзя запросить скидку на отменённый заказ');
+      (err as any).status = 400;
+      throw err;
+    }
+    if (Number(order.discount_locked) === 1) {
+      const err = new Error('Скидка заказа зафиксирована. Сначала снимите замок.');
+      (err as any).status = 409;
+      throw err;
+    }
+
+    const existingPending = await db.get<{ id: number }>(
+      "SELECT id FROM discount_approval_requests WHERE order_id = ? AND status = 'pending' LIMIT 1",
+      orderId,
+    );
+    if (existingPending) {
+      const err = new Error('По этому заказу уже есть активная заявка на согласование');
+      (err as any).status = 409;
+      throw err;
+    }
+
+    const items = (await db.all<RawOrderItemRow[]>(
+      'SELECT id, type, params, price, quantity FROM items WHERE orderId = ?',
+      orderId,
+    )) || [];
+    const orderSubtotal = round2(
+      items.reduce((sum, row) => {
+        const p = parseParams(row.params);
+        const baseTotal = numberOrNull(p.baseTotalCost);
+        if (baseTotal !== null) return sum + baseTotal;
+        return sum + computeItemLineTotal({ price: row.price, quantity: row.quantity, params: p });
+      }, 0),
+    );
+
+    let autoDiscountPercent = 0;
+    if (typeof order.discount_breakdown_json === 'string' && order.discount_breakdown_json.trim()) {
+      try {
+        const bd = JSON.parse(order.discount_breakdown_json);
+        autoDiscountPercent = Number(bd?.effectiveOrderPercent ?? bd?.chosenOrderDiscountPercent ?? 0) || 0;
+      } catch {
+        autoDiscountPercent = 0;
+      }
+    }
+
+    const estimatedDiscountAmount = round2((orderSubtotal * reqPct) / 100);
+    const expiresHours = Math.max(1, Number(args.expiresHours ?? 48) || 48);
+    const expiresAt = new Date(Date.now() + expiresHours * 3600 * 1000).toISOString();
+
+    const res = await db.run(
+      `INSERT INTO discount_approval_requests (
+        order_id, customer_id, requested_by_user_id,
+        current_discount_percent, auto_discount_percent, requested_discount_percent,
+        order_subtotal, estimated_discount_amount, reason, status, expires_at,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, datetime('now'), datetime('now'))`,
+      orderId,
+      numberOrNull(order.customer_id),
+      args.actor.id,
+      Number(order.discount_percent || 0),
+      round2(autoDiscountPercent),
+      reqPct,
+      orderSubtotal,
+      estimatedDiscountAmount,
+      cleanReason,
+      expiresAt,
+    );
+    const createdId = Number(res.lastID);
+    const created = await LegalDiscountRepository.getApprovalRequestById(db, createdId);
+    if (!created) throw new Error('Не удалось создать заявку на согласование');
+
+    await recordDiscountActivity(db, {
+      orderId,
+      eventType: 'discount_approval_requested',
+      message: `Запрос согласования скидки ${reqPct}%: ${cleanReason}`,
+      userId: args.actor.id,
+      meta: { requestId: createdId, requestedDiscountPercent: reqPct },
+    });
+    await LegalDiscountRepository.logAudit(db, {
+      entityType: 'approval_request',
+      entityId: createdId,
+      action: 'create',
+      newValue: created,
+      userId: args.actor.id,
+      reason: cleanReason,
+    });
+
+    try {
+      const approverIds = await LegalDiscountRepository.findApproverUserIds(db);
+      const orderLabel = order.number ? String(order.number) : `#${orderId}`;
+      await UserInboxNotificationService.createMany({
+        userIds: approverIds,
+        type: 'discount_approval_requested',
+        title: `Запрос скидки ${reqPct}%`,
+        message: `Заказ ${orderLabel}: запрошена скидка ${reqPct}% (~${estimatedDiscountAmount.toFixed(2)} BYN). Причина: ${cleanReason}`,
+        payload: { requestId: createdId, orderId, requestedDiscountPercent: reqPct },
+        actorUserId: args.actor.id,
+      });
+    } catch (notifyErr) {
+      logger.warn('[requestDiscountApproval] не удалось отправить уведомление', {
+        orderId,
+        error: (notifyErr as Error).message,
+      });
+    }
+
+    return created;
+  },
+
+  async decideDiscountApproval(
+    requestId: number,
+    args: {
+      decision: 'approved' | 'rejected';
+      comment?: string;
+      actor: { id: number; role?: string };
+      db?: Database;
+    },
+  ): Promise<DiscountApprovalRequest> {
+    const db = args.db ?? (await getDb());
+    const limit = await LegalDiscountRepository.resolveEffectiveRoleLimit(db, args.actor);
+    if (args.actor.role !== 'admin' && !limit.canApprove) {
+      const err = new Error('У вас нет прав для согласования скидок');
+      (err as any).status = 403;
+      throw err;
+    }
+
+    const req = await LegalDiscountRepository.getApprovalRequestById(db, requestId);
+    if (!req) {
+      const err = new Error('Заявка на согласование не найдена');
+      (err as any).status = 404;
+      throw err;
+    }
+    if (req.status !== 'pending') {
+      const err = new Error(`Заявка уже обработана (статус: ${req.status})`);
+      (err as any).status = 409;
+      throw err;
+    }
+    if (req.expiresAt && new Date(req.expiresAt).getTime() < Date.now()) {
+      await db.run(
+        "UPDATE discount_approval_requests SET status = 'expired', updated_at = datetime('now') WHERE id = ?",
+        requestId,
+      );
+      const err = new Error('Срок действия заявки истёк');
+      (err as any).status = 400;
+      throw err;
+    }
+
+    const comment = String(args.comment ?? '').trim() || null;
+    await db.run(
+      `UPDATE discount_approval_requests
+       SET status = ?, approver_user_id = ?, decision_comment = ?,
+           decided_at = datetime('now'), updated_at = datetime('now')
+       WHERE id = ?`,
+      args.decision,
+      args.actor.id,
+      comment,
+      requestId,
+    );
+
+    if (args.decision === 'approved') {
+      // Восстанавливаем базовые цены позиций, чтобы согласованная скидка не задваивалась с позиционной авто-скидкой
+      await restoreOrderItemsBasePrices(db, req.orderId);
+      const orderCols = await dbTableColumns(db, 'orders');
+      const sets: string[] = ['discount_percent = ?'];
+      const params: unknown[] = [req.requestedDiscountPercent];
+      if (orderCols.has('discount_source')) {
+        sets.push("discount_source = 'approved_override'");
+      }
+      if (orderCols.has('updated_at')) {
+        sets.push("updated_at = datetime('now')");
+      }
+      params.push(req.orderId);
+      // НЕ трогаем prepaymentAmount и prepaymentUpdatedAt!
+      await db.run(`UPDATE orders SET ${sets.join(', ')} WHERE id = ?`, params);
+
+      await recordDiscountActivity(db, {
+        orderId: req.orderId,
+        eventType: 'discount_approval_approved',
+        message: `Согласована скидка ${req.requestedDiscountPercent}%${comment ? `: ${comment}` : ''}`,
+        userId: args.actor.id,
+        meta: { requestId, approvedPercent: req.requestedDiscountPercent },
+      });
+    } else {
+      await recordDiscountActivity(db, {
+        orderId: req.orderId,
+        eventType: 'discount_approval_rejected',
+        message: `Запрос скидки ${req.requestedDiscountPercent}% отклонён${comment ? `: ${comment}` : ''}`,
+        userId: args.actor.id,
+        meta: { requestId },
+      });
+    }
+
+    const updated = await LegalDiscountRepository.getApprovalRequestById(db, requestId);
+    await LegalDiscountRepository.logAudit(db, {
+      entityType: 'approval_request',
+      entityId: requestId,
+      action: args.decision,
+      oldValue: { status: req.status },
+      newValue: updated,
+      userId: args.actor.id,
+      reason: comment,
+    });
+
+    try {
+      const orderLabel = req.orderNumber || `#${req.orderId}`;
+      await UserInboxNotificationService.create({
+        userId: req.requestedByUserId,
+        type: 'discount_approval_decided',
+        title:
+          args.decision === 'approved'
+            ? `Скидка ${req.requestedDiscountPercent}% согласована`
+            : `Скидка ${req.requestedDiscountPercent}% отклонена`,
+        message: `Заказ ${orderLabel}: ${args.decision === 'approved' ? 'одобрено' : 'отклонено'}${comment ? `. Комментарий: ${comment}` : ''}`,
+        payload: { requestId, orderId: req.orderId, decision: args.decision },
+        actorUserId: args.actor.id,
+      });
+    } catch (notifyErr) {
+      logger.warn('[decideDiscountApproval] не удалось уведомить инициатора', {
+        requestId,
+        error: (notifyErr as Error).message,
+      });
+    }
+
+    return updated!;
+  },
+
+  async cancelDiscountApproval(
+    requestId: number,
+    args: { actor: { id: number; role?: string }; db?: Database },
+  ): Promise<DiscountApprovalRequest> {
+    const db = args.db ?? (await getDb());
+    const req = await LegalDiscountRepository.getApprovalRequestById(db, requestId);
+    if (!req) {
+      const err = new Error('Заявка на согласование не найдена');
+      (err as any).status = 404;
+      throw err;
+    }
+    if (req.status !== 'pending') {
+      const err = new Error(`Нельзя отменить заявку в статусе ${req.status}`);
+      (err as any).status = 409;
+      throw err;
+    }
+    const limit = await LegalDiscountRepository.resolveEffectiveRoleLimit(db, args.actor);
+    if (
+      req.requestedByUserId !== args.actor.id &&
+      args.actor.role !== 'admin' &&
+      !limit.canApprove
+    ) {
+      const err = new Error('Отозвать заявку может её автор или согласующий');
+      (err as any).status = 403;
+      throw err;
+    }
+    await db.run(
+      "UPDATE discount_approval_requests SET status = 'cancelled', updated_at = datetime('now') WHERE id = ?",
+      requestId,
+    );
+    const updated = await LegalDiscountRepository.getApprovalRequestById(db, requestId);
+    await LegalDiscountRepository.logAudit(db, {
+      entityType: 'approval_request',
+      entityId: requestId,
+      action: 'cancel',
+      oldValue: { status: req.status },
+      newValue: updated,
+      userId: args.actor.id,
+    });
+    return updated!;
   },
 };

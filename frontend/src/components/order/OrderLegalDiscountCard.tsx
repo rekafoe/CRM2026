@@ -1,7 +1,17 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Order } from '../../types';
-import type { ItemDiscountReason, OrderDiscountBreakdown } from '../../types/legalDiscounts';
+import type {
+  DiscountApprovalRequest,
+  EffectiveDiscountRoleLimit,
+  ItemDiscountReason,
+  OrderDiscountBreakdown,
+} from '../../types/legalDiscounts';
 import {
+  cancelDiscountApprovalRequest,
+  createDiscountApprovalRequest,
+  decideDiscountApprovalRequest,
+  getDiscountApprovalRequests,
+  getMyDiscountRoleLimit,
   previewOrderLegalDiscount,
   recalculateOrderLegalDiscount,
   setOrderDiscountLock,
@@ -61,6 +71,11 @@ export const OrderLegalDiscountCard: React.FC<OrderLegalDiscountCardProps> = ({
   const [preview, setPreview] = useState<OrderDiscountBreakdown | null>(null);
   const [unlockOpen, setUnlockOpen] = useState(false);
   const [unlockReason, setUnlockReason] = useState('');
+  const [approvalOpen, setApprovalOpen] = useState(false);
+  const [approvalPercent, setApprovalPercent] = useState('15');
+  const [approvalReason, setApprovalReason] = useState('');
+  const [pendingApproval, setPendingApproval] = useState<DiscountApprovalRequest | null>(null);
+  const [myLimit, setMyLimit] = useState<EffectiveDiscountRoleLimit | null>(null);
 
   const storedBreakdown = useMemo(
     () => parseBreakdown(order.discount_breakdown_json),
@@ -73,10 +88,34 @@ export const OrderLegalDiscountCard: React.FC<OrderLegalDiscountCardProps> = ({
     order.customer?.type === 'legal' ||
     order.payment_channel === 'invoice' ||
     order.discount_source === 'auto_legal' ||
+    order.discount_source === 'approved_override' ||
     isLocked ||
-    Boolean(order.discount_breakdown_json);
+    Boolean(order.discount_breakdown_json) ||
+    Boolean(pendingApproval);
+
+  const loadApprovalsAndLimit = useCallback(async () => {
+    try {
+      const [appsRes, limRes] = await Promise.all([
+        getDiscountApprovalRequests({ orderId: order.id, status: 'pending', limit: 5 }).catch(() => ({
+          data: [] as DiscountApprovalRequest[],
+        })),
+        getMyDiscountRoleLimit().catch(() => ({ data: null as EffectiveDiscountRoleLimit | null })),
+      ]);
+      setPendingApproval(appsRes.data[0] ?? null);
+      setMyLimit(limRes.data);
+    } catch {
+      // ignore
+    }
+  }, [order.id]);
+
+  useEffect(() => {
+    void loadApprovalsAndLimit();
+  }, [loadApprovalsAndLimit]);
 
   if (!shouldShow) return null;
+
+  const canUnlock = isAdmin || Boolean(myLimit?.canUnlockOrderDiscount);
+  const canApprove = isAdmin || Boolean(myLimit?.canApprove);
 
   const itemNamesById = new Map<number, string>();
   for (const item of order.items || []) {
@@ -158,6 +197,67 @@ export const OrderLegalDiscountCard: React.FC<OrderLegalDiscountCardProps> = ({
     }
   };
 
+  const handleRequestApproval = async () => {
+    const pct = Number(approvalPercent.replace(',', '.'));
+    const clean = approvalReason.trim();
+    if (!Number.isFinite(pct) || pct <= 0 || pct > 50) {
+      onError('Укажите процент скидки от 0.1 до 50');
+      return;
+    }
+    if (clean.length < 3) {
+      onError('Укажите причину запроса (минимум 3 символа)');
+      return;
+    }
+    try {
+      setBusy(true);
+      await createDiscountApprovalRequest(order.id, {
+        requestedDiscountPercent: pct,
+        reason: clean,
+      });
+      setApprovalOpen(false);
+      setApprovalReason('');
+      await loadApprovalsAndLimit();
+      onSuccess(`Заявка на скидку ${pct}% отправлена руководителю`);
+    } catch (err) {
+      onError(await getApiErrorMessage(err, 'Не удалось отправить заявку на согласование'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDecidePending = async (decision: 'approved' | 'rejected') => {
+    if (!pendingApproval) return;
+    try {
+      setBusy(true);
+      await decideDiscountApprovalRequest(pendingApproval.id, { decision });
+      await loadApprovalsAndLimit();
+      onSuccess(
+        decision === 'approved'
+          ? `Скидка ${pendingApproval.requestedDiscountPercent}% одобрена`
+          : 'Заявка отклонена',
+      );
+      onUpdated();
+    } catch (err) {
+      onError(await getApiErrorMessage(err, 'Не удалось обработать заявку'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCancelPending = async () => {
+    if (!pendingApproval) return;
+    try {
+      setBusy(true);
+      await cancelDiscountApprovalRequest(pendingApproval.id);
+      await loadApprovalsAndLimit();
+      onSuccess('Заявка отозвана');
+    } catch (err) {
+      onError(await getApiErrorMessage(err, 'Не удалось отозвать заявку'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const hasManualOverride =
     order.discount_source === 'manual' || Number(order.discount_percent ?? 0) < 0;
 
@@ -176,6 +276,16 @@ export const OrderLegalDiscountCard: React.FC<OrderLegalDiscountCardProps> = ({
           {breakdown && breakdown.chosenOrderDiscountPercent > 0 && (
             <span className="order-legal-discount__badge order-legal-discount__badge--ok">
               Расчётная: {breakdown.chosenOrderDiscountPercent}%
+            </span>
+          )}
+          {order.discount_source === 'approved_override' && (
+            <span className="order-legal-discount__badge order-legal-discount__badge--ok">
+              Согласована скидка {order.discount_percent}%
+            </span>
+          )}
+          {pendingApproval && (
+            <span className="order-legal-discount__badge order-legal-discount__badge--warn">
+              На согласовании: {pendingApproval.requestedDiscountPercent}%
             </span>
           )}
           {isLocked && (
@@ -239,7 +349,17 @@ export const OrderLegalDiscountCard: React.FC<OrderLegalDiscountCardProps> = ({
               Зафиксировать
             </button>
           )}
-          {isLocked && isAdmin && (
+          {!isLocked && !pendingApproval && (
+            <button
+              type="button"
+              className="order-legal-discount__btn"
+              disabled={busy}
+              onClick={() => setApprovalOpen((v) => !v)}
+            >
+              Запросить скидку
+            </button>
+          )}
+          {isLocked && canUnlock && (
             <button
               type="button"
               className="order-legal-discount__btn"
@@ -252,7 +372,82 @@ export const OrderLegalDiscountCard: React.FC<OrderLegalDiscountCardProps> = ({
         </div>
       </div>
 
-      {unlockOpen && isLocked && isAdmin && (
+      {pendingApproval && (
+        <div className="order-legal-discount__unlock">
+          <span className="order-legal-discount__muted">
+            Заявка #{pendingApproval.id}: <strong>{pendingApproval.requestedDiscountPercent}%</strong> —{' '}
+            {pendingApproval.reason}
+          </span>
+          {canApprove && (
+            <>
+              <button
+                type="button"
+                className="order-legal-discount__btn order-legal-discount__btn--primary"
+                disabled={busy}
+                onClick={() => handleDecidePending('approved')}
+              >
+                Одобрить
+              </button>
+              <button
+                type="button"
+                className="order-legal-discount__btn"
+                disabled={busy}
+                onClick={() => handleDecidePending('rejected')}
+              >
+                Отклонить
+              </button>
+            </>
+          )}
+          <button
+            type="button"
+            className="order-legal-discount__btn"
+            disabled={busy}
+            onClick={handleCancelPending}
+          >
+            Отозвать
+          </button>
+        </div>
+      )}
+
+      {approvalOpen && !isLocked && !pendingApproval && (
+        <div className="order-legal-discount__unlock">
+          <input
+            type="number"
+            className="order-legal-discount__input"
+            style={{ flex: '0 0 84px' }}
+            min={1}
+            max={50}
+            step={0.5}
+            placeholder="%"
+            value={approvalPercent}
+            onChange={(e) => setApprovalPercent(e.target.value)}
+          />
+          <input
+            type="text"
+            className="order-legal-discount__input"
+            placeholder="Причина запроса (например, крупный повторный клиент)"
+            value={approvalReason}
+            onChange={(e) => setApprovalReason(e.target.value)}
+          />
+          <button
+            type="button"
+            className="order-legal-discount__btn order-legal-discount__btn--primary"
+            disabled={busy}
+            onClick={handleRequestApproval}
+          >
+            Отправить
+          </button>
+          <button
+            type="button"
+            className="order-legal-discount__btn"
+            onClick={() => setApprovalOpen(false)}
+          >
+            Отмена
+          </button>
+        </div>
+      )}
+
+      {unlockOpen && isLocked && canUnlock && (
         <div className="order-legal-discount__unlock">
           <input
             type="text"

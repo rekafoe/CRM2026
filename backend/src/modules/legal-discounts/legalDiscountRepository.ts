@@ -7,6 +7,11 @@ import {
 import {
   ContractRuleKind,
   ContractRuleScopeType,
+  DiscountApprovalRequest,
+  DiscountApprovalStatus,
+  DiscountRoleLimit,
+  DiscountRoleLimitTargetType,
+  EffectiveDiscountRoleLimit,
   LegalContractPriceRule,
   LegalCustomerGroup,
   LegalDiscountAuditEntry,
@@ -314,6 +319,47 @@ function mapAuditRow(row: Record<string, unknown>): LegalDiscountAuditEntry {
     userName: toStrOrNull(row.user_name),
     reason: toStrOrNull(row.reason),
     createdAt: String(row.created_at ?? ''),
+  };
+}
+
+function mapRoleLimitRow(row: Record<string, unknown>): DiscountRoleLimit {
+  return {
+    id: Number(row.id),
+    targetType: String(row.target_type) === 'user' ? 'user' : 'role',
+    targetKey: String(row.target_key ?? ''),
+    maxManualDiscountPercent: Number(row.max_manual_discount_percent ?? 0),
+    maxTotalDiscountPercent: Number(row.max_total_discount_percent ?? 25),
+    canApprove: toBool(row.can_approve, false),
+    canUnlockOrderDiscount: toBool(row.can_unlock_order_discount, false),
+    notes: toStrOrNull(row.notes),
+    createdAt: String(row.created_at ?? ''),
+    updatedAt: String(row.updated_at ?? ''),
+  };
+}
+
+function mapApprovalRow(row: Record<string, unknown>): DiscountApprovalRequest {
+  return {
+    id: Number(row.id),
+    orderId: Number(row.order_id),
+    orderNumber: toStrOrNull(row.order_number),
+    customerId: toNumOrNull(row.customer_id),
+    customerName: toStrOrNull(row.customer_name),
+    requestedByUserId: Number(row.requested_by_user_id),
+    requestedByName: toStrOrNull(row.requested_by_name),
+    approverUserId: toNumOrNull(row.approver_user_id),
+    approverName: toStrOrNull(row.approver_name),
+    currentDiscountPercent: Number(row.current_discount_percent ?? 0),
+    autoDiscountPercent: Number(row.auto_discount_percent ?? 0),
+    requestedDiscountPercent: Number(row.requested_discount_percent ?? 0),
+    orderSubtotal: Number(row.order_subtotal ?? 0),
+    estimatedDiscountAmount: Number(row.estimated_discount_amount ?? 0),
+    reason: String(row.reason ?? ''),
+    status: String(row.status ?? 'pending') as DiscountApprovalStatus,
+    decisionComment: toStrOrNull(row.decision_comment),
+    decidedAt: toStrOrNull(row.decided_at),
+    expiresAt: toStrOrNull(row.expires_at),
+    createdAt: String(row.created_at ?? ''),
+    updatedAt: String(row.updated_at ?? ''),
   };
 }
 
@@ -1499,5 +1545,259 @@ export const LegalDiscountRepository = {
       [...params, limit],
     );
     return (rows || []).map(mapAuditRow);
+  },
+
+  // ===== Role Limits (Phase 3) =====
+  async listRoleLimits(db: Database): Promise<DiscountRoleLimit[]> {
+    if (!(await dbTableExists(db, 'discount_role_limits'))) return [];
+    const rows = await db.all<Array<Record<string, unknown>>>(
+      'SELECT * FROM discount_role_limits ORDER BY target_type ASC, target_key ASC',
+    );
+    return (rows || []).map(mapRoleLimitRow);
+  },
+
+  async upsertRoleLimit(
+    db: Database,
+    input: {
+      targetType: DiscountRoleLimitTargetType;
+      targetKey: string;
+      maxManualDiscountPercent: number;
+      maxTotalDiscountPercent?: number;
+      canApprove?: boolean;
+      canUnlockOrderDiscount?: boolean;
+      notes?: string | null;
+    },
+  ): Promise<DiscountRoleLimit> {
+    if (input.targetType !== 'role' && input.targetType !== 'user') {
+      throw new Error('targetType должен быть role или user');
+    }
+    const targetKey = String(input.targetKey ?? '').trim();
+    if (!targetKey) throw new Error('targetKey обязателен');
+    const maxManual = Number(input.maxManualDiscountPercent);
+    const maxTotal = input.maxTotalDiscountPercent !== undefined ? Number(input.maxTotalDiscountPercent) : 25;
+    if (!Number.isFinite(maxManual) || maxManual < 0 || maxManual > 100) {
+      throw new Error('maxManualDiscountPercent должен быть от 0 до 100');
+    }
+    if (!Number.isFinite(maxTotal) || maxTotal < 0 || maxTotal > 100) {
+      throw new Error('maxTotalDiscountPercent должен быть от 0 до 100');
+    }
+    await db.run(
+      `INSERT INTO discount_role_limits (
+        target_type, target_key, max_manual_discount_percent, max_total_discount_percent,
+        can_approve, can_unlock_order_discount, notes, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+      ON CONFLICT(target_type, target_key) DO UPDATE SET
+        max_manual_discount_percent = excluded.max_manual_discount_percent,
+        max_total_discount_percent = excluded.max_total_discount_percent,
+        can_approve = excluded.can_approve,
+        can_unlock_order_discount = excluded.can_unlock_order_discount,
+        notes = excluded.notes,
+        updated_at = datetime('now')`,
+      input.targetType,
+      targetKey,
+      round2(maxManual),
+      round2(maxTotal),
+      input.canApprove ? 1 : 0,
+      input.canUnlockOrderDiscount ? 1 : 0,
+      toStrOrNull(input.notes),
+    );
+    const row = await db.get<Record<string, unknown>>(
+      'SELECT * FROM discount_role_limits WHERE target_type = ? AND target_key = ?',
+      input.targetType,
+      targetKey,
+    );
+    if (!row) throw new Error('Не удалось сохранить лимит скидки');
+    return mapRoleLimitRow(row);
+  },
+
+  async deleteRoleLimit(db: Database, id: number): Promise<boolean> {
+    if (!(await dbTableExists(db, 'discount_role_limits'))) return false;
+    const res = await db.run('DELETE FROM discount_role_limits WHERE id = ?', id);
+    return Number(res.changes || 0) > 0;
+  },
+
+  async resolveEffectiveRoleLimit(
+    db: Database,
+    actor: { id?: number; role?: string },
+  ): Promise<EffectiveDiscountRoleLimit> {
+    const role = String(actor.role ?? '').trim() || 'user';
+    const isAdmin = role === 'admin';
+    if (!(await dbTableExists(db, 'discount_role_limits'))) {
+      return {
+        maxManualDiscountPercent: 25,
+        maxTotalDiscountPercent: 25,
+        canApprove: isAdmin,
+        canUnlockOrderDiscount: isAdmin,
+        matchedTargetType: 'fallback',
+        matchedTargetKey: role,
+      };
+    }
+
+    if (actor.id != null && Number.isInteger(actor.id) && actor.id > 0) {
+      const userRow = await db.get<Record<string, unknown>>(
+        "SELECT * FROM discount_role_limits WHERE target_type = 'user' AND target_key = ?",
+        String(actor.id),
+      );
+      if (userRow) {
+        const m = mapRoleLimitRow(userRow);
+        return {
+          maxManualDiscountPercent: m.maxManualDiscountPercent,
+          maxTotalDiscountPercent: m.maxTotalDiscountPercent,
+          canApprove: m.canApprove || isAdmin,
+          canUnlockOrderDiscount: m.canUnlockOrderDiscount || isAdmin,
+          matchedTargetType: 'user',
+          matchedTargetKey: m.targetKey,
+        };
+      }
+    }
+
+    const roleRow = await db.get<Record<string, unknown>>(
+      "SELECT * FROM discount_role_limits WHERE target_type = 'role' AND target_key = ?",
+      role,
+    );
+    if (roleRow) {
+      const m = mapRoleLimitRow(roleRow);
+      return {
+        maxManualDiscountPercent: m.maxManualDiscountPercent,
+        maxTotalDiscountPercent: m.maxTotalDiscountPercent,
+        canApprove: m.canApprove || isAdmin,
+        canUnlockOrderDiscount: m.canUnlockOrderDiscount || isAdmin,
+        matchedTargetType: 'role',
+        matchedTargetKey: m.targetKey,
+      };
+    }
+
+    if (isAdmin) {
+      return {
+        maxManualDiscountPercent: 25,
+        maxTotalDiscountPercent: 25,
+        canApprove: true,
+        canUnlockOrderDiscount: true,
+        matchedTargetType: 'fallback',
+        matchedTargetKey: 'admin',
+      };
+    }
+
+    return {
+      maxManualDiscountPercent: 5,
+      maxTotalDiscountPercent: 25,
+      canApprove: false,
+      canUnlockOrderDiscount: false,
+      matchedTargetType: 'fallback',
+      matchedTargetKey: role,
+    };
+  },
+
+  async findApproverUserIds(db: Database): Promise<number[]> {
+    if (!(await dbTableExists(db, 'users'))) return [];
+    const ids = new Set<number>();
+    const admins = await db.all<Array<{ id: number }>>(
+      "SELECT id FROM users WHERE role = 'admin'",
+    );
+    for (const row of admins || []) ids.add(Number(row.id));
+
+    if (await dbTableExists(db, 'discount_role_limits')) {
+      const approverLimits = await db.all<Array<{ target_type: string; target_key: string }>>(
+        'SELECT target_type, target_key FROM discount_role_limits WHERE can_approve = 1',
+      );
+      for (const lim of approverLimits || []) {
+        if (lim.target_type === 'user') {
+          const uid = Number(lim.target_key);
+          if (Number.isInteger(uid) && uid > 0) ids.add(uid);
+        } else if (lim.target_type === 'role') {
+          const byRole = await db.all<Array<{ id: number }>>(
+            'SELECT id FROM users WHERE role = ?',
+            lim.target_key,
+          );
+          for (const u of byRole || []) ids.add(Number(u.id));
+        }
+      }
+    }
+    return [...ids];
+  },
+
+  // ===== Approval Requests (Phase 3) =====
+  async listApprovalRequests(
+    db: Database,
+    filter?: {
+      status?: DiscountApprovalStatus;
+      orderId?: number;
+      requestedByUserId?: number;
+      limit?: number;
+    },
+  ): Promise<DiscountApprovalRequest[]> {
+    if (!(await dbTableExists(db, 'discount_approval_requests'))) return [];
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (filter?.status) {
+      where.push('r.status = ?');
+      params.push(filter.status);
+    }
+    if (filter?.orderId != null) {
+      where.push('r.order_id = ?');
+      params.push(filter.orderId);
+    }
+    if (filter?.requestedByUserId != null) {
+      where.push('r.requested_by_user_id = ?');
+      params.push(filter.requestedByUserId);
+    }
+    const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+    const limit = Math.max(1, Math.min(200, Number(filter?.limit ?? 100) || 100));
+    const orderCols = await dbTableColumns(db, 'orders');
+    const hasUsers = await dbTableExists(db, 'users');
+    const hasCustomers = await dbTableExists(db, 'customers');
+    const customerCols = hasCustomers ? await dbTableColumns(db, 'customers') : new Set<string>();
+    const custNameExpr = hasCustomers
+      ? customerCols.has('company_name')
+        ? "COALESCE(NULLIF(c.company_name, ''), TRIM(COALESCE(c.first_name, '') || ' ' || COALESCE(c.last_name, '')))"
+        : "TRIM(COALESCE(c.first_name, '') || ' ' || COALESCE(c.last_name, ''))"
+      : 'NULL';
+
+    const rows = await db.all<Array<Record<string, unknown>>>(
+      `SELECT r.*,
+              ${orderCols.has('number') ? 'o.number' : 'NULL'} AS order_number,
+              ${custNameExpr} AS customer_name,
+              ${hasUsers ? 'req_u.name' : 'NULL'} AS requested_by_name,
+              ${hasUsers ? 'app_u.name' : 'NULL'} AS approver_name
+       FROM discount_approval_requests r
+       LEFT JOIN orders o ON o.id = r.order_id
+       ${hasCustomers ? 'LEFT JOIN customers c ON c.id = r.customer_id' : ''}
+       ${hasUsers ? 'LEFT JOIN users req_u ON req_u.id = r.requested_by_user_id' : ''}
+       ${hasUsers ? 'LEFT JOIN users app_u ON app_u.id = r.approver_user_id' : ''}
+       ${whereSql}
+       ORDER BY CASE WHEN r.status = 'pending' THEN 0 ELSE 1 END, r.id DESC
+       LIMIT ?`,
+      [...params, limit],
+    );
+    return (rows || []).map(mapApprovalRow);
+  },
+
+  async getApprovalRequestById(db: Database, id: number): Promise<DiscountApprovalRequest | null> {
+    if (!(await dbTableExists(db, 'discount_approval_requests'))) return null;
+    const orderCols = await dbTableColumns(db, 'orders');
+    const hasUsers = await dbTableExists(db, 'users');
+    const hasCustomers = await dbTableExists(db, 'customers');
+    const customerCols = hasCustomers ? await dbTableColumns(db, 'customers') : new Set<string>();
+    const custNameExpr = hasCustomers
+      ? customerCols.has('company_name')
+        ? "COALESCE(NULLIF(c.company_name, ''), TRIM(COALESCE(c.first_name, '') || ' ' || COALESCE(c.last_name, '')))"
+        : "TRIM(COALESCE(c.first_name, '') || ' ' || COALESCE(c.last_name, ''))"
+      : 'NULL';
+
+    const row = await db.get<Record<string, unknown>>(
+      `SELECT r.*,
+              ${orderCols.has('number') ? 'o.number' : 'NULL'} AS order_number,
+              ${custNameExpr} AS customer_name,
+              ${hasUsers ? 'req_u.name' : 'NULL'} AS requested_by_name,
+              ${hasUsers ? 'app_u.name' : 'NULL'} AS approver_name
+       FROM discount_approval_requests r
+       LEFT JOIN orders o ON o.id = r.order_id
+       ${hasCustomers ? 'LEFT JOIN customers c ON c.id = r.customer_id' : ''}
+       ${hasUsers ? 'LEFT JOIN users req_u ON req_u.id = r.requested_by_user_id' : ''}
+       ${hasUsers ? 'LEFT JOIN users app_u ON app_u.id = r.approver_user_id' : ''}
+       WHERE r.id = ?`,
+      id,
+    );
+    return row ? mapApprovalRow(row) : null;
   },
 };

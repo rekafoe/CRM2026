@@ -814,6 +814,14 @@ export class OrderController {
       res.json(updated)
     } catch (error: any) {
       const msg = error?.message ?? ''
+      if (error?.code === 'DISCOUNT_LIMIT_EXCEEDED') {
+        res.status(403).json({
+          error: msg,
+          code: 'DISCOUNT_LIMIT_EXCEEDED',
+          limitPercent: error.limitPercent,
+        })
+        return
+      }
       const status = msg.includes('не найден')
         ? 404
         : msg.includes('зафиксирована')

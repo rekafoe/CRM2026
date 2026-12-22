@@ -287,10 +287,15 @@ export const OrderDetailSection: React.FC<OrderDetailSectionProps> = React.memo(
               : `Скидка ${percent}% применена`,
       });
     } catch (error: any) {
+      const apiErr = error?.response?.data;
+      const isLimit = apiErr?.code === 'DISCOUNT_LIMIT_EXCEEDED';
       addToast({
         type: 'error',
-        title: 'Ошибка',
-        message: error.message || (percent < 0 ? 'Не удалось применить наценку' : 'Не удалось применить скидку'),
+        title: isLimit ? 'Превышен лимит скидки' : 'Ошибка',
+        message:
+          apiErr?.error ||
+          error.message ||
+          (percent < 0 ? 'Не удалось применить наценку' : 'Не удалось применить скидку'),
       });
     }
   }, [selectedOrder.id, onLoadOrders, addToast]);

@@ -6,10 +6,14 @@ import {
   createLegalDiscountProfile,
   createLegalDiscountScale,
   createLegalPromoRule,
+  decideDiscountApprovalRequest,
+  deleteDiscountRoleLimit,
   deleteLegalCustomerGroup,
   deleteLegalDiscountProfile,
   deleteLegalDiscountScale,
   deleteLegalPromoRule,
+  getDiscountApprovalRequests,
+  getDiscountRoleLimits,
   getLegalCustomerGroups,
   getLegalDiscountAuditLog,
   getLegalDiscountProfiles,
@@ -21,10 +25,15 @@ import {
   updateLegalDiscountScale,
   updateLegalDiscountSettings,
   updateLegalPromoRule,
+  upsertDiscountRoleLimit,
   type LegalDiscountScalePayload,
   type LegalPromoRulePayload,
 } from '../../../../services/legalDiscountsApi';
 import type {
+  DiscountApprovalRequest,
+  DiscountApprovalStatus,
+  DiscountRoleLimit,
+  DiscountRoleLimitTargetType,
   LegalCustomerGroup,
   LegalDiscountAuditEntry,
   LegalDiscountGlobalSettings,
@@ -48,7 +57,15 @@ interface LegalDiscountsTabProps {
   onSuccess: (msg: string) => void;
 }
 
-type SubTab = 'settings' | 'scales' | 'groups' | 'promos' | 'audit';
+type SubTab = 'approvals' | 'limits' | 'settings' | 'scales' | 'groups' | 'promos' | 'audit';
+
+const APPROVAL_STATUS_LABELS: Record<DiscountApprovalStatus, string> = {
+  pending: 'Ожидает',
+  approved: 'Одобрена',
+  rejected: 'Отклонена',
+  cancelled: 'Отозвана',
+  expired: 'Истекла',
+};
 
 const PROMO_TYPE_LABELS: Record<PromoRuleType, string> = {
   prepayment: 'Предоплата',
@@ -71,6 +88,8 @@ const AUDIT_ENTITY_LABELS: Record<string, string> = {
   profile: 'Договор',
   contract_rule: 'Спецправило',
   promo_rule: 'Акция',
+  role_limit: 'Лимит роли',
+  approval_request: 'Согласование',
   order_discount_lock: 'Замок заказа',
 };
 
@@ -251,6 +270,19 @@ export const LegalDiscountsTab: React.FC<LegalDiscountsTabProps> = ({
   const [auditEntries, setAuditEntries] = useState<LegalDiscountAuditEntry[]>([]);
   const [auditFilter, setAuditFilter] = useState('');
   const [promoForm, setPromoForm] = useState<PromoFormState | null>(null);
+  const [approvals, setApprovals] = useState<DiscountApprovalRequest[]>([]);
+  const [approvalFilter, setApprovalFilter] = useState<'' | DiscountApprovalStatus>('pending');
+  const [approvalComments, setApprovalComments] = useState<Record<number, string>>({});
+  const [roleLimits, setRoleLimits] = useState<DiscountRoleLimit[]>([]);
+  const [limitForm, setLimitForm] = useState<{
+    targetType: DiscountRoleLimitTargetType;
+    targetKey: string;
+    maxManualDiscountPercent: string;
+    maxTotalDiscountPercent: string;
+    canApprove: boolean;
+    canUnlockOrderDiscount: boolean;
+    notes: string;
+  } | null>(null);
 
   const [scaleForm, setScaleForm] = useState<ScaleFormState | null>(null);
   const [groupForm, setGroupForm] = useState<{
@@ -272,20 +304,25 @@ export const LegalDiscountsTab: React.FC<LegalDiscountsTabProps> = ({
     try {
       setLoading(true);
       onError(null);
-      const [settingsRes, scalesRes, groupsRes, profilesRes, promosRes, auditRes] = await Promise.all([
-        getLegalDiscountSettings(),
-        getLegalDiscountScales(),
-        getLegalCustomerGroups(),
-        getLegalDiscountProfiles(),
-        getLegalPromoRules(),
-        getLegalDiscountAuditLog({ limit: 100 }),
-      ]);
+      const [settingsRes, scalesRes, groupsRes, profilesRes, promosRes, auditRes, approvalsRes, limitsRes] =
+        await Promise.all([
+          getLegalDiscountSettings(),
+          getLegalDiscountScales(),
+          getLegalCustomerGroups(),
+          getLegalDiscountProfiles(),
+          getLegalPromoRules(),
+          getLegalDiscountAuditLog({ limit: 100 }),
+          getDiscountApprovalRequests({ limit: 100 }),
+          getDiscountRoleLimits(),
+        ]);
       setSettings(settingsRes.data);
       setScales(scalesRes.data);
       setGroups(groupsRes.data);
       setGroupProfiles(profilesRes.data.filter((p) => p.legalGroupId != null && p.customerId == null));
       setPromos(promosRes.data);
       setAuditEntries(auditRes.data);
+      setApprovals(approvalsRes.data);
+      setRoleLimits(limitsRes.data);
     } catch (err) {
       onError(await getApiErrorMessage(err, 'Не удалось загрузить настройки скидок юрлиц'));
     } finally {
@@ -614,6 +651,76 @@ export const LegalDiscountsTab: React.FC<LegalDiscountsTabProps> = ({
     [auditEntries, auditFilter],
   );
 
+  const pendingApprovalsCount = useMemo(
+    () => approvals.filter((a) => a.status === 'pending').length,
+    [approvals],
+  );
+
+  const filteredApprovals = useMemo(
+    () => (approvalFilter ? approvals.filter((a) => a.status === approvalFilter) : approvals),
+    [approvals, approvalFilter],
+  );
+
+  const handleDecideApproval = async (req: DiscountApprovalRequest, decision: 'approved' | 'rejected') => {
+    try {
+      setBusy(true);
+      onError(null);
+      await decideDiscountApprovalRequest(req.id, {
+        decision,
+        comment: approvalComments[req.id]?.trim() || undefined,
+      });
+      await loadAll();
+      onSuccess(
+        decision === 'approved'
+          ? `Заявка #${req.id} одобрена (${req.requestedDiscountPercent}%)`
+          : `Заявка #${req.id} отклонена`,
+      );
+    } catch (err) {
+      onError(await getApiErrorMessage(err, 'Не удалось обработать заявку'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveRoleLimit = async () => {
+    if (!limitForm) return;
+    try {
+      setBusy(true);
+      onError(null);
+      await upsertDiscountRoleLimit({
+        targetType: limitForm.targetType,
+        targetKey: limitForm.targetKey.trim(),
+        maxManualDiscountPercent: Number(limitForm.maxManualDiscountPercent.replace(',', '.')) || 0,
+        maxTotalDiscountPercent: Number(limitForm.maxTotalDiscountPercent.replace(',', '.')) || 25,
+        canApprove: limitForm.canApprove,
+        canUnlockOrderDiscount: limitForm.canUnlockOrderDiscount,
+        notes: limitForm.notes.trim() || null,
+      });
+      setLimitForm(null);
+      await loadAll();
+      onSuccess('Лимит скидок сохранён');
+    } catch (err) {
+      onError(await getApiErrorMessage(err, 'Не удалось сохранить лимит скидок'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteRoleLimit = async (lim: DiscountRoleLimit) => {
+    if (!window.confirm(`Удалить лимит для ${lim.targetType}:${lim.targetKey}?`)) return;
+    try {
+      setBusy(true);
+      onError(null);
+      await deleteDiscountRoleLimit(lim.id);
+      await loadAll();
+      onSuccess('Лимит удалён');
+    } catch (err) {
+      onError(await getApiErrorMessage(err, 'Не удалось удалить лимит'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (loading) {
     return <LoadingState message="Загрузка системы скидок юрлиц..." />;
   }
@@ -626,6 +733,13 @@ export const LegalDiscountsTab: React.FC<LegalDiscountsTabProps> = ({
       </div>
 
       <div className="legal-discounts-tab__subtabs">
+        <button
+          type="button"
+          className={`legal-discounts-tab__chip ${subTab === 'approvals' ? 'legal-discounts-tab__chip--active' : ''}`}
+          onClick={() => setSubTab('approvals')}
+        >
+          Согласования{pendingApprovalsCount > 0 ? ` (${pendingApprovalsCount})` : ''}
+        </button>
         <button
           type="button"
           className={`legal-discounts-tab__chip ${subTab === 'scales' ? 'legal-discounts-tab__chip--active' : ''}`}
@@ -649,6 +763,13 @@ export const LegalDiscountsTab: React.FC<LegalDiscountsTabProps> = ({
         </button>
         <button
           type="button"
+          className={`legal-discounts-tab__chip ${subTab === 'limits' ? 'legal-discounts-tab__chip--active' : ''}`}
+          onClick={() => setSubTab('limits')}
+        >
+          Лимиты ролей ({roleLimits.length})
+        </button>
+        <button
+          type="button"
           className={`legal-discounts-tab__chip ${subTab === 'settings' ? 'legal-discounts-tab__chip--active' : ''}`}
           onClick={() => setSubTab('settings')}
         >
@@ -662,6 +783,271 @@ export const LegalDiscountsTab: React.FC<LegalDiscountsTabProps> = ({
           Аудит ({auditEntries.length})
         </button>
       </div>
+
+      {subTab === 'approvals' && (
+        <div className="legal-discounts-tab__list">
+          <div className="legal-discounts-tab__card-header">
+            <select
+              className="form-control"
+              style={{ width: 200 }}
+              value={approvalFilter}
+              onChange={(e) => setApprovalFilter(e.target.value as '' | DiscountApprovalStatus)}
+            >
+              <option value="pending">Ожидают решения</option>
+              <option value="">Все заявки</option>
+              <option value="approved">Одобренные</option>
+              <option value="rejected">Отклонённые</option>
+              <option value="cancelled">Отозванные</option>
+            </select>
+            <Button variant="secondary" size="sm" onClick={() => void loadAll()}>
+              Обновить
+            </Button>
+          </div>
+
+          {filteredApprovals.length === 0 ? (
+            <EmptyState
+              icon=""
+              title="Заявок на согласование нет"
+              description="Когда менеджер запросит скидку выше своего лимита, заявка появится здесь"
+            />
+          ) : (
+            filteredApprovals.map((req) => (
+              <div key={req.id} className="legal-discounts-tab__card">
+                <div className="legal-discounts-tab__card-header">
+                  <div className="legal-discounts-tab__card-title">
+                    <span>
+                      Заказ {req.orderNumber || `#${req.orderId}`} — запрос {req.requestedDiscountPercent}%
+                    </span>
+                    <span
+                      className={`legal-discounts-tab__badge ${
+                        req.status === 'approved'
+                          ? 'legal-discounts-tab__badge--active'
+                          : req.status === 'pending'
+                            ? 'legal-discounts-tab__badge--default'
+                            : 'legal-discounts-tab__badge--inactive'
+                      }`}
+                    >
+                      {APPROVAL_STATUS_LABELS[req.status] ?? req.status}
+                    </span>
+                  </div>
+                  <span className="legal-discounts-tab__hint">
+                    ~{req.estimatedDiscountAmount.toFixed(2)} BYN от {req.orderSubtotal.toFixed(2)} BYN
+                  </span>
+                </div>
+                <p className="legal-discounts-tab__hint">
+                  Клиент: <strong>{req.customerName || '—'}</strong> · Инициатор:{' '}
+                  <strong>{req.requestedByName || `#${req.requestedByUserId}`}</strong> · Причина:{' '}
+                  <strong>{req.reason}</strong>
+                </p>
+                {req.decisionComment && (
+                  <p className="legal-discounts-tab__hint">
+                    Комментарий ({req.approverName || 'руководитель'}): {req.decisionComment}
+                  </p>
+                )}
+                {req.status === 'pending' && isAdmin && (
+                  <div className="legal-discounts-tab__actions">
+                    <input
+                      className="form-control"
+                      style={{ flex: '1 1 220px' }}
+                      placeholder="Комментарий к решению (опционально)"
+                      value={approvalComments[req.id] ?? ''}
+                      onChange={(e) =>
+                        setApprovalComments((prev) => ({ ...prev, [req.id]: e.target.value }))
+                      }
+                    />
+                    <Button
+                      variant="success"
+                      size="sm"
+                      loading={busy}
+                      onClick={() => handleDecideApproval(req, 'approved')}
+                    >
+                      Одобрить
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      loading={busy}
+                      onClick={() => handleDecideApproval(req, 'rejected')}
+                    >
+                      Отклонить
+                    </Button>
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {subTab === 'limits' && (
+        <div className="legal-discounts-tab__list">
+          {isAdmin && !limitForm && (
+            <div className="legal-discounts-tab__actions">
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() =>
+                  setLimitForm({
+                    targetType: 'role',
+                    targetKey: 'manager',
+                    maxManualDiscountPercent: '10',
+                    maxTotalDiscountPercent: '25',
+                    canApprove: false,
+                    canUnlockOrderDiscount: false,
+                    notes: '',
+                  })
+                }
+              >
+                + Добавить / изменить лимит
+              </Button>
+            </div>
+          )}
+
+          {limitForm && (
+            <div className="legal-discounts-tab__card">
+              <div className="legal-discounts-tab__card-header">
+                <h4 className="legal-discounts-tab__card-title">Настройка лимита скидок</h4>
+                <div className="legal-discounts-tab__actions">
+                  <Button variant="success" size="sm" loading={busy} onClick={handleSaveRoleLimit}>
+                    Сохранить
+                  </Button>
+                  <Button variant="secondary" size="sm" onClick={() => setLimitForm(null)}>
+                    Отмена
+                  </Button>
+                </div>
+              </div>
+              <div className="legal-discounts-tab__grid">
+                <FormField label="Тип цели">
+                  <select
+                    className="form-control"
+                    value={limitForm.targetType}
+                    onChange={(e) =>
+                      setLimitForm((p) =>
+                        p ? { ...p, targetType: e.target.value as DiscountRoleLimitTargetType } : p,
+                      )
+                    }
+                  >
+                    <option value="role">Роль</option>
+                    <option value="user">ID пользователя</option>
+                  </select>
+                </FormField>
+                <FormField label={limitForm.targetType === 'role' ? 'Роль (admin / manager / user)' : 'ID пользователя'}>
+                  <input
+                    className="form-control"
+                    value={limitForm.targetKey}
+                    onChange={(e) => setLimitForm((p) => (p ? { ...p, targetKey: e.target.value } : p))}
+                  />
+                </FormField>
+                <FormField label="Макс. ручная скидка, %">
+                  <input
+                    type="number"
+                    className="form-control"
+                    min={0}
+                    max={100}
+                    value={limitForm.maxManualDiscountPercent}
+                    onChange={(e) =>
+                      setLimitForm((p) => (p ? { ...p, maxManualDiscountPercent: e.target.value } : p))
+                    }
+                  />
+                </FormField>
+                <FormField label="Макс. итоговая скидка, %">
+                  <input
+                    type="number"
+                    className="form-control"
+                    min={0}
+                    max={100}
+                    value={limitForm.maxTotalDiscountPercent}
+                    onChange={(e) =>
+                      setLimitForm((p) => (p ? { ...p, maxTotalDiscountPercent: e.target.value } : p))
+                    }
+                  />
+                </FormField>
+              </div>
+              <div className="legal-discounts-tab__actions">
+                <label className="legal-discounts-tab__checkbox">
+                  <input
+                    type="checkbox"
+                    checked={limitForm.canApprove}
+                    onChange={(e) => setLimitForm((p) => (p ? { ...p, canApprove: e.target.checked } : p))}
+                  />
+                  Может согласовывать заявки
+                </label>
+                <label className="legal-discounts-tab__checkbox">
+                  <input
+                    type="checkbox"
+                    checked={limitForm.canUnlockOrderDiscount}
+                    onChange={(e) =>
+                      setLimitForm((p) => (p ? { ...p, canUnlockOrderDiscount: e.target.checked } : p))
+                    }
+                  />
+                  Может снимать замок скидки
+                </label>
+              </div>
+            </div>
+          )}
+
+          <div className="legal-discounts-tab__card">
+            <table className="legal-discounts-tab__tiers-table">
+              <thead>
+                <tr>
+                  <th>Тип</th>
+                  <th>Ключ</th>
+                  <th>Ручная скидка до</th>
+                  <th>Итого до</th>
+                  <th>Согласование</th>
+                  <th>Снятие замка</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {roleLimits.map((lim) => (
+                  <tr key={lim.id}>
+                    <td>{lim.targetType === 'role' ? 'Роль' : 'Пользователь'}</td>
+                    <td>
+                      <strong>{lim.targetKey}</strong>
+                    </td>
+                    <td>{lim.maxManualDiscountPercent}%</td>
+                    <td>{lim.maxTotalDiscountPercent}%</td>
+                    <td>{lim.canApprove ? 'Да' : 'Нет'}</td>
+                    <td>{lim.canUnlockOrderDiscount ? 'Да' : 'Нет'}</td>
+                    <td>
+                      {isAdmin && (
+                        <div className="legal-discounts-tab__actions">
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            onClick={() =>
+                              setLimitForm({
+                                targetType: lim.targetType,
+                                targetKey: lim.targetKey,
+                                maxManualDiscountPercent: String(lim.maxManualDiscountPercent),
+                                maxTotalDiscountPercent: String(lim.maxTotalDiscountPercent),
+                                canApprove: lim.canApprove,
+                                canUnlockOrderDiscount: lim.canUnlockOrderDiscount,
+                                notes: lim.notes ?? '',
+                              })
+                            }
+                          >
+                            Изменить
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            loading={busy}
+                            onClick={() => handleDeleteRoleLimit(lim)}
+                          >
+                            Удалить
+                          </Button>
+                        </div>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
 
       {subTab === 'settings' && (
         <div className="legal-discounts-tab__card">
