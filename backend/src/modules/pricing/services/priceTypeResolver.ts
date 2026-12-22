@@ -16,15 +16,53 @@ function cleanKeys(raw: unknown): string[] {
   const out: string[] = [];
   for (const item of raw) {
     if (typeof item === 'string' || typeof item === 'number') {
-      const k = String(item).trim();
+      const k = String(item).trim().toLowerCase();
       if (k) out.push(k);
     } else if (item && typeof item === 'object') {
       const obj = item as { key?: unknown; id?: unknown; value?: unknown };
-      const k = String(obj.key ?? obj.id ?? obj.value ?? '').trim();
+      const k = String(obj.key ?? obj.id ?? obj.value ?? '').trim().toLowerCase();
       if (k) out.push(k);
     }
   }
   return out;
+}
+
+function parseJsonObjectSafe(raw: unknown): Record<string, any> | null {
+  if (!raw) return null;
+  if (typeof raw === 'object' && !Array.isArray(raw)) return raw as Record<string, any>;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as Record<string, any>)
+        : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Достаёт product-level список allowed_price_types из constraints (включая overrides)
+ * или legacy simplified.allowed_price_types.
+ */
+export function extractProductAllowedPriceTypes(
+  constraintsRaw: unknown,
+  simplifiedRaw?: unknown
+): string[] {
+  const constraints = parseJsonObjectSafe(constraintsRaw);
+  const fromConstraints = cleanKeys(constraints?.allowed_price_types);
+  if (fromConstraints.length > 0) return [...new Set(fromConstraints)];
+
+  const fromOverrides = cleanKeys(constraints?.overrides?.allowed_price_types);
+  if (fromOverrides.length > 0) return [...new Set(fromOverrides)];
+
+  const simplified = parseJsonObjectSafe(simplifiedRaw);
+  const fromSimplified = cleanKeys(simplified?.allowed_price_types);
+  if (fromSimplified.length > 0) return [...new Set(fromSimplified)];
+
+  return [];
 }
 
 /**
@@ -58,6 +96,7 @@ export function isPriceTypeVisibleForContext(
 /**
  * Возвращает разрешённые ключи price_types для продукта/подтипа в заданном контексте.
  * - Берёт видимые ключи каталога (в порядке sortOrder).
+ * - Сравнение ключей регистронезависимое, возвращаются канонические ключи из каталога.
  * - Если productAllowed не пуст — пересекает с видимыми ключами, сохраняя порядок productAllowed.
  * - Если subtypeAllowed не пуст — пересекает результат с subtypeAllowed.
  * - Если оба пусты — возвращает все видимые ключи каталога для данного канала.
@@ -75,24 +114,34 @@ export function resolveAllowedPriceTypeKeys(params: {
     customerType: params.customerType,
     includeLegalOnly: params.includeLegalOnly,
   };
-  const visibleCatalogKeys = params.catalog
-    .filter((pt) => isPriceTypeVisibleForContext(pt, ctx))
-    .map((pt) => pt.key);
-  const visibleSet = new Set(visibleCatalogKeys);
+  const visibleCatalog = params.catalog.filter((pt) => isPriceTypeVisibleForContext(pt, ctx));
+  const canonicalByLower = new Map<string, string>();
+  const visibleCatalogKeys: string[] = [];
+  for (const pt of visibleCatalog) {
+    const lower = pt.key.trim().toLowerCase();
+    if (!canonicalByLower.has(lower)) {
+      canonicalByLower.set(lower, pt.key);
+      visibleCatalogKeys.push(pt.key);
+    }
+  }
 
   const productKeys = cleanKeys(params.productAllowed);
   const subtypeKeys = cleanKeys(params.subtypeAllowed);
 
   let result: string[];
   if (productKeys.length > 0) {
-    result = productKeys.filter((k) => visibleSet.has(k));
+    result = [];
+    for (const k of productKeys) {
+      const canonical = canonicalByLower.get(k);
+      if (canonical) result.push(canonical);
+    }
   } else {
     result = visibleCatalogKeys;
   }
 
   if (subtypeKeys.length > 0) {
     const subSet = new Set(subtypeKeys);
-    result = result.filter((k) => subSet.has(k));
+    result = result.filter((k) => subSet.has(k.trim().toLowerCase()));
   }
 
   return [...new Set(result)];

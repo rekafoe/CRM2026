@@ -1,6 +1,16 @@
 import { getDb } from '../../db'
 import { UnifiedPricingService } from '../pricing/services/unifiedPricingService'
 import { PriceTypeService } from '../pricing/services/priceTypeService'
+import {
+  extractProductAllowedPriceTypes,
+  isPriceTypeVisibleForContext,
+  resolveAllowedPriceTypeKeys,
+} from '../pricing/services/priceTypeResolver'
+import type {
+  PriceTypeChannel,
+  PriceTypeCustomerType,
+  PriceTypeDTO,
+} from '../pricing/dtos/priceType.dto'
 import { PricingServiceRepository } from '../pricing/repositories/serviceRepository'
 import {
   collectMaterialIdsFromSimplified,
@@ -16,6 +26,30 @@ export interface GeminiFunctionDeclaration {
   name: string
   description: string
   parameters: Record<string, unknown>
+}
+
+export interface CrmToolExecutionContext {
+  mode?: 'manager' | 'client'
+  channel?: PriceTypeChannel
+  customerType?: PriceTypeCustomerType
+  includeLegalOnly?: boolean
+}
+
+interface ResolvedToolContext {
+  mode: 'manager' | 'client'
+  channel: PriceTypeChannel
+  customerType?: PriceTypeCustomerType
+  includeLegalOnly: boolean
+}
+
+function resolveToolContext(ctx?: CrmToolExecutionContext): ResolvedToolContext {
+  const mode: 'manager' | 'client' = ctx?.mode === 'client' ? 'client' : 'manager'
+  const channel: PriceTypeChannel = ctx?.channel ?? (mode === 'client' ? 'website' : 'crm')
+  const customerType: PriceTypeCustomerType | undefined =
+    ctx?.customerType ?? (mode === 'client' ? 'individual' : undefined)
+  const includeLegalOnly =
+    ctx?.includeLegalOnly ?? (mode === 'manager' && customerType !== 'individual')
+  return { mode, channel, customerType, includeLegalOnly }
 }
 
 export const CRM_TOOL_DECLARATIONS: GeminiFunctionDeclaration[] = [
@@ -55,7 +89,7 @@ export const CRM_TOOL_DECLARATIONS: GeminiFunctionDeclaration[] = [
   {
     name: 'list_price_types',
     description:
-      'Получить список всех активных типов цен (например: standard, online, urgent, promo, special) с множителями и сроками производства в днях.',
+      'Получить список активных типов цен с множителями, сроками готовности (slaLabel, slaLabelCrm, slaLabelWebsite), флагами isUrgent, legalOnly, showOnWebsite и политикой скидок юрлиц legalDiscountPolicy (с учётом текущего канала).',
     parameters: {
       type: 'OBJECT',
       properties: {},
@@ -64,7 +98,7 @@ export const CRM_TOOL_DECLARATIONS: GeminiFunctionDeclaration[] = [
   {
     name: 'calculate_price_matrix',
     description:
-      'Рассчитать точную цену продукта через официальный калькулятор CRM (UnifiedPricingService) сразу по нескольким типам цен (или по всем активным). Всегда используй этот инструмент для любых цифр цены — никогда не выдумывай цены самостоятельно.',
+      'Рассчитать точную цену продукта через официальный калькулятор CRM (UnifiedPricingService) по разрешённым для текущего канала типам цен. В режиме MANAGER возвращает все разрешённые тарифы CRM, в режиме CLIENT — только до 2 публичных тарифов сайта (без legalOnly). Всегда используй этот инструмент для любых цифр цены — никогда не выдумывай цены самостоятельно.',
     parameters: {
       type: 'OBJECT',
       properties: {
@@ -85,7 +119,7 @@ export const CRM_TOOL_DECLARATIONS: GeminiFunctionDeclaration[] = [
           type: 'ARRAY',
           items: { type: 'STRING' },
           description:
-            'Ключи типов цен для расчёта (например ["online", "standard", "urgent"]). Если не передано — считаются все активные типы цен.',
+            'Опциональный фильтр ключей типов цен (например ["online", "standard", "urgent"]). Если у продукта задан allowed_price_types, используется именно он (пересечённый с каналом).',
         },
       },
       required: ['productId', 'quantity'],
@@ -233,38 +267,105 @@ function parseJsonSafe(raw: unknown): any {
   return null
 }
 
-function normalizeAllowedPriceTypes(raw: unknown): string[] | null {
-  if (!Array.isArray(raw)) return null
-  const list = [...new Set(raw.map((k) => String(k ?? '').trim().toLowerCase()).filter(Boolean))]
-  return list.length > 0 ? list : null
-}
-
-/**
- * Достаёт разрешённые типы цен продукта/подтипа из product_template_configs:
- * 1) simplified.typeConfigs[typeId].allowed_price_types
- * 2) simplified.allowed_price_types
- * 3) constraints.allowed_price_types
- */
-function resolveAllowedPriceTypes(
-  configData: any,
-  constraintsRaw: unknown,
-  typeId?: unknown,
-): string[] | null {
-  const simplified = configData?.simplified ?? null
-  if (simplified && typeId != null && simplified.typeConfigs) {
-    const tc = simplified.typeConfigs[String(typeId)]
-    const fromType = normalizeAllowedPriceTypes(tc?.allowed_price_types)
-    if (fromType) return fromType
+function getEffectiveMultiplier(
+  pt: PriceTypeDTO,
+  productMultipliers?: Record<string, number> | null,
+): { multiplier: number; isOverride: boolean } {
+  if (productMultipliers && typeof productMultipliers === 'object') {
+    const lowerKey = pt.key.trim().toLowerCase()
+    for (const [k, rawVal] of Object.entries(productMultipliers)) {
+      if (k.trim().toLowerCase() === lowerKey) {
+        const num = Number(rawVal)
+        if (Number.isFinite(num) && num > 0) {
+          return { multiplier: num, isOverride: true }
+        }
+      }
+    }
   }
-  const fromSimplified = normalizeAllowedPriceTypes(simplified?.allowed_price_types)
-  if (fromSimplified) return fromSimplified
-  const constraints = parseJsonSafe(constraintsRaw)
-  const fromConstraints = normalizeAllowedPriceTypes(constraints?.allowed_price_types)
-  if (fromConstraints) return fromConstraints
-  return null
+  return { multiplier: pt.multiplier, isOverride: false }
 }
 
-async function execGetProductSchema(args: Record<string, unknown>) {
+function getChannelSlaLabel(pt: PriceTypeDTO, channel: PriceTypeChannel): string | null {
+  if (channel === 'website' || channel === 'mini_app') {
+    return pt.slaLabelWebsite ?? pt.slaLabelCrm ?? null
+  }
+  return pt.slaLabelCrm ?? pt.slaLabelWebsite ?? null
+}
+
+function formatPriceTypeMeta(
+  pt: PriceTypeDTO,
+  ctx: ResolvedToolContext,
+  productMultipliers?: Record<string, number> | null,
+) {
+  const { multiplier, isOverride } = getEffectiveMultiplier(pt, productMultipliers)
+  const slaLabel = getChannelSlaLabel(pt, ctx.channel)
+  return {
+    key: pt.key,
+    name: pt.name,
+    multiplier,
+    ...(isOverride ? { globalMultiplier: pt.multiplier, isProductMultiplierOverride: true } : {}),
+    productionDays: pt.productionDays,
+    ...(slaLabel ? { slaLabel } : {}),
+    slaLabelCrm: pt.slaLabelCrm ?? null,
+    slaLabelWebsite: pt.slaLabelWebsite ?? null,
+    isUrgent: pt.isUrgent,
+    applyTarget: pt.applyTarget,
+    legalDiscountPolicy: pt.legalDiscountPolicy,
+    showInCrm: pt.showInCrm,
+    showOnWebsite: pt.showOnWebsite,
+    showInMiniapp: pt.showInMiniapp,
+    legalOnly: pt.legalOnly,
+    description: pt.description,
+  }
+}
+
+export function selectClientQuotes<T extends {
+  priceTypeKey: string
+  finalPrice?: unknown
+  isUrgent?: boolean
+  showOnWebsite?: boolean
+  legalOnly?: boolean
+}>(quotes: T[]): Array<T & { role: 'base_fast' | 'promo_online' }> {
+  const websiteSafe = quotes.filter(
+    (q) =>
+      typeof q.finalPrice === 'number' &&
+      Number.isFinite(q.finalPrice) &&
+      q.showOnWebsite !== false &&
+      q.legalOnly !== true,
+  )
+  if (websiteSafe.length === 0) return []
+  if (websiteSafe.length === 1) {
+    const only = websiteSafe[0]
+    const role = only.priceTypeKey.toLowerCase() === 'standard' || only.isUrgent
+      ? 'base_fast'
+      : 'promo_online'
+    return [{ ...only, role }]
+  }
+
+  // Как на сайте printcore.by:
+  // 1) Базовая/срочная цена: standard (0% скидки, на сайте «1–3 ч»), иначе urgent, иначе максимальная цена
+  const fastQuote =
+    websiteSafe.find((q) => q.priceTypeKey.toLowerCase() === 'standard') ??
+    websiteSafe.find((q) => q.isUrgent === true) ??
+    websiteSafe.reduce((a, b) => (Number(a.finalPrice) >= Number(b.finalPrice) ? a : b))
+
+  // 2) Самая выгодная промо-цена среди оставшихся публичных тарифов
+  const promoCandidates = websiteSafe.filter(
+    (q) => q.priceTypeKey.toLowerCase() !== fastQuote.priceTypeKey.toLowerCase(),
+  )
+  if (promoCandidates.length === 0) {
+    return [{ ...fastQuote, role: 'base_fast' }]
+  }
+  const cheapestQuote = promoCandidates.reduce((a, b) =>
+    Number(a.finalPrice) <= Number(b.finalPrice) ? a : b,
+  )
+  return [
+    { ...fastQuote, role: 'base_fast' },
+    { ...cheapestQuote, role: 'promo_online' },
+  ]
+}
+
+async function execGetProductSchema(args: Record<string, unknown>, ctx: ResolvedToolContext) {
   const productId = Number(args.productId)
   if (!Number.isInteger(productId) || productId <= 0) {
     return { error: 'Некорректный productId' }
@@ -394,26 +495,54 @@ async function execGetProductSchema(args: Record<string, unknown>) {
       : undefined,
   })
 
+  const priceTypes = await PriceTypeService.list(true)
+  const productAllowedRaw = extractProductAllowedPriceTypes(templateRow?.constraints, simplified)
+  const productAllowedPriceTypes = resolveAllowedPriceTypeKeys({
+    catalog: priceTypes,
+    productAllowed: productAllowedRaw,
+    channel: ctx.channel,
+    customerType: ctx.customerType,
+    includeLegalOnly: ctx.includeLegalOnly,
+  })
+  const productMultipliers =
+    simplified?.price_type_multipliers && typeof simplified.price_type_multipliers === 'object'
+      ? (simplified.price_type_multipliers as Record<string, number>)
+      : null
+
   let simplifiedSummary: Record<string, unknown> | null = null
   if (simplified) {
     const types = Array.isArray(simplified.types)
-      ? simplified.types.map((t: any) => ({
-          type_id: t.id,
-          name: t.name,
-          allowed_price_types: normalizeAllowedPriceTypes(
-            simplified.typeConfigs?.[String(t.id)]?.allowed_price_types,
-          ) ?? undefined,
-          plotter_enabled: simplified.typeConfigs?.[String(t.id)]?.plotter?.enabled === true,
-          sizes: Array.isArray(simplified.typeConfigs?.[String(t.id)]?.sizes)
-            ? simplified.typeConfigs[String(t.id)].sizes.map(summarizeSize)
-            : [],
-        }))
+      ? simplified.types.map((t: any) => {
+          const subtypeRaw = simplified.typeConfigs?.[String(t.id)]?.allowed_price_types
+          const subtypeAllowed = Array.isArray(subtypeRaw)
+            ? resolveAllowedPriceTypeKeys({
+                catalog: priceTypes,
+                productAllowed: productAllowedRaw,
+                subtypeAllowed: subtypeRaw,
+                channel: ctx.channel,
+                customerType: ctx.customerType,
+                includeLegalOnly: ctx.includeLegalOnly,
+              })
+            : undefined
+          return {
+            type_id: t.id,
+            name: t.name,
+            allowed_price_types: subtypeAllowed,
+            plotter_enabled: simplified.typeConfigs?.[String(t.id)]?.plotter?.enabled === true,
+            sizes: Array.isArray(simplified.typeConfigs?.[String(t.id)]?.sizes)
+              ? simplified.typeConfigs[String(t.id)].sizes.map(summarizeSize)
+              : [],
+          }
+        })
       : undefined
 
     simplifiedSummary = {
       types,
       sizes: Array.isArray(simplified.sizes) ? simplified.sizes.map(summarizeSize) : undefined,
       multi_page: simplified.pages ? { min: simplified.pages.min, max: simplified.pages.max, step: simplified.pages.step } : undefined,
+      ...(productMultipliers && Object.keys(productMultipliers).length > 0
+        ? { price_type_multipliers: productMultipliers }
+        : {}),
     }
   }
 
@@ -423,11 +552,10 @@ async function execGetProductSchema(args: Record<string, unknown>) {
     [productId],
   )
 
-  const priceTypes = await PriceTypeService.list(true)
-  const productAllowedPriceTypes = resolveAllowedPriceTypes(configData, templateRow?.constraints)
-  const filteredActivePriceTypes = productAllowedPriceTypes
-    ? priceTypes.filter((pt) => productAllowedPriceTypes.includes(pt.key.toLowerCase()))
-    : priceTypes
+  const allowedLowerSet = new Set(productAllowedPriceTypes.map((k) => k.toLowerCase()))
+  const filteredActivePriceTypes = priceTypes.filter((pt) =>
+    allowedLowerSet.has(pt.key.toLowerCase()),
+  )
 
   return {
     product: {
@@ -437,7 +565,8 @@ async function execGetProductSchema(args: Record<string, unknown>) {
       calculator_type: product.calculator_type,
       description: product.description,
     },
-    allowed_price_types: productAllowedPriceTypes ?? undefined,
+    channel: ctx.channel,
+    allowed_price_types: productAllowedPriceTypes,
     simplified: simplifiedSummary,
     materials: Array.from(materialsMap.values()).slice(0, 80),
     finishingServices: servicesSummary,
@@ -450,30 +579,28 @@ async function execGetProductSchema(args: Record<string, unknown>) {
       min: p.min_value,
       max: p.max_value,
     })),
-    activePriceTypes: (filteredActivePriceTypes.length > 0 ? filteredActivePriceTypes : priceTypes).map((pt) => ({
-      key: pt.key,
-      name: pt.name,
-      multiplier: pt.multiplier,
-      productionDays: pt.productionDays,
-      description: pt.description,
-    })),
+    activePriceTypes: filteredActivePriceTypes.map((pt) =>
+      formatPriceTypeMeta(pt, ctx, productMultipliers),
+    ),
   }
 }
 
-async function execListPriceTypes() {
+async function execListPriceTypes(ctx: ResolvedToolContext) {
   const list = await PriceTypeService.list(true)
+  const visible = list.filter((pt) =>
+    isPriceTypeVisibleForContext(pt, {
+      channel: ctx.channel,
+      customerType: ctx.customerType,
+      includeLegalOnly: ctx.includeLegalOnly,
+    }),
+  )
   return {
-    priceTypes: list.map((pt) => ({
-      key: pt.key,
-      name: pt.name,
-      multiplier: pt.multiplier,
-      productionDays: pt.productionDays,
-      description: pt.description,
-    })),
+    channel: ctx.channel,
+    priceTypes: visible.map((pt) => formatPriceTypeMeta(pt, ctx)),
   }
 }
 
-async function execCalculatePriceMatrix(args: Record<string, unknown>) {
+async function execCalculatePriceMatrix(args: Record<string, unknown>, ctx: ResolvedToolContext) {
   const productId = Number(args.productId)
   const quantity = Number(args.quantity)
   if (!Number.isInteger(productId) || productId <= 0) {
@@ -489,9 +616,12 @@ async function execCalculatePriceMatrix(args: Record<string, unknown>) {
       : {}
 
   const activePriceTypes = await PriceTypeService.list(true)
+  const catalogByLower = new Map(activePriceTypes.map((pt) => [pt.key.toLowerCase(), pt]))
 
-  // Читаем allowed_price_types именно этого продукта/подтипа из CRM, чтобы отдавать клиенту только разрешённые цены
-  let allowedPriceTypes: string[] | null = null
+  // Читаем allowed_price_types и price_type_multipliers продукта/подтипа через единый PriceTypeResolver
+  let productAllowedRaw: string[] = []
+  let subtypeAllowedRaw: string[] | null = null
+  let productMultipliers: Record<string, number> | null = null
   try {
     const db = await getDb()
     const tpl = await db.get<any>(
@@ -503,12 +633,23 @@ async function execCalculatePriceMatrix(args: Record<string, unknown>) {
     if (tpl) {
       const parsedCfg = parseJsonSafe(tpl.config_data)
       const normCfg = parsedCfg ? normalizeConfigDataForPersistence(parsedCfg) : null
+      const simplified = normCfg?.simplified ?? null
+      if (simplified?.price_type_multipliers && typeof simplified.price_type_multipliers === 'object') {
+        productMultipliers = simplified.price_type_multipliers as Record<string, number>
+      }
+      productAllowedRaw = extractProductAllowedPriceTypes(tpl.constraints, simplified)
+
       let effectiveTypeId = (baseConfig as any).type_id ?? (baseConfig as any).typeId
       // Если модель не передала type_id, но у продукта всего 1 подтип — берём его автоматически
-      if (effectiveTypeId == null && Array.isArray(normCfg?.simplified?.types) && normCfg.simplified.types.length === 1) {
-        effectiveTypeId = normCfg.simplified.types[0]?.id
+      if (effectiveTypeId == null && Array.isArray(simplified?.types) && simplified.types.length === 1) {
+        effectiveTypeId = simplified.types[0]?.id
       }
-      allowedPriceTypes = resolveAllowedPriceTypes(normCfg, tpl.constraints, effectiveTypeId)
+      if (effectiveTypeId != null && simplified?.typeConfigs) {
+        const rawSub = simplified.typeConfigs[String(effectiveTypeId)]?.allowed_price_types
+        if (Array.isArray(rawSub)) {
+          subtypeAllowedRaw = rawSub
+        }
+      }
     }
   } catch (err) {
     logger.warn('Failed to resolve allowed_price_types for calculate_price_matrix', {
@@ -517,29 +658,73 @@ async function execCalculatePriceMatrix(args: Record<string, unknown>) {
     })
   }
 
-  // Когда у продукта/подтипа задан allowed_price_types — ВСЕГДА считаем ровно его,
-  // чтобы модель не могла случайно запросить только ['standard', 'online'] и потерять 'special'/'promo'.
-  const requestedKeys = Array.isArray(args.priceTypes) && args.priceTypes.length > 0
-    ? args.priceTypes.map((k) => String(k).trim().toLowerCase()).filter(Boolean)
-    : activePriceTypes.map((pt) => pt.key)
+  const resolvedAllowedKeys = resolveAllowedPriceTypeKeys({
+    catalog: activePriceTypes,
+    productAllowed: productAllowedRaw,
+    subtypeAllowed: subtypeAllowedRaw,
+    channel: ctx.channel,
+    customerType: ctx.customerType,
+    includeLegalOnly: ctx.includeLegalOnly,
+  })
+  const resolvedAllowedLower = new Set(resolvedAllowedKeys.map((k) => k.toLowerCase()))
 
-  const effectiveKeys = allowedPriceTypes ?? requestedKeys
+  const hasExplicitProductPool = productAllowedRaw.length > 0 || (subtypeAllowedRaw != null && subtypeAllowedRaw.length > 0)
+  let effectiveKeys: string[]
+  if (hasExplicitProductPool) {
+    // Когда у продукта/подтипа задан allowed_price_types — ВСЕГДА считаем ровно его (в рамках канала),
+    // чтобы модель не могла случайно потерять 'special'/'promo' или запросить скрытый/legal_only тариф.
+    effectiveKeys = resolvedAllowedKeys
+  } else if (Array.isArray(args.priceTypes) && args.priceTypes.length > 0) {
+    const requestedFiltered = args.priceTypes
+      .map((k) => String(k).trim().toLowerCase())
+      .filter((k) => k && resolvedAllowedLower.has(k))
+      .map((k) => catalogByLower.get(k)?.key ?? k)
+    effectiveKeys = requestedFiltered.length > 0 ? [...new Set(requestedFiltered)] : resolvedAllowedKeys
+  } else {
+    effectiveKeys = resolvedAllowedKeys
+  }
 
-  const selectedTypes = effectiveKeys
-    .map((key) => activePriceTypes.find((pt) => pt.key.toLowerCase() === key) ?? {
-      key,
-      name: key,
-      multiplier: 1,
-      productionDays: 3,
-      description: null,
-    })
+  const selectedTypes: PriceTypeDTO[] = effectiveKeys
+    .map((key) => catalogByLower.get(key.toLowerCase()))
+    .filter((pt): pt is PriceTypeDTO => Boolean(pt))
 
   if (selectedTypes.length === 0) {
-    selectedTypes.push({ key: 'standard', name: 'Стандарт', multiplier: 1, productionDays: 3, description: null })
+    return {
+      productId,
+      quantity,
+      channel: ctx.channel,
+      allowed_price_types: resolvedAllowedKeys,
+      configurationUsed: baseConfig,
+      tariffGuide: {
+        rule:
+          ctx.mode === 'client'
+            ? 'Для этого продукта нет публично доступных тарифов на сайте. Не выдумывай цену — уточни детали и передай расчёт менеджеру.'
+            : 'Для выбранного контекста не найдено активных тарифов в справочнике price_types.',
+      },
+      quotes: [],
+    }
   }
 
   const quotes: Array<Record<string, unknown>> = []
-  for (const pt of selectedTypes.slice(0, 8)) {
+  for (const pt of selectedTypes.slice(0, 12)) {
+    const { multiplier, isOverride } = getEffectiveMultiplier(pt, productMultipliers)
+    const slaLabel = getChannelSlaLabel(pt, ctx.channel)
+    const metaFields = {
+      priceTypeKey: pt.key,
+      priceTypeName: pt.name,
+      multiplier,
+      ...(isOverride ? { globalMultiplier: pt.multiplier, isProductMultiplierOverride: true } : {}),
+      productionDays: pt.productionDays,
+      ...(slaLabel ? { slaLabel } : {}),
+      slaLabelCrm: pt.slaLabelCrm ?? null,
+      slaLabelWebsite: pt.slaLabelWebsite ?? null,
+      isUrgent: pt.isUrgent,
+      applyTarget: pt.applyTarget,
+      legalDiscountPolicy: pt.legalDiscountPolicy,
+      showInCrm: pt.showInCrm,
+      showOnWebsite: pt.showOnWebsite,
+      legalOnly: pt.legalOnly,
+    }
     try {
       const cfg = {
         ...baseConfig,
@@ -549,9 +734,7 @@ async function execCalculatePriceMatrix(args: Record<string, unknown>) {
       }
       const res = await UnifiedPricingService.calculatePrice(productId, cfg, quantity)
       quotes.push({
-        priceTypeKey: pt.key,
-        priceTypeName: pt.name,
-        productionDays: pt.productionDays,
+        ...metaFields,
         productName: res.productName,
         quantity: res.quantity,
         finalPrice: res.finalPrice,
@@ -578,37 +761,36 @@ async function execCalculatePriceMatrix(args: Record<string, unknown>) {
       })
     } catch (err) {
       quotes.push({
-        priceTypeKey: pt.key,
-        priceTypeName: pt.name,
+        ...metaFields,
         error: err instanceof Error ? err.message : 'Ошибка расчёта',
       })
     }
   }
 
-  const validQuotes = quotes.filter((q) => typeof q.finalPrice === 'number' && Number.isFinite(q.finalPrice))
-  let finalQuotes = quotes
-  if (validQuotes.length > 2) {
-    // Как на сайте printcore.by: оставляем РОВНО 2 цены:
-    // 1) Срочная/базовая (standard или urgent)
-    // 2) Самая выгодная промо-цена (min finalPrice — автоматически берёт special/promo вместо online)
-    const fastQuote =
-      validQuotes.find((q) => q.priceTypeKey === 'standard') ??
-      validQuotes.find((q) => q.priceTypeKey === 'urgent') ??
-      validQuotes.reduce((a, b) => (Number(a.finalPrice) >= Number(b.finalPrice) ? a : b))
-    const promoCandidates = validQuotes.filter((q) => q.priceTypeKey !== fastQuote.priceTypeKey)
-    const cheapestQuote = promoCandidates.reduce((a, b) =>
-      Number(a.finalPrice) <= Number(b.finalPrice) ? a : b,
-    )
-    finalQuotes = [fastQuote, cheapestQuote]
-  }
+  const finalQuotes =
+    ctx.mode === 'client'
+      ? selectClientQuotes(
+          quotes as Array<{
+            priceTypeKey: string
+            finalPrice?: unknown
+            isUrgent?: boolean
+            showOnWebsite?: boolean
+            legalOnly?: boolean
+          }>,
+        )
+      : quotes
 
   return {
     productId,
     quantity,
-    allowed_price_types: allowedPriceTypes ?? undefined,
+    channel: ctx.channel,
+    allowed_price_types: resolvedAllowedKeys,
     configurationUsed: baseConfig,
     tariffGuide: {
-      rule: 'Показывай клиенту ТОЛЬКО цены из массива quotes (ровно 2 цены как на сайте printcore.by: срочная/базовая и самая выгодная через сайт printcore.by до 48 ч). Переписывай finalPrice точно без округлений и НЕ добавляй других тарифов.',
+      rule:
+        ctx.mode === 'client'
+          ? 'Показывай клиенту ТОЛЬКО цены из массива quotes (только публичные тарифы сайта, без B2B/legalOnly: role="base_fast" — базовая/срочная цена, role="promo_online" — самая выгодная через сайт printcore.by). Срок бери из slaLabel, finalPrice переписывай точно без округлений.'
+          : 'В режиме MANAGER возвращены ВСЕ разрешённые для CRM тарифы (включая legalOnly при наличии). Указывай сроки по slaLabelCrm / slaLabelWebsite, отмечай legalOnly и legalDiscountPolicy.',
     },
     quotes: finalQuotes,
   }
@@ -708,11 +890,13 @@ async function execSearchKnowledgeBase(args: Record<string, unknown>) {
 export async function executeCrmTool(
   name: string,
   rawArgs: unknown,
+  ctx?: CrmToolExecutionContext,
 ): Promise<{ ok: boolean; result: unknown; summary: string }> {
   const args =
     rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)
       ? (rawArgs as Record<string, unknown>)
       : {}
+  const resolvedCtx = resolveToolContext(ctx)
 
   try {
     switch (name) {
@@ -721,7 +905,7 @@ export async function executeCrmTool(
         return { ok: true, result: res, summary: `Найдено продуктов: ${res.totalMatched}` }
       }
       case 'get_product_schema': {
-        const res = await execGetProductSchema(args)
+        const res = await execGetProductSchema(args, resolvedCtx)
         const ok = !('error' in res)
         return {
           ok,
@@ -730,11 +914,11 @@ export async function executeCrmTool(
         }
       }
       case 'list_price_types': {
-        const res = await execListPriceTypes()
+        const res = await execListPriceTypes(resolvedCtx)
         return { ok: true, result: res, summary: `Типов цен: ${res.priceTypes.length}` }
       }
       case 'calculate_price_matrix': {
-        const res = await execCalculatePriceMatrix(args)
+        const res = await execCalculatePriceMatrix(args, resolvedCtx)
         const ok = !('error' in res)
         const quotesCount = Array.isArray((res as any).quotes) ? (res as any).quotes.length : 0
         return {
