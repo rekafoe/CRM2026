@@ -67,15 +67,6 @@ function channelMark(chat: OperatorConversation): string {
   return 'Сайт';
 }
 
-function queueSubtitle(chat: OperatorConversation): string {
-  if (chat.channel === 'staff') return 'Команда';
-  if (chat.channel === 'telegram') {
-    const label = chat.telegramAccountLabel || 'Telegram';
-    return chat.orderRef ? `${label} · ${chat.orderRef}` : label;
-  }
-  return `${chat.topicLabel}${chat.orderRef ? ` · ${chat.orderRef}` : ''}`;
-}
-
 function assignment(chat: OperatorConversation): { text: string; tone: string } {
   if (chat.channel === 'staff') {
     if (chat.operatorUnread > 0) return { text: 'Новое', tone: '' };
@@ -134,6 +125,8 @@ export const ChatsPage: React.FC = () => {
   const [inserted, setInserted] = useState<string | null>(null);
   const [transferTo, setTransferTo] = useState<number | ''>('');
   const [loading, setLoading] = useState(true);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [scriptsOpen, setScriptsOpen] = useState(false);
@@ -162,6 +155,10 @@ export const ChatsPage: React.FC = () => {
   } | null>(null);
   const logRef = useRef<HTMLDivElement>(null);
   const sendingRef = useRef(false);
+  const inFlightListRef = useRef(false);
+  const inFlightDetailRef = useRef(false);
+  const detailReqSeqRef = useRef(0);
+  const lastSelectedIdRef = useRef<string | null>(null);
 
   const isAdmin = me?.role === 'admin';
   const isCustomerMode = mode === 'site' || mode === 'telegram';
@@ -169,6 +166,8 @@ export const ChatsPage: React.FC = () => {
 
   const loadList = useCallback(async (silent = false) => {
     if (mode === 'instagram') return;
+    if (silent && inFlightListRef.current) return;
+    inFlightListRef.current = true;
     try {
       const conversations = mode === 'team'
         ? (await supportChatsApi.listStaff()).conversations
@@ -188,13 +187,19 @@ export const ChatsPage: React.FC = () => {
     } catch (cause) {
       if (!silent) setError(cause instanceof Error ? cause.message : 'Не удалось загрузить чаты');
     } finally {
+      inFlightListRef.current = false;
       if (!silent) setLoading(false);
     }
   }, [filter, mode]);
 
-  const loadDetail = useCallback(async (id: string) => {
+  const loadDetail = useCallback(async (id: string, silent = false) => {
+    if (silent && inFlightDetailRef.current) return;
+    const seq = ++detailReqSeqRef.current;
+    inFlightDetailRef.current = true;
+    if (!silent) setDetailLoading(true);
     try {
       const data = await supportChatsApi.detail(id);
+      if (seq !== detailReqSeqRef.current) return;
       setMessages(data.messages);
       setConversations((current) => {
         const exists = current.some((item) => item.id === data.conversation.id);
@@ -205,7 +210,11 @@ export const ChatsPage: React.FC = () => {
       });
       setError(null);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : 'Не удалось открыть чат');
+      if (seq !== detailReqSeqRef.current) return;
+      if (!silent) setError(cause instanceof Error ? cause.message : 'Не удалось открыть чат');
+    } finally {
+      inFlightDetailRef.current = false;
+      if (seq === detailReqSeqRef.current) setDetailLoading(false);
     }
   }, []);
 
@@ -298,29 +307,58 @@ export const ChatsPage: React.FC = () => {
     setAiDraftMeta(null);
     setLastAiDraftText(null);
     if (!selectedId) {
+      lastSelectedIdRef.current = null;
       setMessages([]);
+      setDetailLoading(false);
       return;
     }
-    setDraft('');
-    setInserted(null);
-    setCloseArmed(false);
-    void loadDetail(selectedId);
+    const switched = lastSelectedIdRef.current !== selectedId;
+    lastSelectedIdRef.current = selectedId;
+    if (switched) {
+      setMessages([]);
+      setDraft('');
+      setInserted(null);
+      setCloseArmed(false);
+    }
+    void loadDetail(selectedId, !switched);
   }, [loadDetail, mode, selectedId]);
 
   useEffect(() => {
     const node = logRef.current;
+    if (!node) return;
+    const distanceFromBottom = node.scrollHeight - node.scrollTop - node.clientHeight;
+    if (distanceFromBottom < 140) {
+      node.scrollTop = node.scrollHeight;
+    }
+  }, [messages.length]);
+
+  useEffect(() => {
+    const node = logRef.current;
     if (node) node.scrollTop = node.scrollHeight;
-  }, [messages.length, selectedId]);
+  }, [selectedId]);
 
   useEffect(() => {
     if (mode === 'instagram') return;
-    const timer = window.setInterval(() => {
+    const tick = () => {
       if (document.visibilityState !== 'visible') return;
       void loadList(true);
-      if (selectedId) void loadDetail(selectedId);
-    }, 8000);
-    return () => window.clearInterval(timer);
+      if (selectedId) void loadDetail(selectedId, true);
+    };
+    const timer = window.setInterval(tick, 8000);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', tick);
+    };
   }, [loadDetail, loadList, mode, selectedId]);
+
+  const handleManualRefresh = () => {
+    if (mode === 'instagram' || refreshing) return;
+    setRefreshing(true);
+    const jobs: Array<Promise<unknown>> = [loadList(true)];
+    if (selectedId) jobs.push(loadDetail(selectedId, true));
+    void Promise.allSettled(jobs).finally(() => setRefreshing(false));
+  };
 
   const run = async (action: () => Promise<void>) => {
     setBusy(true);
@@ -615,6 +653,18 @@ export const ChatsPage: React.FC = () => {
               {scriptsOpen ? 'К переписке' : 'Скрипты'}
             </button>
           )}
+          {mode !== 'instagram' && (
+            <button
+              type="button"
+              className="ig-btn"
+              onClick={handleManualRefresh}
+              disabled={refreshing}
+              title="Обновить список и текущую переписку"
+            >
+              <AppIcon name="refresh" size="xs" />
+              {refreshing ? 'Обновление...' : 'Обновить'}
+            </button>
+          )}
           {mode === 'instagram' && isAdmin && igControls ? (
             <div className="ig-header-actions">
               <button
@@ -697,11 +747,35 @@ export const ChatsPage: React.FC = () => {
           </div>
           )}
           <div className="chats-rows">
-            {loading && <p className="chats-empty">Загрузка чатов</p>}
+            {loading && Array.from({ length: 6 }).map((_, idx) => (
+              <div key={`skel-${idx}`} className="chats-skel-row" aria-hidden="true">
+                <div className="chats-skel chats-skel-ava" />
+                <div className="chats-skel-body">
+                  <div className="chats-skel chats-skel-line" />
+                  <div className="chats-skel chats-skel-line short" />
+                  <div className="chats-skel chats-skel-line wide" />
+                </div>
+              </div>
+            ))}
             {!loading && conversations.length === 0 && (
-              <p className="chats-empty">В этом списке чатов пока нет.</p>
+              <div className="chats-empty-box">
+                <strong>
+                  {mode === 'telegram'
+                    ? 'В Telegram пока тихо'
+                    : mode === 'team'
+                      ? 'Нет переписок с командой'
+                      : 'Чатов пока нет'}
+                </strong>
+                <p>
+                  {mode === 'telegram'
+                    ? 'Новые сообщения с подключённых аккаунтов появятся здесь автоматически.'
+                    : mode === 'team'
+                      ? 'Выберите коллегу выше, чтобы начать диалог.'
+                      : 'В выбранном фильтре пока нет обращений.'}
+                </p>
+              </div>
             )}
-            {conversations.map((chat) => {
+            {!loading && conversations.map((chat) => {
               const label = assignment(chat);
               const open = chat.id === selectedId;
               return (
@@ -713,7 +787,19 @@ export const ChatsPage: React.FC = () => {
                         <span className="chats-name">{chat.customerName}</span>
                         <span className="chats-time">{formatListTime(chat.lastMessageAt)}</span>
                       </span>
-                      <span className="chats-sub">{queueSubtitle(chat)}</span>
+                      <span className="chats-sub">
+                        {chat.channel === 'telegram' && (
+                          <span className="chats-channel-pill is-tg">{chat.telegramAccountLabel || 'Telegram'}</span>
+                        )}
+                        {chat.channel === 'website' && (
+                          <span className="chats-channel-pill is-site">Сайт</span>
+                        )}
+                        {chat.channel === 'telegram'
+                          ? (chat.orderRef || '')
+                          : chat.channel === 'staff'
+                            ? 'Команда'
+                            : `${chat.topicLabel}${chat.orderRef ? ` · ${chat.orderRef}` : ''}`}
+                      </span>
                       <span className="chats-preview">{chat.lastMessagePreview || (chat.channel === 'staff' ? 'Диалог открыт' : 'Новое обращение')}</span>
                       <span className="chats-foot">
                         <span className={`chats-state ${label.tone}`}>{label.text}</span>
@@ -847,18 +933,39 @@ export const ChatsPage: React.FC = () => {
                 <div className="chats-owner">{selected.channel === 'staff' ? 'Пишете' : 'Ведёт'}<strong>{selected.channel === 'staff' ? selected.customerName : (selected.assignedUserId ? (selected.assignedUserName || 'вы') : 'ещё никто')}</strong></div>
               </header>
               <div className="chats-log" ref={logRef}>
-                {messages.map((message) => (
-                  <article key={message.id} className={`chats-msg ${message.direction === 'out' ? 'out' : 'in'}`}>
-                    <p className="chats-who-line">{
-                      selected.channel === 'staff'
-                        ? (message.direction === 'out' ? (me?.name || 'Вы') : (message.operatorName || selected.customerName))
-                        : (message.direction === 'out' ? (message.operatorName || 'Сотрудник') : 'Клиент')
-                    }</p>
-                    <div className="chats-bubble"><p>{message.text}</p></div>
-                    <p className="chats-stamp">{formatStamp(message.createdAt)}</p>
-                  </article>
-                ))}
-                {messages.length === 0 && <p className="chats-empty">Сообщений пока нет.</p>}
+                {detailLoading && messages.length === 0 ? (
+                  <>
+                    <div className="chats-skel-msg" aria-hidden="true">
+                      <div className="chats-skel chats-skel-bubble" />
+                    </div>
+                    <div className="chats-skel-msg out" aria-hidden="true">
+                      <div className="chats-skel chats-skel-bubble short" />
+                    </div>
+                    <div className="chats-skel-msg" aria-hidden="true">
+                      <div className="chats-skel chats-skel-bubble tall" />
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    {messages.map((message) => (
+                      <article key={message.id} className={`chats-msg ${message.direction === 'out' ? 'out' : 'in'}`}>
+                        <p className="chats-who-line">{
+                          selected.channel === 'staff'
+                            ? (message.direction === 'out' ? (me?.name || 'Вы') : (message.operatorName || selected.customerName))
+                            : (message.direction === 'out' ? (message.operatorName || 'Сотрудник') : 'Клиент')
+                        }</p>
+                        <div className="chats-bubble"><p>{message.text}</p></div>
+                        <p className="chats-stamp">{formatStamp(message.createdAt)}</p>
+                      </article>
+                    ))}
+                    {messages.length === 0 && (
+                      <div className="chats-empty-box">
+                        <strong>Сообщений пока нет</strong>
+                        <p>Напишите ответ ниже — он сразу отобразится в диалоге.</p>
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
               {selected.status === 'closed' ? (
                 <div className="chats-closed">Чат закрыт. Если клиент напишет снова, он вернётся в открытые.</div>

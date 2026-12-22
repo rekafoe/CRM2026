@@ -53,6 +53,17 @@ function formatUserName(user: Api.User | null | undefined, fallbackId: string): 
   return `Telegram ${fallbackId}`
 }
 
+const workerMetrics = {
+  startedAt: Date.now(),
+  forwarded: 0,
+  failed: 0,
+  lastEventAt: null as string | null,
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
 async function forwardEventToCrm(payload: {
   accountKey: string
   accountLabel: string
@@ -68,33 +79,57 @@ async function forwardEventToCrm(payload: {
     return
   }
 
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 10_000)
+  const maxAttempts = 3
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 10_000)
 
-  try {
-    const response = await fetch(CRM_WEBHOOK_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Internal-Secret': INTERNAL_SECRET,
-      },
-      body: JSON.stringify(payload),
-      signal: controller.signal,
-    })
+    try {
+      const response = await fetch(CRM_WEBHOOK_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Internal-Secret': INTERNAL_SECRET,
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      })
 
-    if (!response.ok) {
+      if (response.ok) {
+        workerMetrics.forwarded += 1
+        workerMetrics.lastEventAt = new Date().toISOString()
+        console.log(
+          `[${payload.accountKey}] Forwarded ${payload.direction} message from chat ${payload.chatId} -> CRM ${response.status}`,
+        )
+        return
+      }
+
       const body = await response.text().catch(() => '')
-      console.error(`[worker] CRM webhook returned ${response.status}: ${body.slice(0, 300)}`)
-      return
+      // Do not retry 4xx config/auth errors
+      if (response.status >= 400 && response.status < 500) {
+        workerMetrics.failed += 1
+        console.error(`[worker] CRM webhook returned ${response.status}: ${body.slice(0, 300)}`)
+        return
+      }
+
+      console.warn(
+        `[worker] CRM webhook ${response.status} (attempt ${attempt}/${maxAttempts}): ${body.slice(0, 200)}`,
+      )
+    } catch (error) {
+      console.warn(`[worker] Forward failed (attempt ${attempt}/${maxAttempts}):`, error)
+    } finally {
+      clearTimeout(timer)
     }
-    console.log(
-      `[${payload.accountKey}] Forwarded ${payload.direction} message from chat ${payload.chatId} -> CRM ${response.status}`,
-    )
-  } catch (error) {
-    console.error('[worker] Failed to forward message to CRM:', error)
-  } finally {
-    clearTimeout(timer)
+
+    if (attempt < maxAttempts) {
+      await sleep(1000 * Math.pow(2, attempt - 1))
+    }
   }
+
+  workerMetrics.failed += 1
+  console.error(
+    `[${payload.accountKey}] Dropping ${payload.direction} message from chat ${payload.chatId} after ${maxAttempts} failed attempts`,
+  )
 }
 
 function attachMessageListener(account: ActiveAccount): void {
@@ -224,10 +259,19 @@ async function main() {
     const status = Array.from(registry.values()).map((acc) => ({
       accountKey: acc.config.accountKey,
       label: acc.config.label,
-      connected: acc.connected && acc.client.connected,
+      connected: Boolean(acc.connected && acc.client.connected),
       meUsername: acc.meUsername,
     }))
-    res.json({ ok: true, accounts: status })
+    res.json({
+      ok: true,
+      uptimeSec: Math.round((Date.now() - workerMetrics.startedAt) / 1000),
+      metrics: {
+        forwarded: workerMetrics.forwarded,
+        failed: workerMetrics.failed,
+        lastEventAt: workerMetrics.lastEventAt,
+      },
+      accounts: status,
+    })
   })
 
   app.post('/send', async (req: Request, res: Response) => {
@@ -266,11 +310,39 @@ async function main() {
     }
   })
 
-  app.listen(PORT, '0.0.0.0', () => {
+  if (CRM_WEBHOOK_URL && !CRM_WEBHOOK_URL.includes('/telegram-mtproto/events')) {
+    console.warn(
+      `[worker] Warning: CRM_WEBHOOK_URL usually ends with /api/webhooks/telegram-mtproto/events (got: ${CRM_WEBHOOK_URL})`,
+    )
+  }
+
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(
       `[worker] Listening on :${PORT} (accounts: ${registry.size}/${accounts.length}, webhook=${CRM_WEBHOOK_URL || 'NOT SET'}, secret=${INTERNAL_SECRET ? 'set' : 'NOT SET'})`,
     )
   })
+
+  let shuttingDown = false
+  const shutdown = async (signal: string) => {
+    if (shuttingDown) return
+    shuttingDown = true
+    console.log(`[worker] Received ${signal}, disconnecting Telegram clients...`)
+    server.close()
+    await Promise.allSettled(
+      Array.from(registry.values()).map(async (acc) => {
+        try {
+          await acc.client.disconnect()
+          console.log(`[${acc.config.accountKey}] Disconnected cleanly`)
+        } catch (error) {
+          console.warn(`[${acc.config.accountKey}] Disconnect error:`, error)
+        }
+      }),
+    )
+    process.exit(0)
+  }
+
+  process.on('SIGTERM', () => { void shutdown('SIGTERM') })
+  process.on('SIGINT', () => { void shutdown('SIGINT') })
 }
 
 void main()
