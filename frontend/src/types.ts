@@ -175,6 +175,12 @@ export interface Order {
   prepaymentUpdatedAt?: string | null;
   /** Скидка на заказ (%): 0, 5, 10, 15, 20, 25 */
   discount_percent?: number;
+  /** Источник скидки: none | auto_legal | manual | approved_override */
+  discount_source?: 'none' | 'auto_legal' | 'manual' | 'approved_override';
+  /** Зафиксирована ли скидка (после выпуска документа или завершения заказа) */
+  discount_locked?: number | boolean;
+  /** Расшифровка расчёта авто-скидки юрлица (JSON) */
+  discount_breakdown_json?: string | null;
   /** Списанные клиентские бонусы, BYN */
   bonus_spent?: number;
   bonusSpent?: number;

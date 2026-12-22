@@ -28,9 +28,7 @@ export const useCalculatorLogic = () => {
           magnetic: specs.magnetic
         },
         qty: specs.quantity,
-        priceType: specs.priceType === 'standard' ? 'online' : 
-                   specs.priceType === 'urgent' ? 'rush' : 
-                   specs.priceType as 'online' | 'promo' | 'rush',
+        priceType: specs.priceType as any,
         customerType: specs.customerType
       });
 
@@ -172,8 +170,10 @@ export const useCalculatorLogic = () => {
     return icons[productType] || '';
   }, []);
 
-  // Получение цвета статуса
-  const getStatusColor = useCallback((priceType: string): string => {
+  // Получение цвета статуса (с приоритетом справочника price_types)
+  const getStatusColor = useCallback((priceType: string, catalog?: Array<{ key: string; color?: string | null }>): string => {
+    const fromCatalog = catalog?.find((pt) => pt.key === priceType)?.color;
+    if (fromCatalog) return fromCatalog;
     const colors: Record<string, string> = {
       'standard': '#1976d2',
       'urgent': '#ff9800',
@@ -184,8 +184,10 @@ export const useCalculatorLogic = () => {
     return colors[priceType] || '#1976d2';
   }, []);
 
-  // Получение названия статуса
-  const getStatusName = useCallback((priceType: string): string => {
+  // Получение названия статуса (с приоритетом справочника price_types)
+  const getStatusName = useCallback((priceType: string, catalog?: Array<{ key: string; name: string }>): string => {
+    const fromCatalog = catalog?.find((pt) => pt.key === priceType)?.name;
+    if (fromCatalog) return fromCatalog;
     const names: Record<string, string> = {
       'standard': 'Стандарт',
       'urgent': 'Срочно',
@@ -193,7 +195,7 @@ export const useCalculatorLogic = () => {
       'promo': 'Промо',
       'special': 'Спец.предложение',
     };
-    return names[priceType] || 'Стандарт';
+    return names[priceType] || priceType || 'Стандарт';
   }, []);
 
   // Проверка возможности расчета

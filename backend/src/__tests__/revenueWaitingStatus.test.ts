@@ -27,7 +27,7 @@ describe('revenueOrdersCondition', () => {
     const waiting = await db.get<{ id: number }>(`SELECT id FROM order_statuses WHERE name = 'Ожидает' LIMIT 1`)
     const issued = await db.get<{ id: number }>(`SELECT id FROM order_statuses WHERE name = 'Оформлен' LIMIT 1`)
     const done = await db.get<{ id: number }>(`SELECT id FROM order_statuses WHERE name = 'Завершён' LIMIT 1`)
-    if (!waiting?.id || !issued?.id || !done?.id) throw new Error('Не удалось создать статусы')
+    if (waiting?.id == null || issued?.id == null || done?.id == null) throw new Error('Не удалось создать статусы')
 
     const insert = async (number: string, statusId: number) => {
       const order = await db.run(

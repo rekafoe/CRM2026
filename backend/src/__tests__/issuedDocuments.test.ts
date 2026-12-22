@@ -58,11 +58,18 @@ describe('issued documents', () => {
   beforeEach(async () => {
     db = await open({ filename: ':memory:', driver: sqlite3.Database })
     await db.exec(`
+      CREATE TABLE users (
+        id INTEGER PRIMARY KEY,
+        name TEXT,
+        name_genitive TEXT,
+        signing_basis TEXT
+      );
       CREATE TABLE organizations (id INTEGER PRIMARY KEY, name TEXT, unp TEXT);
       CREATE TABLE customers (
         id INTEGER PRIMARY KEY,
         type TEXT,
         company_name TEXT,
+        manager_user_id INTEGER,
         created_at TEXT,
         updated_at TEXT
       );

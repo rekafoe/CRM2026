@@ -37,6 +37,7 @@ import { CustomerDetailOrdersPanel } from './customerDetail/CustomerDetailOrders
 import { CustomerDetailAllOrdersPanel } from './customerDetail/CustomerDetailAllOrdersPanel';
 import { CustomerDetailProjectsPanel } from './customerDetail/CustomerDetailProjectsPanel';
 import { CustomerBonusesCard } from '../../customers/CustomerBonusesCard';
+import { CustomerLegalDiscountsCard } from '../../customers/CustomerLegalDiscountsCard';
 import {
   emptyLegalForm,
   legalFormFromCustomer,
@@ -1003,7 +1004,12 @@ export const CustomerDetailView: React.FC<{
       key: 'orders',
       label: customer.type === 'legal' ? 'Заказы и документы' : 'Заказы',
     },
-    ...(customer.type === 'legal' ? [{ key: 'allOrders' as const, label: 'Все заказы' }] : [{ key: 'bonuses' as const, label: 'Бонусы' }]),
+    ...(customer.type === 'legal'
+      ? [
+          { key: 'allOrders' as const, label: 'Все заказы' },
+          { key: 'discounts' as const, label: 'Скидки и условия' },
+        ]
+      : [{ key: 'bonuses' as const, label: 'Бонусы' }]),
     { key: 'projects', label: 'Макеты' },
   ];
   const visibleTabs = tabItems;
@@ -1107,6 +1113,13 @@ export const CustomerDetailView: React.FC<{
               orders={orders}
               ordersLoading={ordersLoading}
               onDocumentGenerated={() => setLegalDocsRefresh((n) => n + 1)}
+            />
+          )}
+          {activeTab === 'discounts' && customer.type === 'legal' && (
+            <CustomerLegalDiscountsCard
+              customerId={customer.id}
+              customer={customer}
+              onCustomerUpdated={(updated) => setCustomer(updated)}
             />
           )}
           {activeTab === 'bonuses' && customer.type !== 'legal' && (

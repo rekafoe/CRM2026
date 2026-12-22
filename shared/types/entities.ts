@@ -91,6 +91,8 @@ export interface Customer {
   authority_basis?: string;
   /** Пользователь CRM, который ведёт этого клиента и подписывает его документы. */
   manager_user_id?: number | null;
+  /** Группа компаний (холдинг) для скидок юрлиц. */
+  legal_group_id?: number | null;
   manager_name?: string | null;
   manager_name_genitive?: string | null;
   manager_signing_basis?: string | null;

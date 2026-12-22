@@ -2,6 +2,10 @@ import { api, apiClient } from '../../api/client';
 import {
   PricingService,
   PriceType,
+  PriceTypeApplyTarget,
+  PriceTypeChannel,
+  PriceTypeCustomerType,
+  PriceTypeLegalDiscountPolicy,
   ServiceCategory,
   ServiceVolumeTier,
   ServiceVolumeTierPayload,
@@ -364,17 +368,70 @@ export async function quoteBindingService(payload: BindingQuotePayload): Promise
 }
 
 // --- Типы цен (price types) ---
+export interface PriceTypeQueryFilter {
+  channel?: PriceTypeChannel;
+  customerType?: PriceTypeCustomerType;
+  includeLegalOnly?: boolean;
+}
+
+export interface PriceTypeMutationPayload {
+  name?: string;
+  multiplier?: number;
+  productionDays?: number;
+  description?: string | null;
+  sortOrder?: number;
+  isActive?: boolean;
+  showInCrm?: boolean;
+  showOnWebsite?: boolean;
+  showInMiniapp?: boolean;
+  legalOnly?: boolean;
+  applyTarget?: PriceTypeApplyTarget;
+  legalDiscountPolicy?: PriceTypeLegalDiscountPolicy;
+  isUrgent?: boolean;
+  slaCrmHours?: number | null;
+  slaWebsiteHours?: number | null;
+  slaLabelCrm?: string | null;
+  slaLabelWebsite?: string | null;
+  color?: string | null;
+}
+
 const PRICE_TYPES_CACHE_TTL_MS = 60_000;
 const priceTypesCache = new Map<string, { data: PriceType[]; ts: number }>();
 const priceTypesInFlight = new Map<string, Promise<PriceType[]>>();
+const priceTypeCacheListeners = new Set<() => void>();
+
+export function onPriceTypesMutated(listener: () => void): () => void {
+  priceTypeCacheListeners.add(listener);
+  return () => {
+    priceTypeCacheListeners.delete(listener);
+  };
+}
 
 export function invalidatePriceTypesCache(): void {
   priceTypesCache.clear();
   priceTypesInFlight.clear();
 }
 
-export async function getPriceTypes(activeOnly = false): Promise<PriceType[]> {
-  const key = activeOnly ? 'active' : 'all';
+function notifyPriceTypesMutated() {
+  invalidatePriceTypesCache();
+  priceTypeCacheListeners.forEach((fn) => fn());
+}
+
+export async function getPriceTypes(
+  activeOnly = false,
+  filters?: PriceTypeQueryFilter
+): Promise<PriceType[]> {
+  const params: Record<string, string> = {};
+  if (activeOnly) params.active = '1';
+  if (filters?.channel) params.channel = filters.channel;
+  if (filters?.customerType) params.customerType = filters.customerType;
+  if (filters?.includeLegalOnly) params.includeLegalOnly = '1';
+  const key = [
+    activeOnly ? 'active' : 'all',
+    filters?.channel ?? '',
+    filters?.customerType ?? '',
+    filters?.includeLegalOnly ? '1' : '0',
+  ].join('|');
   const now = Date.now();
   const cached = priceTypesCache.get(key);
   if (cached && now - cached.ts < PRICE_TYPES_CACHE_TTL_MS) {
@@ -384,7 +441,7 @@ export async function getPriceTypes(activeOnly = false): Promise<PriceType[]> {
   if (existing) return existing;
 
   const req = api
-    .get('/pricing/price-types', { params: activeOnly ? { active: '1' } : {} })
+    .get('/pricing/price-types', { params })
     .then((response) => {
       const payload: any = (response.data as any)?.data ?? response.data ?? [];
       const list = Array.isArray(payload) ? payload : [];
@@ -400,7 +457,9 @@ export async function getPriceTypes(activeOnly = false): Promise<PriceType[]> {
   return req;
 }
 
-export async function createPriceType(payload: { key: string; name: string; multiplier: number; productionDays?: number; description?: string; sortOrder?: number }): Promise<PriceType> {
+export async function createPriceType(
+  payload: { key: string; name: string; multiplier: number } & PriceTypeMutationPayload
+): Promise<PriceType> {
   const response = await api.post('/pricing/price-types', {
     key: payload.key.trim(),
     name: payload.name.trim(),
@@ -408,12 +467,24 @@ export async function createPriceType(payload: { key: string; name: string; mult
     production_days: payload.productionDays ?? 3,
     description: payload.description ?? null,
     sort_order: payload.sortOrder ?? 0,
+    show_in_crm: payload.showInCrm,
+    show_on_website: payload.showOnWebsite,
+    show_in_miniapp: payload.showInMiniapp,
+    legal_only: payload.legalOnly,
+    apply_target: payload.applyTarget,
+    legal_discount_policy: payload.legalDiscountPolicy,
+    is_urgent: payload.isUrgent,
+    sla_crm_hours: payload.slaCrmHours,
+    sla_website_hours: payload.slaWebsiteHours,
+    sla_label_crm: payload.slaLabelCrm,
+    sla_label_website: payload.slaLabelWebsite,
+    color: payload.color,
   });
-  invalidatePriceTypesCache();
+  notifyPriceTypesMutated();
   return (response.data as any)?.data ?? response.data;
 }
 
-export async function updatePriceType(id: number, data: { name?: string; multiplier?: number; productionDays?: number; description?: string | null; sortOrder?: number; isActive?: boolean }): Promise<PriceType> {
+export async function updatePriceType(id: number, data: PriceTypeMutationPayload): Promise<PriceType> {
   const response = await api.put(`/pricing/price-types/${id}`, {
     name: data.name?.trim(),
     multiplier: data.multiplier,
@@ -424,14 +495,26 @@ export async function updatePriceType(id: number, data: { name?: string; multipl
     sortOrder: data.sortOrder,
     is_active: data.isActive,
     isActive: data.isActive,
+    show_in_crm: data.showInCrm,
+    show_on_website: data.showOnWebsite,
+    show_in_miniapp: data.showInMiniapp,
+    legal_only: data.legalOnly,
+    apply_target: data.applyTarget,
+    legal_discount_policy: data.legalDiscountPolicy,
+    is_urgent: data.isUrgent,
+    sla_crm_hours: data.slaCrmHours,
+    sla_website_hours: data.slaWebsiteHours,
+    sla_label_crm: data.slaLabelCrm,
+    sla_label_website: data.slaLabelWebsite,
+    color: data.color,
   });
-  invalidatePriceTypesCache();
+  notifyPriceTypesMutated();
   return (response.data as any)?.data ?? response.data;
 }
 
 export async function deletePriceType(id: number): Promise<void> {
   await api.delete(`/pricing/price-types/${id}`);
-  invalidatePriceTypesCache();
+  notifyPriceTypesMutated();
 }
 
 // --- Категории послепечатных услуг ---

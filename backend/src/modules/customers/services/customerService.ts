@@ -36,6 +36,8 @@ export interface Customer {
   authority_basis?: string;
   /** Пользователь CRM, который ведёт клиента и подписывает его документы. */
   manager_user_id?: number | null;
+  /** Группа компаний / холдинг для расчёта скидок юрлиц. */
+  legal_group_id?: number | null;
   manager_name?: string | null;
   manager_name_genitive?: string | null;
   manager_signing_basis?: string | null;
@@ -295,6 +297,7 @@ export class CustomerService {
     signer_name_genitive?: string
     authority_basis?: string
     manager_user_id?: number | null
+    legal_group_id?: number | null
     phone?: string
     email?: string
     address?: string
@@ -327,44 +330,50 @@ export class CustomerService {
     const unsubToken = randomBytes(24).toString('hex')
     const managerUserId = data.type === 'legal' && data.manager_user_id ? data.manager_user_id : null
     if (managerUserId) await this.assertManagerUser(managerUserId)
+    const hasLegalGroupCol = await hasColumn('customers', 'legal_group_id').catch(() => false)
+    const legalGroupId = data.type === 'legal' && data.legal_group_id ? Number(data.legal_group_id) : null
+    const insertCols = [
+      'type', 'first_name', 'last_name', 'middle_name',
+      'company_name', 'legal_name', 'tax_id',
+      'bank_details', 'authorized_person',
+      'signer_position', 'signer_position_genitive', 'signer_name', 'signer_name_genitive', 'authority_basis',
+      'manager_user_id',
+      ...(hasLegalGroupCol ? ['legal_group_id'] : []),
+      'phone', 'email', 'address', 'notes',
+      'source',
+      'marketing_opt_in', 'unsubscribe_token',
+      'created_at', 'updated_at',
+    ]
+    const insertVals = [
+      data.type,
+      data.first_name || null,
+      data.last_name || null,
+      data.middle_name || null,
+      data.company_name || null,
+      data.legal_name || null,
+      data.tax_id || null,
+      data.bank_details || null,
+      data.authorized_person || null,
+      data.signer_position || null,
+      data.signer_position_genitive || null,
+      data.signer_name || null,
+      data.signer_name_genitive || null,
+      data.authority_basis || null,
+      managerUserId,
+      ...(hasLegalGroupCol ? [legalGroupId] : []),
+      data.phone || null,
+      data.email || null,
+      data.address || null,
+      data.notes || null,
+      src,
+      marketingOptIn,
+      unsubToken,
+      now,
+      now,
+    ]
     const result = await db.run(
-      `INSERT INTO customers (
-        type, first_name, last_name, middle_name,
-        company_name, legal_name, tax_id,
-        bank_details, authorized_person,
-        signer_position, signer_position_genitive, signer_name, signer_name_genitive, authority_basis,
-        manager_user_id,
-        phone, email, address, notes,
-        source,
-        marketing_opt_in, unsubscribe_token,
-        created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        data.type,
-        data.first_name || null,
-        data.last_name || null,
-        data.middle_name || null,
-        data.company_name || null,
-        data.legal_name || null,
-        data.tax_id || null,
-        data.bank_details || null,
-        data.authorized_person || null,
-        data.signer_position || null,
-        data.signer_position_genitive || null,
-        data.signer_name || null,
-        data.signer_name_genitive || null,
-        data.authority_basis || null,
-        managerUserId,
-        data.phone || null,
-        data.email || null,
-        data.address || null,
-        data.notes || null,
-        src,
-        marketingOptIn,
-        unsubToken,
-        now,
-        now
-      ]
+      `INSERT INTO customers (${insertCols.join(', ')}) VALUES (${insertCols.map(() => '?').join(', ')})`,
+      insertVals
     )
 
     const id = (result as any).lastID
@@ -397,6 +406,7 @@ export class CustomerService {
       signer_name_genitive?: string
       authority_basis?: string
       manager_user_id?: number | null
+      legal_group_id?: number | null
       phone?: string
       email?: string
       address?: string
@@ -445,6 +455,14 @@ export class CustomerService {
         ? null
         : (existing as Customer).email_unsubscribed_at || now
 
+    const hasLegalGroupCol = await hasColumn('customers', 'legal_group_id').catch(() => false)
+    let legalGroupId: number | null = existing.legal_group_id ?? null
+    if (finalType !== 'legal') {
+      legalGroupId = null
+    } else if (data.legal_group_id !== undefined) {
+      legalGroupId = data.legal_group_id ? Number(data.legal_group_id) : null
+    }
+
     await db.run(
       `UPDATE customers SET
         type = ?,
@@ -462,6 +480,7 @@ export class CustomerService {
         signer_name_genitive = ?,
         authority_basis = ?,
         manager_user_id = ?,
+        ${hasLegalGroupCol ? 'legal_group_id = ?,' : ''}
         phone = ?,
         email = ?,
         address = ?,
@@ -486,6 +505,7 @@ export class CustomerService {
         data.signer_name_genitive !== undefined ? data.signer_name_genitive : existing.signer_name_genitive,
         data.authority_basis !== undefined ? data.authority_basis : existing.authority_basis,
         managerUserId,
+        ...(hasLegalGroupCol ? [legalGroupId] : []),
         data.phone !== undefined ? data.phone : existing.phone,
         data.email !== undefined ? data.email : existing.email,
         data.address !== undefined ? data.address : existing.address,
@@ -565,6 +585,7 @@ export class CustomerService {
       signer_name_genitive: row.signer_name_genitive || undefined,
       authority_basis: row.authority_basis || undefined,
       manager_user_id: Number(row.manager_user_id) > 0 ? Number(row.manager_user_id) : null,
+      legal_group_id: Number(row.legal_group_id) > 0 ? Number(row.legal_group_id) : null,
       manager_name: row.manager_name || undefined,
       manager_name_genitive: row.manager_name_genitive || undefined,
       manager_signing_basis: row.manager_signing_basis || undefined,

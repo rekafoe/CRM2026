@@ -2,6 +2,7 @@ import { Request, Response } from 'express'
 import { CustomerService } from '../services/customerService'
 import { CustomerBonusError, CustomerBonusService } from '../services/customerBonusService'
 import { CustomerLegalDocumentService } from '../services/customerLegalDocumentService'
+import { LegalDiscountOrderService } from '../../legal-discounts/legalDiscountOrderService'
 import { readIssuedFileForCustomer } from '../../../services/issuedDocumentService'
 import { issueCustomerReconciliation } from '../../../services/reconciliationActService'
 import { listCustomerProjects } from '../../../services/customerProjectService'
@@ -33,6 +34,16 @@ function sendLegalLedgerError(res: Response, error: unknown): void {
     return
   }
   res.status(500).json({ error: message })
+}
+
+function legalGroupIdFromBody(body: Record<string, unknown>): number | null | undefined {
+  if (!Object.prototype.hasOwnProperty.call(body, 'legal_group_id')) return undefined
+  const raw = body.legal_group_id
+  if (raw == null || raw === '') return null
+  if (typeof raw === 'boolean') throw new Error('Некорректная группа компаний')
+  const value = typeof raw === 'number' ? raw : Number(String(raw).trim())
+  if (!Number.isInteger(value) || value <= 0) throw new Error('Некорректная группа компаний')
+  return value
 }
 
 function managerUserIdFromBody(body: Record<string, unknown>): number | null | undefined {
@@ -305,6 +316,7 @@ export class CustomerController {
         authorized_person,
         ...signer,
         manager_user_id: managerUserIdFromBody(req.body as Record<string, unknown>),
+        legal_group_id: legalGroupIdFromBody(req.body as Record<string, unknown>),
         phone,
         email,
         address,
@@ -347,10 +359,12 @@ export class CustomerController {
     } = req.body
     const signer = signerFromBody(req.body as Record<string, unknown>)
     let manager_user_id: number | null | undefined
+    let legal_group_id: number | null | undefined
     try {
       manager_user_id = managerUserIdFromBody(req.body as Record<string, unknown>)
+      legal_group_id = legalGroupIdFromBody(req.body as Record<string, unknown>)
     } catch (error: any) {
-      res.status(400).json({ error: error.message || 'Некорректный менеджер' })
+      res.status(400).json({ error: error.message || 'Некорректные данные клиента' })
       return
     }
 
@@ -366,6 +380,7 @@ export class CustomerController {
         authorized_person,
         ...signer,
         manager_user_id,
+        legal_group_id,
         phone,
         email,
         address,
@@ -550,6 +565,24 @@ export class CustomerController {
     }
     const orders = await OrderService.getOrdersByCustomerId(id)
     res.json(orders)
+  })
+
+  /**
+   * GET /api/customers/:id/legal-discount-summary — сводка условий скидок и оборота юрлица
+   */
+  static getLegalDiscountSummary = asyncHandler(async (req: Request, res: Response) => {
+    const id = parseInt(req.params.id, 10)
+    if (isNaN(id)) {
+      res.status(400).json({ error: 'Неверный ID клиента' })
+      return
+    }
+    try {
+      const summary = await LegalDiscountOrderService.getCustomerLegalDiscountSummary(id)
+      res.json(summary)
+    } catch (error: any) {
+      const status = Number(error?.status) || 500
+      res.status(status).json({ error: error?.message || 'Ошибка загрузки сводки скидок юрлица' })
+    }
   })
 
   /**

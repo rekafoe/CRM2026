@@ -21,6 +21,11 @@ import {
 import { syncSimplifiedOperations } from './configs';
 import { PricingServiceRepository } from '../../pricing/repositories/serviceRepository';
 import { PriceTypeRepository } from '../../pricing/repositories/priceTypeRepository';
+import {
+  resolveAllowedPriceTypeKeys,
+  filterSimplifiedPriceTypesForChannel,
+} from '../../pricing/services/priceTypeResolver';
+import type { PriceTypeChannel, PriceTypeDTO } from '../../pricing/dtos/priceType.dto';
 import { chooseClientPrintTechnologyNames } from './clientPrintTechnologyLabel';
 
 const router = Router();
@@ -697,11 +702,33 @@ router.get('/:productId/schema', async (req, res) => {
         }
       }
       const tierBoundaries = collectTierBoundariesFromSimplified(schema.template.simplified);
+      const compactChannel: PriceTypeChannel = req.query.channel === 'mini_app' ? 'mini_app' : 'website';
+      let channelCatalog: PriceTypeDTO[] | null = null;
+      try {
+        channelCatalog = await PriceTypeRepository.list(true);
+      } catch (err) {
+        logger.warn('[schema] price_types catalog load failed for compact', { error: (err as Error).message });
+      }
+      const compactAllowedPriceTypes = channelCatalog
+        ? resolveAllowedPriceTypeKeys({
+            catalog: channelCatalog,
+            productAllowed: schema.constraints.allowed_price_types,
+            channel: compactChannel,
+          })
+        : schema.constraints.allowed_price_types;
+      const filteredCompactSimplified = channelCatalog
+        ? filterSimplifiedPriceTypesForChannel(
+            compactSimplified,
+            schema.constraints.allowed_price_types,
+            channelCatalog,
+            { channel: compactChannel }
+          )
+        : compactSimplified;
       const priceTypeKeyList = collectPriceTypeKeysFromSimplified(
-        schema.template.simplified,
-        schema.constraints.allowed_price_types
+        filteredCompactSimplified,
+        compactAllowedPriceTypes
       );
-      let priceTypeInfo: Record<string, { name: string; description?: string }> = {};
+      let priceTypeInfo: Record<string, { name: string; description?: string; slaLabel?: string; isUrgent?: boolean }> = {};
       if (priceTypeKeyList.length > 0) {
         try {
           const fromDb = await PriceTypeRepository.mapByKeys(priceTypeKeyList);
@@ -711,6 +738,8 @@ router.get('/:productId/schema', async (req, res) => {
             priceTypeInfo[k] = {
               name: v.name,
               ...(v.description ? { description: v.description } : {}),
+              ...(v.slaLabelWebsite ? { slaLabel: v.slaLabelWebsite } : {}),
+              ...(v.isUrgent ? { isUrgent: true } : {}),
             };
           }
         } catch (err) {
@@ -720,15 +749,15 @@ router.get('/:productId/schema', async (req, res) => {
       // Для simplified продуктов в compact — только allowed_price_types (остальное не используется)
       const hasSimplified = !!(schema.template.simplified?.sizes?.length || schema.template.simplified?.typeConfigs);
       const compactConstraints = hasSimplified
-        ? { allowed_price_types: schema.constraints.allowed_price_types }
-        : schema.constraints;
+        ? { allowed_price_types: compactAllowedPriceTypes }
+        : { ...schema.constraints, allowed_price_types: compactAllowedPriceTypes };
       const compactSchema = {
         id: schema.id, key: schema.key, name: schema.name, type: schema.type, description: schema.description,
         template: {
           trim_size: schema.template.trim_size,
           print_sheet: schema.template.print_sheet,
           print_run: schema.template.print_run,
-          simplified: compactSimplified,
+          simplified: filteredCompactSimplified,
         },
         constraints: compactConstraints,
         operations: productOperations || [],

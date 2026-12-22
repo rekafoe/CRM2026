@@ -21,6 +21,7 @@ import { buildReplacedItemParams } from '../services/replaceOrderItemParams'
 import { orderParamsDeclareUvPrintWithoutMaterial } from '../../pricing/uvPrintWithoutMaterial'
 import { websiteWaitingItemDeleteBlock } from '../services/websiteWaitingItemDelete'
 import { shouldShrinkPrepaymentOnItemDelete } from '../services/websiteWaitingItemDeletePolicy'
+import { LegalDiscountOrderService } from '../../legal-discounts/legalDiscountOrderService'
 
 function isMeterUnit(unitRaw: unknown): boolean {
   const unit = String(unitRaw || '').trim().toLowerCase();
@@ -544,6 +545,15 @@ export class OrderItemController {
           })
         }
 
+        try {
+          await LegalDiscountOrderService.recalculateOrderLegalDiscount(orderId)
+        } catch (discountErr) {
+          logger.warn('[addItem] пересчёт скидки юрлица не выполнен', {
+            orderId,
+            error: (discountErr as Error).message,
+          })
+        }
+
         const orderRow = await db.get<{ created_date?: string }>(
           'SELECT COALESCE(createdAt, created_at) as created_date FROM orders WHERE id = ?',
           [orderId]
@@ -752,6 +762,14 @@ export class OrderItemController {
           logger.warn('[deleteItem] пересчёт цен по группам не выполнен', {
             orderId,
             error: (recalcErr as Error).message,
+          })
+        }
+        try {
+          await LegalDiscountOrderService.recalculateOrderLegalDiscount(orderId)
+        } catch (discountErr) {
+          logger.warn('[deleteItem] пересчёт скидки юрлица не выполнен', {
+            orderId,
+            error: (discountErr as Error).message,
           })
         }
         const orderRow = await db.get<{ created_date?: string }>(
@@ -1063,9 +1081,27 @@ export class OrderItemController {
         if (Object.keys(paramsPatch).length > 0) {
           const snapshotReplacesParams =
             replaceParams && body.params != null && typeof body.params === 'object'
-          paramsJson = snapshotReplacesParams
-            ? JSON.stringify(paramsPatch)
-            : JSON.stringify({ ...existingParams, ...paramsPatch })
+          const mergedParams = snapshotReplacesParams
+            ? { ...paramsPatch }
+            : { ...existingParams, ...paramsPatch }
+          if (priceOrQtyChanged || totalCostFromClient != null) {
+            delete mergedParams.baseTotalCost
+            delete mergedParams.baseUnitPrice
+            delete mergedParams.legalDiscount
+          }
+          paramsJson = JSON.stringify(mergedParams)
+        } else if (priceOrQtyChanged || totalCostFromClient != null) {
+          if (
+            existingParams.baseTotalCost !== undefined ||
+            existingParams.baseUnitPrice !== undefined ||
+            existingParams.legalDiscount !== undefined
+          ) {
+            const cleaned = { ...existingParams }
+            delete cleaned.baseTotalCost
+            delete cleaned.baseUnitPrice
+            delete cleaned.legalDiscount
+            paramsJson = JSON.stringify(cleaned)
+          }
         }
 
         const updateSql = `UPDATE items SET 
@@ -1140,6 +1176,16 @@ export class OrderItemController {
             logger.warn('[updateItem] пересчёт цен по группам не выполнен', {
               orderId,
               error: (recalcErr as Error).message,
+            })
+          }
+        }
+        if (pricingFieldsChanged) {
+          try {
+            await LegalDiscountOrderService.recalculateOrderLegalDiscount(orderId)
+          } catch (discountErr) {
+            logger.warn('[updateItem] пересчёт скидки юрлица не выполнен', {
+              orderId,
+              error: (discountErr as Error).message,
             })
           }
         }

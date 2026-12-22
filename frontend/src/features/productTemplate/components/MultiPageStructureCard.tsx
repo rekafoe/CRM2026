@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { usePriceTypes } from '../../../hooks/usePriceTypes'
 import { FormField } from '../../../components/common'
 import { CoverMaterialsAllowedEditor } from '../../../components/multipage/CoverMaterialsAllowedEditor'
 import { WarehouseMaterialsAllowedEditor } from './WarehouseMaterialsAllowedEditor'
@@ -130,6 +131,11 @@ export const MultiPageStructureCard: React.FC<Props> = ({
   const coverPrint = cover.print || {}
   const coverLamination = cover.lamination || {}
   const [laminationLeaves, setLaminationLeaves] = useState<ReturnType<typeof finishingLeafOptions>>([])
+  const { priceTypes: catalogPriceTypes } = usePriceTypes({ activeOnly: true })
+  const extraPriceTypes = useMemo(
+    () => catalogPriceTypes.filter((pt) => pt.key !== 'urgent' && pt.key !== 'standard'),
+    [catalogPriceTypes],
+  )
 
   // Два изменения подряд из одного обработчика считаются от свежей сборки, не от снимка рендера:
   // иначе второе стирает первое.
@@ -502,6 +508,29 @@ export const MultiPageStructureCard: React.FC<Props> = ({
                   }}
                 />
               </FormField>
+              {extraPriceTypes.map((pt) => (
+                <FormField
+                  key={pt.key}
+                  label={`${pt.name}${pt.legalOnly ? ' (юрлица)' : ''}`}
+                  help={`Индивидуальный множитель для продукта. Пустое поле — значение из справочника (×${pt.multiplier}).`}
+                >
+                  <input
+                    className="form-input form-input--compact"
+                    type="number"
+                    min={0}
+                    step={0.01}
+                    placeholder={String(pt.multiplier)}
+                    value={priceTypeMultipliers?.[pt.key] ?? ''}
+                    onChange={(e) => {
+                      const raw = e.target.value.trim()
+                      const next = { ...(priceTypeMultipliers ?? {}) }
+                      if (raw === '') delete next[pt.key]
+                      else next[pt.key] = Number(raw)
+                      onPriceTypeMultipliers?.(next)
+                    }}
+                  />
+                </FormField>
+              ))}
             </div>
           </>
         ) : (

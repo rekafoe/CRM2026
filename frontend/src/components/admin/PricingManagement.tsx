@@ -30,6 +30,7 @@ const ServicesTab = lazy(() => import('./pricing/tabs/ServicesTab').then(m => ({
 const MarkupTab = lazy(() => import('./pricing/tabs/MarkupTab').then(m => ({ default: m.MarkupTab })));
 const DiscountsTab = lazy(() => import('./pricing/tabs/DiscountsTab').then(m => ({ default: m.DiscountsTab })));
 const PriceTypesTab = lazy(() => import('./pricing/tabs/PriceTypesTab').then(m => ({ default: m.PriceTypesTab })));
+const LegalDiscountsTab = lazy(() => import('./pricing/tabs/LegalDiscountsTab').then(m => ({ default: m.LegalDiscountsTab })));
 
 type PricingMode = 'per_sheet' | 'per_meter' | 'per_m2';
 
@@ -491,6 +492,13 @@ const PricingManagement: React.FC<PricingManagementProps> = ({
               >
                 Типы цен
               </button>
+              <button
+                type="button"
+                className={`orders-list-tab ${activeTab === 'legal-discounts' ? 'active' : ''}`}
+                onClick={() =>switchTab('legal-discounts')}
+              >
+                Скидки юрлиц
+              </button>
             </div>
           </div>
         )}
@@ -589,6 +597,16 @@ const PricingManagement: React.FC<PricingManagementProps> = ({
                 onSuccess={(msg) => {
                   setSuccessMessage(msg);
                   setTimeout(() => setSuccessMessage(null), 2000);
+                }}
+              />
+            )}
+            {mode === 'full' && activeTab === 'legal-discounts' && (
+              <LegalDiscountsTab
+                searchTerm={debouncedSearchTerm}
+                onError={setError}
+                onSuccess={(msg) => {
+                  setSuccessMessage(msg);
+                  setTimeout(() => setSuccessMessage(null), 2500);
                 }}
               />
             )}

@@ -2,6 +2,11 @@ export type PricingServiceType = 'print' | 'postprint' | 'other' | 'generic' | s
 export type ServiceConsumptionMode = 'fixed' | 'roll_feed';
 export type ServiceMeterBasis = 'knife_path' | 'feed';
 
+export type PriceTypeApplyTarget = 'print_only' | 'full_item';
+export type PriceTypeLegalDiscountPolicy = 'allowed' | 'forbidden' | 'best_of';
+export type PriceTypeChannel = 'crm' | 'website' | 'mini_app';
+export type PriceTypeCustomerType = 'individual' | 'legal';
+
 export interface PriceType {
   id: number;
   key: string;
@@ -12,6 +17,18 @@ export interface PriceType {
   sortOrder: number;
   isSystem: boolean;
   isActive: boolean;
+  showInCrm?: boolean;
+  showOnWebsite?: boolean;
+  showInMiniapp?: boolean;
+  legalOnly?: boolean;
+  applyTarget?: PriceTypeApplyTarget;
+  legalDiscountPolicy?: PriceTypeLegalDiscountPolicy;
+  isUrgent?: boolean;
+  slaCrmHours?: number | null;
+  slaWebsiteHours?: number | null;
+  slaLabelCrm?: string | null;
+  slaLabelWebsite?: string | null;
+  color?: string | null;
   createdAt?: string;
   updatedAt?: string;
 }

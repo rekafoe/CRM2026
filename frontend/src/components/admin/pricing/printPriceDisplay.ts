@@ -7,7 +7,8 @@ export type PricingTabKey =
   | 'services'
   | 'markup'
   | 'discounts'
-  | 'price-types';
+  | 'price-types'
+  | 'legal-discounts';
 
 export const PRICING_TAB_KEYS: PricingTabKey[] = [
   'tech',
@@ -17,6 +18,7 @@ export const PRICING_TAB_KEYS: PricingTabKey[] = [
   'markup',
   'discounts',
   'price-types',
+  'legal-discounts',
 ];
 
 export const PRINTERS_PRINT_TAB_URL = '/adminpanel/printers?tab=print';
@@ -81,6 +83,8 @@ export function searchPlaceholderForTab(tab: PricingTabKey): string {
       return 'Описание скидки…';
     case 'price-types':
       return 'Тип цены…';
+    case 'legal-discounts':
+      return 'Шкала или группа компаний…';
     default:
       return 'Поиск…';
   }

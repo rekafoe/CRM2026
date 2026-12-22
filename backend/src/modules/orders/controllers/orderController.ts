@@ -805,15 +805,30 @@ export class OrderController {
     try {
       const id = Number(req.params.id)
       const { discount_percent } = req.body as { discount_percent: number }
+      const authUser = (req as any).user as { id?: number; role?: string } | undefined
       if (isNaN(id)) {
         res.status(400).json({ error: 'Неверный ID заказа' })
         return
       }
-      const updated = await OrderService.updateOrderDiscount(id, discount_percent)
+      const updated = await OrderService.updateOrderDiscount(id, discount_percent, authUser)
       res.json(updated)
     } catch (error: any) {
       const msg = error?.message ?? ''
-      const status = msg.includes('не найден') ? 404 : msg.includes('бонус') || msg.includes('Скидка:') ? 400 : 500
+      if (error?.code === 'DISCOUNT_LIMIT_EXCEEDED') {
+        res.status(403).json({
+          error: msg,
+          code: 'DISCOUNT_LIMIT_EXCEEDED',
+          limitPercent: error.limitPercent,
+        })
+        return
+      }
+      const status = msg.includes('не найден')
+        ? 404
+        : msg.includes('зафиксирована')
+          ? 409
+          : msg.includes('бонус') || msg.includes('Скидка:')
+            ? 400
+            : 500
       res.status(status).json({ error: status === 500 ? getSafeServerErrorMessage('Ошибка обновления скидки заказа', error) : msg })
     }
   }

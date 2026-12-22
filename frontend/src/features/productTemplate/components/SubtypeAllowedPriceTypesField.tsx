@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { getPriceTypes } from '../../../services/pricing';
+import React, { useMemo } from 'react';
+import { usePriceTypes } from '../../../hooks/usePriceTypes';
 import type { PriceType } from '../../../types/pricing';
 import { subtypePriceTypesMatchProduct } from '../../../components/calculator/utils/simplifiedConfig';
 
@@ -14,6 +14,15 @@ function sameKeySet(a: string[], b: string[]): boolean {
   return b.every((k) => s.has(k));
 }
 
+function visibilityHint(pt: PriceType): string {
+  const parts: string[] = [];
+  if (pt.legalOnly) parts.push('Юрлица');
+  if (pt.showInCrm !== false) parts.push('CRM');
+  if (pt.showOnWebsite !== false && !pt.legalOnly) parts.push('Сайт');
+  if (pt.showInMiniapp !== false && !pt.legalOnly) parts.push('Mini App');
+  return parts.join(' · ');
+}
+
 interface SubtypeAllowedPriceTypesFieldProps {
   productAllowedKeys: string[];
   subtypeExplicit: string[] | undefined;
@@ -25,8 +34,7 @@ export const SubtypeAllowedPriceTypesField: React.FC<SubtypeAllowedPriceTypesFie
   subtypeExplicit,
   onChange,
 }) => {
-  const [priceTypes, setPriceTypes] = useState<PriceType[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { priceTypes, loading } = usePriceTypes({ activeOnly: true });
 
   const catalogActiveKeys = useMemo(
     () => priceTypes.filter((pt) => pt.isActive).map((pt) => pt.key),
@@ -38,13 +46,6 @@ export const SubtypeAllowedPriceTypesField: React.FC<SubtypeAllowedPriceTypesFie
     if (fromProduct.length > 0) return fromProduct;
     return catalogActiveKeys;
   }, [productAllowedKeys, catalogActiveKeys]);
-
-  useEffect(() => {
-    getPriceTypes(true)
-      .then(setPriceTypes)
-      .catch(() => {})
-      .finally(() => setLoading(false));
-  }, []);
 
   const options = useMemo(() => {
     const set = new Set(productOrder);
@@ -95,9 +96,11 @@ export const SubtypeAllowedPriceTypesField: React.FC<SubtypeAllowedPriceTypesFie
     <div className="subtype-price-types-field" role="group" aria-label="Типы цен для подтипа">
       {options.map((pt) => {
         const checked = effectiveSelected.includes(pt.key);
+        const hint = visibilityHint(pt);
         return (
           <label
             key={pt.key}
+            title={hint || undefined}
             className={`subtype-price-types-field__chip${checked ? ' subtype-price-types-field__chip--checked' : ''}`}
           >
             <input
@@ -112,6 +115,11 @@ export const SubtypeAllowedPriceTypesField: React.FC<SubtypeAllowedPriceTypesFie
                 ·
               </span>
               <span className="subtype-price-types-field__mult">{formatMultiplier(pt.multiplier)}</span>
+              {pt.legalOnly && (
+                <span className="subtype-price-types-field__b2b" style={{ marginLeft: 4, fontSize: 10, opacity: 0.8 }}>
+                  (юрлица)
+                </span>
+              )}
             </span>
           </label>
         );

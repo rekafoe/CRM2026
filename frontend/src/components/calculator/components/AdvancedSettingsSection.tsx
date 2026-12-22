@@ -1,7 +1,6 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useMemo, useRef, useEffect } from 'react';
 import { getProductionDaysByPriceType, getProductionTimeLabelFromDays } from '../utils/time';
-import { getPriceTypes } from '../../../services/pricing';
-import type { PriceType } from '../../../types/pricing';
+import { usePriceTypes } from '../../../hooks/usePriceTypes';
 import { getEffectiveAllowedPriceTypes } from '../utils/simplifiedConfig';
 import { sheetBlockPriceTypeMultiplier, usesBlockSheets } from '../../../utils/boundProductPreset';
 
@@ -30,7 +29,16 @@ export const AdvancedSettingsSection: React.FC<Props> = ({
   hidePagesField = false,
   hideLeadTime = false,
 }) => {
-  const [priceTypes, setPriceTypes] = useState<PriceType[]>([]);
+  const isLegalCustomer = specs.customerType === 'legal';
+  const { priceTypes } = usePriceTypes({
+    activeOnly: true,
+    channel: 'crm',
+    includeLegalOnly: true,
+  });
+  const visiblePriceTypes = useMemo(() => {
+    if (isLegalCustomer) return priceTypes;
+    return priceTypes.filter((pt) => !pt.legalOnly);
+  }, [priceTypes, isLegalCustomer]);
 
   const productConstraint = useMemo(() => {
     const arr = backendProductSchema?.constraints?.allowed_price_types;
@@ -53,24 +61,21 @@ export const AdvancedSettingsSection: React.FC<Props> = ({
     specs.typeId,
   ]);
 
-  useEffect(() => {
-    let cancelled = false;
-    getPriceTypes(true)
-      .then((list: PriceType[]) => { if (!cancelled) setPriceTypes(list); })
-      .catch(() => {});
-    return () => { cancelled = true; };
-  }, []);
-
   const allowedKeys = useMemo(() => {
-    if (intersectedKeys.length > 0) return intersectedKeys;
+    const visibleSet = new Set(visiblePriceTypes.map((pt) => pt.key));
+    if (intersectedKeys.length > 0) {
+      return visiblePriceTypes.length > 0
+        ? intersectedKeys.filter((k) => visibleSet.has(k))
+        : intersectedKeys;
+    }
     if (productConstraint.length === 0) {
-      return priceTypes.filter((pt) => pt.isActive).map((pt) => pt.key);
+      return visiblePriceTypes.filter((pt) => pt.isActive).map((pt) => pt.key);
     }
     return [];
-  }, [intersectedKeys, productConstraint, priceTypes]);
+  }, [intersectedKeys, productConstraint, visiblePriceTypes]);
 
   const priceTypeOptions = useMemo(() => {
-    const byKey = new Map(priceTypes.map((pt) => [pt.key, pt]));
+    const byKey = new Map(visiblePriceTypes.map((pt) => [pt.key, pt]));
     const simplified = backendProductSchema?.template?.simplified;
     const sheetBlock = usesBlockSheets(simplified?.multiPageStructure);
     const productMultipliers = simplified?.price_type_multipliers as Record<string, number> | undefined;
@@ -82,10 +87,11 @@ export const AdvancedSettingsSection: React.FC<Props> = ({
         const configured = custom != null && Number.isFinite(Number(custom)) ? Number(custom) : undefined;
         const sheetDefault = sheetBlock ? sheetBlockPriceTypeMultiplier(key, productMultipliers) : undefined;
         const multiplier = configured ?? sheetDefault ?? pt.multiplier;
-        return { key: pt.key, label: `${pt.name} (${formatMultiplier(multiplier)})` };
+        const b2bSuffix = pt.legalOnly ? ' (юрлица)' : '';
+        return { key: pt.key, label: `${pt.name}${b2bSuffix} (${formatMultiplier(multiplier)})` };
       })
       .filter((o) => o);
-  }, [priceTypes, allowedKeys, backendProductSchema?.template?.simplified]);
+  }, [visiblePriceTypes, allowedKeys, backendProductSchema?.template?.simplified]);
 
   const currentPriceType = specs.priceType ?? '';
   const isValidPriceType = allowedKeys.length > 0 && allowedKeys.includes(currentPriceType);
@@ -137,7 +143,7 @@ export const AdvancedSettingsSection: React.FC<Props> = ({
             }}
             className="form-control"
           >
-            <option value="">По типу цены ({getProductionTimeLabelFromDays(getProductionDaysByPriceType(specs.priceType as any))})</option>
+            <option value="">По типу цены ({getProductionTimeLabelFromDays(getProductionDaysByPriceType(specs.priceType, priceTypes))})</option>
             <option value={1}>1 день</option>
             <option value={2}>2 дня</option>
             <option value={3}>3 дня</option>
