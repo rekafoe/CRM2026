@@ -169,16 +169,16 @@ async function forwardEventToCrm(payload: {
   operatorName?: string | null
   createdAt?: string | null
   silent?: boolean
-}): Promise<void> {
+}): Promise<boolean> {
   if (!CRM_WEBHOOK_URL || !INTERNAL_SECRET) {
     console.warn('[worker] CRM_WEBHOOK_URL or INTERNAL_SECRET not set, skipping forward')
-    return
+    return false
   }
 
   const maxAttempts = 3
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 10_000)
+    const timer = setTimeout(() => controller.abort(), 20_000)
 
     try {
       const response = await fetch(CRM_WEBHOOK_URL, {
@@ -194,10 +194,12 @@ async function forwardEventToCrm(payload: {
       if (response.ok) {
         workerMetrics.forwarded += 1
         workerMetrics.lastEventAt = new Date().toISOString()
-        console.log(
-          `[${payload.accountKey}] Forwarded ${payload.direction} message from chat ${payload.chatId} -> CRM ${response.status}`,
-        )
-        return
+        if (!payload.silent) {
+          console.log(
+            `[${payload.accountKey}] Forwarded ${payload.direction} message from chat ${payload.chatId} -> CRM ${response.status}`,
+          )
+        }
+        return true
       }
 
       const body = await response.text().catch(() => '')
@@ -205,7 +207,7 @@ async function forwardEventToCrm(payload: {
       if (response.status >= 400 && response.status < 500) {
         workerMetrics.failed += 1
         console.error(`[worker] CRM webhook returned ${response.status}: ${body.slice(0, 300)}`)
-        return
+        return false
       }
 
       console.warn(
@@ -218,7 +220,7 @@ async function forwardEventToCrm(payload: {
     }
 
     if (attempt < maxAttempts) {
-      await sleep(1000 * Math.pow(2, attempt - 1))
+      await sleep(1500 * Math.pow(2, attempt - 1))
     }
   }
 
@@ -226,6 +228,7 @@ async function forwardEventToCrm(payload: {
   console.error(
     `[${payload.accountKey}] Dropping ${payload.direction} message from chat ${payload.chatId} after ${maxAttempts} failed attempts`,
   )
+  return false
 }
 
 async function forwardMediaToCrm(
@@ -617,15 +620,47 @@ async function main() {
     )
   }
 
-  const syncHistoryDialogs = Math.max(0, Number(process.env.SYNC_HISTORY_DIALOGS ?? 15) || 0)
-  const syncHistoryMessages = Math.max(0, Number(process.env.SYNC_HISTORY_MESSAGES ?? 20) || 0)
+  const syncHistoryDialogs = Math.max(0, Number(process.env.SYNC_HISTORY_DIALOGS ?? 10) || 0)
+  const syncHistoryMessages = Math.max(0, Number(process.env.SYNC_HISTORY_MESSAGES ?? 10) || 0)
+
+  const waitForCrmHealthy = async (maxChecks = 6): Promise<boolean> => {
+    if (!CRM_WEBHOOK_URL) return false
+    let healthUrl = ''
+    try {
+      healthUrl = `${new URL(CRM_WEBHOOK_URL).origin}/health`
+    } catch {
+      return true
+    }
+    for (let i = 1; i <= maxChecks; i++) {
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), 5_000)
+      try {
+        const res = await fetch(healthUrl, { signal: controller.signal })
+        if (res.ok) return true
+        console.warn(`[worker] CRM health returned ${res.status} (${i}/${maxChecks}), waiting...`)
+      } catch {
+        console.warn(`[worker] CRM health unreachable (${i}/${maxChecks}), waiting...`)
+      } finally {
+        clearTimeout(timer)
+      }
+      if (i < maxChecks) await sleep(5_000)
+    }
+    return false
+  }
 
   const syncAccountHistory = async (account: ActiveAccount, maxDialogs = syncHistoryDialogs, maxMessages = syncHistoryMessages) => {
     if (!maxDialogs || !maxMessages) return { dialogs: 0, messages: 0 }
     if (!CRM_WEBHOOK_URL || !INTERNAL_SECRET) return { dialogs: 0, messages: 0 }
 
+    const healthy = await waitForCrmHealthy()
+    if (!healthy) {
+      console.warn(`[${account.config.accountKey}] Skipping history sync: CRM is not healthy yet`)
+      return { dialogs: 0, messages: 0 }
+    }
+
     let syncedDialogs = 0
     let syncedMessages = 0
+    let consecutiveFailures = 0
     try {
       const dialogs = await account.client.getDialogs({ limit: maxDialogs * 2 })
       for (const dialog of dialogs) {
@@ -646,7 +681,7 @@ async function main() {
           if (!text) continue
           const direction: 'in' | 'out' = msg.out ? 'out' : 'in'
           const tsIso = msg.date ? new Date(msg.date * 1000).toISOString() : undefined
-          await forwardEventToCrm({
+          const ok = await forwardEventToCrm({
             accountKey: account.config.accountKey,
             accountLabel: account.config.label,
             chatId,
@@ -658,9 +693,22 @@ async function main() {
             createdAt: tsIso,
             silent: true,
           })
-          syncedMessages += 1
+          if (ok) {
+            syncedMessages += 1
+            consecutiveFailures = 0
+          } else {
+            consecutiveFailures += 1
+            if (consecutiveFailures >= 3) {
+              console.warn(
+                `[${account.config.accountKey}] Aborting history sync after ${consecutiveFailures} consecutive failures (CRM overloaded/restarting)`,
+              )
+              return { dialogs: syncedDialogs, messages: syncedMessages }
+            }
+          }
+          await sleep(150)
         }
         syncedDialogs += 1
+        await sleep(400)
       }
       console.log(
         `[${account.config.accountKey}] History sync done: ${syncedDialogs} dialogs, ${syncedMessages} messages`,
@@ -682,8 +730,8 @@ async function main() {
       return
     }
     const accountKey = typeof req.body?.accountKey === 'string' ? req.body.accountKey.trim() : ''
-    const dialogs = Math.min(50, Math.max(1, Number(req.body?.dialogs || syncHistoryDialogs || 15)))
-    const messages = Math.min(50, Math.max(1, Number(req.body?.messages || syncHistoryMessages || 20)))
+    const dialogs = Math.min(50, Math.max(1, Number(req.body?.dialogs || syncHistoryDialogs || 10)))
+    const messages = Math.min(50, Math.max(1, Number(req.body?.messages || syncHistoryMessages || 10)))
 
     const targets = accountKey
       ? Array.from(registry.values()).filter((a) => a.config.accountKey === accountKey)
@@ -710,7 +758,7 @@ async function main() {
         for (const acc of registry.values()) {
           void syncAccountHistory(acc, syncHistoryDialogs, syncHistoryMessages)
         }
-      }, 2000)
+      }, 5000)
     }
   })
 
