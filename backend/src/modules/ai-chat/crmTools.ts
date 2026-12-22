@@ -903,7 +903,7 @@ async function execSearchKnowledgeBase(args: Record<string, unknown>) {
   }
 }
 
-async function execGetOrderStatus(args: Record<string, unknown>) {
+async function execGetOrderStatus(args: Record<string, unknown>, ctx: ResolvedToolContext) {
   const rawQuery = String(args.orderNumber ?? '').trim()
   if (!rawQuery) {
     return { found: false, message: 'Не передан номер заказа' }
@@ -930,53 +930,84 @@ async function execGetOrderStatus(args: Record<string, unknown>) {
     return { found: false, orderNumber: rawQuery, message: `Заказ ${rawQuery} не найден в CRM` }
   }
 
-  const items = await db.all<Array<{ id: number; type: string; params: string | null }>>(
-    `SELECT id, type, params FROM items WHERE orderId = ?`,
-    [order.id],
-  )
+  const statusName = String(order.status_name || `Статус #${order.status}`)
+  const isCancelled = /отмен/i.test(statusName)
+  const isReady = !isCancelled && /готов|выдан|завершен|завершён|выполнен|доставлен/i.test(statusName)
+  const readiness: 'ready' | 'in_progress' | 'cancelled' = isCancelled
+    ? 'cancelled'
+    : isReady
+      ? 'ready'
+      : 'in_progress'
 
-  const readyDates: Array<{ iso: string; ts: number }> = []
-  for (const item of items) {
-    const parsed = parseJsonSafe(item.params)
-    const rawDate = parsed?.readyDate ?? parsed?.ready_date ?? parsed?.estimatedDelivery ?? null
-    if (typeof rawDate === 'string' && rawDate.trim()) {
-      const iso = rawDate.trim()
-      const ts = Date.parse(iso)
-      if (Number.isFinite(ts)) {
-        readyDates.push({ iso, ts })
+  let latestReadyDateIso: string | null = null
+  let latestReadyDateFormatted: string | null = null
+  let itemsCount = 0
+
+  if (ctx.mode === 'manager' || readiness === 'in_progress') {
+    const items = await db.all<Array<{ id: number; type: string; params: string | null }>>(
+      `SELECT id, type, params FROM items WHERE orderId = ?`,
+      [order.id],
+    )
+    itemsCount = items.length
+
+    const readyDates: Array<{ iso: string; ts: number }> = []
+    for (const item of items) {
+      const parsed = parseJsonSafe(item.params)
+      const rawDate = parsed?.readyDate ?? parsed?.ready_date ?? parsed?.estimatedDelivery ?? null
+      if (typeof rawDate === 'string' && rawDate.trim()) {
+        const iso = rawDate.trim()
+        const ts = Date.parse(iso)
+        if (Number.isFinite(ts)) {
+          readyDates.push({ iso, ts })
+        }
       }
+    }
+
+    readyDates.sort((a, b) => b.ts - a.ts)
+    const latest = readyDates[0] ?? null
+    latestReadyDateIso = latest?.iso ?? null
+
+    if (latest) {
+      const d = new Date(latest.ts)
+      const dd = String(d.getDate()).padStart(2, '0')
+      const mm = String(d.getMonth() + 1).padStart(2, '0')
+      latestReadyDateFormatted = `${dd}.${mm}`
     }
   }
 
-  readyDates.sort((a, b) => b.ts - a.ts)
-  const latest = readyDates[0] ?? null
+  const orderNumber = String(order.number || rawQuery)
+  const replyHint =
+    readiness === 'ready'
+      ? 'Заказ готов. Сообщи только, что заказ готов. Не называй состав заказа, сумму, контакты, количество позиций, внутренние статусы и детали выдачи.'
+      : readiness === 'cancelled'
+        ? 'Заказ отменён. Сообщи об этом коротко и нейтрально без внутренних причин и деталей, предложи уточнить у оператора при необходимости.'
+        : latestReadyDateFormatted
+          ? `Заказ ещё не готов. Сообщи только примерную дату готовности (${latestReadyDateFormatted}) в коротком формате: "Здравствуйте!\\n\\nПримерная дата готовности это ${latestReadyDateFormatted}\\nЖдите пожалуйста уведомление о готовности на почту." Без состава заказа, сумм и других деталей.`
+          : 'Заказ ещё не готов, дата готовности пока не указана. Вежливо напиши, что уточнишь срок, без лишних деталей по заказу.'
 
-  let latestReadyDateFormatted: string | null = null
-  if (latest) {
-    const d = new Date(latest.ts)
-    const dd = String(d.getDate()).padStart(2, '0')
-    const mm = String(d.getMonth() + 1).padStart(2, '0')
-    latestReadyDateFormatted = `${dd}.${mm}`
+  if (ctx.mode === 'client') {
+    return {
+      found: true,
+      orderNumber,
+      readiness,
+      isReady,
+      latestReadyDateFormatted: readiness === 'in_progress' ? latestReadyDateFormatted : null,
+      replyHint,
+    }
   }
-
-  const statusName = String(order.status_name || `Статус #${order.status}`)
-  const isReady = /готов|выдан|завершен|завершён|выполнен|доставлен|отменен|отменён/i.test(statusName)
 
   return {
     found: true,
     orderId: Number(order.id),
-    orderNumber: String(order.number || rawQuery),
+    orderNumber,
     statusId: Number(order.status),
     statusName,
+    readiness,
     isReady,
-    latestReadyDateIso: latest?.iso ?? null,
+    latestReadyDateIso,
     latestReadyDateFormatted,
-    itemsCount: items.length,
-    replyHint: isReady
-      ? `Заказ уже имеет статус "${statusName}". Сообщи клиенту, что заказ готов (или уже выполнен/выдан).`
-      : latestReadyDateFormatted
-        ? `Заказ ещё не готов. Используй последний день предполагаемой даты готовности (${latestReadyDateFormatted}) в коротком формате: "Здравствуйте!\\n\\nПримерная дата готовности это ${latestReadyDateFormatted}\\nЖдите пожалуйста уведомление о готовности на почту."`
-        : 'Заказ ещё не готов, но дата готовности в карточке не указана — вежливо напиши, что уточнишь срок на производстве.',
+    itemsCount,
+    replyHint,
   }
 }
 
@@ -1045,13 +1076,20 @@ export async function executeCrmTool(
         }
       }
       case 'get_order_status': {
-        const res = await execGetOrderStatus(args)
+        const res = await execGetOrderStatus(args, resolvedCtx)
         const ok = (res as any).found === true
+        const readinessLabel =
+          (res as any).readiness === 'ready'
+            ? 'готов'
+            : (res as any).readiness === 'cancelled'
+              ? 'отменён'
+              : 'в работе'
+        const statusDisplay = (res as any).statusName || readinessLabel
         return {
           ok,
           result: res,
           summary: ok
-            ? `Заказ ${(res as any).orderNumber}: ${(res as any).statusName}${(res as any).latestReadyDateFormatted ? ` (до ${(res as any).latestReadyDateFormatted})` : ''}`
+            ? `Заказ ${(res as any).orderNumber}: ${statusDisplay}${(res as any).latestReadyDateFormatted ? ` (до ${(res as any).latestReadyDateFormatted})` : ''}`
             : String((res as any).message || 'Заказ не найден'),
         }
       }
