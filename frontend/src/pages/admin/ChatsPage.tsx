@@ -1728,7 +1728,39 @@ export const ChatsPage: React.FC = () => {
                               </div>
                             )}
                           </div>
-                          <p className="chats-stamp">{formatStamp(group.endedAt)}</p>
+                          <p className="chats-stamp">
+                            <span>{formatStamp(group.endedAt)}</span>
+                            {(group.direction === 'out' || group.direction === 'note') && (
+                              <button
+                                type="button"
+                                className="chats-msg-del"
+                                disabled={busy}
+                                title={
+                                  selected.channel === 'telegram'
+                                    ? 'Удалить из CRM (в Telegram сообщение удаляется отдельно)'
+                                    : 'Удалить сообщение из чата'
+                                }
+                                onClick={() => {
+                                  if (!selected) return;
+                                  const count = group.messages.length;
+                                  const prompt = selected.channel === 'telegram'
+                                    ? `Удалить ${count > 1 ? `${count} сообщ.` : 'сообщение'} из CRM? (Из Telegram оно не удалится.)`
+                                    : `Удалить ${count > 1 ? `${count} сообщ.` : 'сообщение'} из чата? Файл также будет удалён с диска.`;
+                                  if (!window.confirm(prompt)) return;
+                                  void run(async () => {
+                                    const ids = group.messages.map((m) => m.id);
+                                    for (const msgId of ids) {
+                                      const res = await supportChatsApi.deleteMessage(selected.id, msgId);
+                                      setConversations((current) => current.map((item) => item.id === selected.id ? res.conversation : item));
+                                    }
+                                    setMessages((current) => current.filter((m) => !ids.includes(m.id)));
+                                  });
+                                }}
+                              >
+                                Удалить
+                              </button>
+                            )}
+                          </p>
                         </article>
                       );
                     })}

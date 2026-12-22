@@ -200,6 +200,12 @@ export const supportChatsApi = {
       `/chats/conversations/${encodeURIComponent(id)}/messages`,
       aiDraftText ? { text, aiDraftText } : { text },
     ),
+  deleteMessage: (id: string, messageId: string) =>
+    send<{ ok: boolean; deletedId: string; conversation: OperatorConversation }>(
+      `/chats/conversations/${encodeURIComponent(id)}/messages/${encodeURIComponent(messageId)}`,
+      undefined,
+      'delete',
+    ),
   replyWithAttachment: async (id: string, file: File, text?: string) => {
     const form = new FormData();
     form.append('file', file);

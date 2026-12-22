@@ -375,6 +375,17 @@ router.post('/conversations/:id/messages', asyncHandler(async (req: Authenticate
   res.status(201).json(sent)
 }))
 
+router.delete('/conversations/:id/messages/:messageId', asyncHandler(async (req: AuthenticatedRequest, res) => {
+  const actor = await staff(req)
+  res.json(
+    await SupportService.deleteMessage(
+      actor,
+      publicId(String(req.params.id)),
+      req.params.messageId,
+    ),
+  )
+}))
+
 router.post('/conversations/:id/ai-draft', supportAiDraftLimit, asyncHandler(async (req: AuthenticatedRequest, res) => {
   const actor = await staff(req)
   if (!canUseAiDraft(actor.role)) {

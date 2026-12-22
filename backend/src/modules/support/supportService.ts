@@ -14,6 +14,7 @@ import {
 import {
   attachmentFallbackLabel,
   resolveChatAttachmentPath,
+  safeUnlinkChatAttachment,
   SavedChatAttachment,
 } from './supportAttachments'
 import { getChatPresence, publishSupportChatEvent, updateChatPresence } from './supportEvents'
@@ -1519,6 +1520,95 @@ export class SupportService {
     return {
       ok: true,
       presence: presence.filter((entry) => entry.userId !== staff.id),
+    }
+  }
+
+  static async deleteMessage(staff: StaffActor, publicIdValue: string, messageIdValue: unknown) {
+    const msgId = Number(messageIdValue)
+    if (!Number.isInteger(msgId) || msgId <= 0) {
+      throw new SupportError(400, 'Некорректный ID сообщения')
+    }
+    const result = await withTx(async (db) => {
+      const current = await requireOperatorRow(db, publicIdValue, staff)
+      const msg = await db.get<{
+        id: number
+        direction: string
+        operator_user_id: number | null
+        attachment_file: string | null
+      }>(
+        `SELECT id, direction, operator_user_id, attachment_file
+         FROM support_messages
+         WHERE id = ? AND conversation_id = ?`,
+        msgId,
+        current.id,
+      )
+      if (!msg) throw new SupportError(404, 'Сообщение не найдено')
+      if (msg.direction !== 'out' && msg.direction !== 'note' && staff.role !== 'admin') {
+        throw new SupportError(403, 'Удалять можно только исходящие сообщения и заметки')
+      }
+      if (staff.role !== 'admin' && msg.operator_user_id !== staff.id) {
+        throw new SupportError(403, 'Удалить можно только своё сообщение')
+      }
+
+      await db.run('DELETE FROM support_messages WHERE id = ? AND conversation_id = ?', msg.id, current.id)
+
+      const latest = await db.get<{ body: string; created_at: string }>(
+        `SELECT body, created_at
+         FROM support_messages
+         WHERE conversation_id = ? AND direction IN ('in', 'out')
+         ORDER BY id DESC
+         LIMIT 1`,
+        current.id,
+      )
+      await db.run(
+        `UPDATE support_conversations
+         SET last_message_preview = ?,
+             last_message_at = COALESCE(?, last_message_at),
+             updated_at = ?
+         WHERE id = ?`,
+        latest ? preview(latest.body) : '',
+        latest ? latest.created_at : null,
+        nowIso(),
+        current.id,
+      )
+
+      const updatedRow = await requireRow(db, publicIdValue)
+      return {
+        row: updatedRow,
+        attachmentFile: msg.attachment_file,
+        deletedId: String(msg.id),
+      }
+    })
+
+    if (result.attachmentFile) {
+      safeUnlinkChatAttachment(resolveChatAttachmentPath(result.attachmentFile))
+    }
+
+    const channel =
+      result.row.channel === 'telegram'
+        ? 'telegram'
+        : result.row.channel === 'staff'
+          ? 'staff'
+          : 'website'
+    const staffIds =
+      channel === 'staff'
+        ? [result.row.staff_low_id, result.row.staff_high_id].filter((id): id is number => id != null)
+        : undefined
+    publishSupportChatEvent({
+      type: 'conversation_updated',
+      conversationId: result.row.public_id,
+      channel,
+      telegramAccountKey: result.row.telegram_account_key,
+      staffIds,
+    })
+
+    return {
+      ok: true,
+      deletedId: result.deletedId,
+      conversation:
+        channel === 'staff'
+          ? presentStaff(result.row, staff.id)
+          : presentOperator(result.row, staff.id),
     }
   }
 
