@@ -10,6 +10,8 @@ import {
   ReplyScript,
   supportChatsApi,
 } from '../../services/supportChats';
+import { instagramApi } from '../../services/instagram';
+import { InstagramHeaderControls, InstagramInboxPanel } from './InstagramInboxPage';
 import './ChatsPage.css';
 
 const FILTERS: Array<{ id: ChatFilter; label: string }> = [
@@ -105,7 +107,13 @@ function scriptPreview(body: string): string {
 export const ChatsPage: React.FC = () => {
   const [searchParams] = useSearchParams();
   const requestedId = searchParams.get('chat');
-  const [mode, setMode] = useState<'site' | 'team'>(searchParams.get('mode') === 'team' ? 'team' : 'site');
+  const [mode, setMode] = useState<'site' | 'team' | 'instagram'>(() => {
+    const m = searchParams.get('mode');
+    if (m === 'team' || m === 'instagram') return m;
+    return 'site';
+  });
+  const [instagramUnread, setInstagramUnread] = useState(0);
+  const [igControls, setIgControls] = useState<InstagramHeaderControls | null>(null);
   const [filter, setFilter] = useState<ChatFilter>('open');
   const [writeTo, setWriteTo] = useState<number | ''>('');
   const [conversations, setConversations] = useState<OperatorConversation[]>([]);
@@ -129,9 +137,11 @@ export const ChatsPage: React.FC = () => {
   const logRef = useRef<HTMLDivElement>(null);
   const sendingRef = useRef(false);
 
+  const isAdmin = me?.role === 'admin';
   const selected = conversations.find((item) => item.id === selectedId) || null;
 
   const loadList = useCallback(async (silent = false) => {
+    if (mode === 'instagram') return;
     try {
       const conversations = mode === 'team'
         ? (await supportChatsApi.listStaff()).conversations
@@ -182,8 +192,42 @@ export const ChatsPage: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (searchParams.get('mode') === 'team') setMode('team');
+    const m = searchParams.get('mode');
+    if (m === 'team' || m === 'instagram') setMode(m);
   }, [searchParams]);
+
+  useEffect(() => {
+    if (me && me.role !== 'admin' && mode === 'instagram') {
+      setMode('site');
+    }
+  }, [me, mode]);
+
+  useEffect(() => {
+    if (!isAdmin) {
+      setInstagramUnread(0);
+      return;
+    }
+    let cancelled = false;
+    const loadIgUnread = () => {
+      if (document.visibilityState !== 'visible') return;
+      instagramApi
+        .unreadCount()
+        .then((res) => {
+          if (!cancelled) setInstagramUnread(res.unread ?? 0);
+        })
+        .catch(() => {
+          // ignore
+        });
+    };
+    loadIgUnread();
+    const timer = window.setInterval(loadIgUnread, 10000);
+    document.addEventListener('visibilitychange', loadIgUnread);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', loadIgUnread);
+    };
+  }, [isAdmin]);
 
   useEffect(() => {
     const colleague = operators.find((operator) => operator.id !== me?.id);
@@ -197,11 +241,13 @@ export const ChatsPage: React.FC = () => {
   }, [requestedId]);
 
   useEffect(() => {
+    if (mode === 'instagram') return;
     setLoading(true);
     void loadList();
-  }, [loadList]);
+  }, [loadList, mode]);
 
   useEffect(() => {
+    if (mode === 'instagram') return;
     if (!selectedId) {
       setMessages([]);
       return;
@@ -210,7 +256,7 @@ export const ChatsPage: React.FC = () => {
     setInserted(null);
     setCloseArmed(false);
     void loadDetail(selectedId);
-  }, [loadDetail, selectedId]);
+  }, [loadDetail, mode, selectedId]);
 
   useEffect(() => {
     const node = logRef.current;
@@ -218,13 +264,14 @@ export const ChatsPage: React.FC = () => {
   }, [messages.length, selectedId]);
 
   useEffect(() => {
+    if (mode === 'instagram') return;
     const timer = window.setInterval(() => {
       if (document.visibilityState !== 'visible') return;
       void loadList(true);
       if (selectedId) void loadDetail(selectedId);
     }, 8000);
     return () => window.clearInterval(timer);
-  }, [loadDetail, loadList, selectedId]);
+  }, [loadDetail, loadList, mode, selectedId]);
 
   const run = async (action: () => Promise<void>) => {
     setBusy(true);
@@ -297,12 +344,46 @@ export const ChatsPage: React.FC = () => {
     });
   };
 
+  const modeSwitcher = (
+    <div className="chats-modes" role="tablist" aria-label="Канал чатов">
+      <button
+        type="button"
+        className={`chats-mode${mode === 'site' ? ' is-on' : ''}`}
+        onClick={() => { setMode('site'); setScriptsOpen(false); setMobileThread(false); }}
+      >
+        Сайт
+      </button>
+      <button
+        type="button"
+        className={`chats-mode${mode === 'team' ? ' is-on' : ''}`}
+        onClick={() => { setMode('team'); setScriptsOpen(false); setMobileThread(false); }}
+      >
+        Команда
+      </button>
+      {isAdmin ? (
+        <button
+          type="button"
+          className={`chats-mode${mode === 'instagram' ? ' is-on' : ''}`}
+          onClick={() => { setMode('instagram'); setScriptsOpen(false); setMobileThread(false); }}
+        >
+          Instagram{instagramUnread > 0 ? ` (${instagramUnread > 99 ? '99+' : instagramUnread})` : ''}
+        </button>
+      ) : null}
+    </div>
+  );
+
   return (
     <AdminPageLayout
       className="chats-page"
       title="Чаты"
-      description={mode === 'team' ? 'Связь · переписка команды' : 'Связь · сайт и Telegram'}
-      icon={<AppIcon name="bell" size="sm" />}
+      description={
+        mode === 'instagram'
+          ? 'Связь · Instagram Direct (только администраторы)'
+          : mode === 'team'
+            ? 'Связь · переписка команды'
+            : 'Связь · сайт и Telegram'
+      }
+      icon={<AppIcon name={mode === 'instagram' ? 'camera' : 'bell'} size="sm" />}
       backTo="/"
       headerExtra={(
         <>
@@ -312,15 +393,45 @@ export const ChatsPage: React.FC = () => {
               {scriptsOpen ? 'К переписке' : 'Скрипты'}
             </button>
           )}
+          {mode === 'instagram' && isAdmin && igControls ? (
+            <div className="ig-header-actions">
+              <button
+                type="button"
+                className={`ig-status-pill ${igControls.configStatus?.readyToReceive ? 'is-ready' : 'is-warn'}`}
+                onClick={igControls.openSetup}
+                title="Статус подключения Meta Webhook и тестовое сообщение"
+              >
+                <span className="ig-status-dot" />
+                {igControls.configStatus?.readyToReceive
+                  ? igControls.configStatus.readyToReply
+                    ? 'Подключён (приём + ответы)'
+                    : 'Подключён (только приём)'
+                  : 'Настроить подключение'}
+              </button>
+              <button
+                type="button"
+                className="ig-btn"
+                onClick={igControls.refresh}
+                title="Обновить список"
+              >
+                <AppIcon name="refresh" size="xs" />
+                Обновить
+              </button>
+            </div>
+          ) : null}
         </>
       )}
     >
+      {mode === 'instagram' && isAdmin ? (
+        <InstagramInboxPanel
+          modeSwitcher={modeSwitcher}
+          onUnreadChange={setInstagramUnread}
+          onControlsReady={setIgControls}
+        />
+      ) : (
       <div className={`chats-shell${mobileThread ? ' is-thread' : ''}`}>
         <section className="chats-list">
-          <div className="chats-modes" role="tablist" aria-label="Канал чатов">
-            <button type="button" className={`chats-mode${mode === 'site' ? ' is-on' : ''}`} onClick={() => { setMode('site'); setScriptsOpen(false); setMobileThread(false); }}>Сайт</button>
-            <button type="button" className={`chats-mode${mode === 'team' ? ' is-on' : ''}`} onClick={() => { setMode('team'); setScriptsOpen(false); setMobileThread(false); }}>Команда</button>
-          </div>
+          {modeSwitcher}
           {mode === 'team' ? (
             <div className="chats-compose">
               {colleagues.length === 0 ? (
@@ -565,6 +676,7 @@ export const ChatsPage: React.FC = () => {
           )}
         </section>
       </div>
+      )}
     </AdminPageLayout>
   );
 };

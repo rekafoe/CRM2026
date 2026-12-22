@@ -209,13 +209,25 @@ export const TopBar: React.FC<TopBarProps> = ({
             type="button"
             className="pc-nav-btn"
             onClick={onShowSupportChats}
-            title={supportAttentionCount > 0 ? `Чаты: ${supportAttentionCount} ждут внимания` : 'Чаты'}
-            aria-label={supportAttentionCount > 0 ? `Чаты, ждут внимания: ${supportAttentionCount}` : 'Чаты'}
+            title={
+              supportAttentionCount + (isAdmin ? instagramUnread : 0) > 0
+                ? `Чаты: ${supportAttentionCount + (isAdmin ? instagramUnread : 0)} ждут внимания${isAdmin && instagramUnread > 0 ? ` (Instagram: ${instagramUnread})` : ''}`
+                : 'Чаты'
+            }
+            aria-label={
+              supportAttentionCount + (isAdmin ? instagramUnread : 0) > 0
+                ? `Чаты, ждут внимания: ${supportAttentionCount + (isAdmin ? instagramUnread : 0)}`
+                : 'Чаты'
+            }
           >
             <AppIcon name="message" size="sm" />
             <span>Чаты</span>
-            {supportAttentionCount > 0 ? (
-              <span className="pc-count-stamp">{supportAttentionCount > 99 ? '99+' : supportAttentionCount}</span>
+            {supportAttentionCount + (isAdmin ? instagramUnread : 0) > 0 ? (
+              <span className="pc-count-stamp">
+                {supportAttentionCount + (isAdmin ? instagramUnread : 0) > 99
+                  ? '99+'
+                  : supportAttentionCount + (isAdmin ? instagramUnread : 0)}
+              </span>
             ) : null}
           </button>
         ) : null}
@@ -288,20 +300,6 @@ export const TopBar: React.FC<TopBarProps> = ({
             >
               <AppIcon name="chart-up" size="sm" />
               <span>Отчёты</span>
-            </button>
-            <button
-              type="button"
-              className={navClass(sectionActive('/adminpanel/instagram'))}
-              onClick={() => navigate('/adminpanel/instagram')}
-              title={instagramUnread > 0 ? `Instagram Direct: ${instagramUnread} непрочитанных` : 'Instagram Direct (только админы)'}
-              aria-label={instagramUnread > 0 ? `Instagram Direct, непрочитанных: ${instagramUnread}` : 'Instagram Direct'}
-              aria-current={sectionActive('/adminpanel/instagram') ? 'page' : undefined}
-            >
-              <AppIcon name="camera" size="sm" />
-              <span>Instagram</span>
-              {instagramUnread > 0 ? (
-                <span className="pc-count-stamp">{instagramUnread > 99 ? '99+' : instagramUnread}</span>
-              ) : null}
             </button>
             <button
               type="button"

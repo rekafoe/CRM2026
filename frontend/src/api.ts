@@ -1353,8 +1353,8 @@ export const getPrinters = (params?: {
   executor_user_id?: number;
 }) => api.get<Printer[]>('/printers', { params });
 const PRINT_TECHNOLOGIES_CACHE_TTL_MS = 60_000;
-let printTechnologiesCache: { data: Awaited<ReturnType<typeof api.get>>; ts: number } | null = null;
-let printTechnologiesInFlight: ReturnType<typeof api.get> | null = null;
+let printTechnologiesCache: { data: Awaited<ReturnType<typeof api.get<any>>>; ts: number } | null = null;
+let printTechnologiesInFlight: ReturnType<typeof api.get<any>> | null = null;
 
 export function invalidatePrintTechnologiesCache(): void {
   printTechnologiesCache = null;
