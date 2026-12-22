@@ -310,7 +310,7 @@ export const ChatsPage: React.FC = () => {
   }, [searchParams]);
 
   useEffect(() => {
-    if (me && me.role !== 'admin' && mode === 'instagram') {
+    if (me && me.role !== 'admin' && (mode === 'instagram' || mode === 'telegram')) {
       setMode('site');
     }
   }, [me, mode]);
@@ -669,13 +669,15 @@ export const ChatsPage: React.FC = () => {
       >
         Сайт
       </button>
-      <button
-        type="button"
-        className={`chats-mode${mode === 'telegram' ? ' is-on' : ''}`}
-        onClick={() => { setMode('telegram'); setScriptsOpen(false); setMobileThread(false); }}
-      >
-        Telegram
-      </button>
+      {isAdmin ? (
+        <button
+          type="button"
+          className={`chats-mode${mode === 'telegram' ? ' is-on' : ''}`}
+          onClick={() => { setMode('telegram'); setScriptsOpen(false); setMobileThread(false); }}
+        >
+          Telegram
+        </button>
+      ) : null}
       <button
         type="button"
         className={`chats-mode${mode === 'team' ? ' is-on' : ''}`}
@@ -703,7 +705,7 @@ export const ChatsPage: React.FC = () => {
         mode === 'instagram'
           ? 'Связь · Instagram Direct (только администраторы)'
           : mode === 'telegram'
-            ? 'Связь · Telegram'
+            ? 'Связь · Telegram (только администраторы)'
             : mode === 'team'
               ? 'Связь · переписка команды'
               : 'Связь · чаты с сайта'

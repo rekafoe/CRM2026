@@ -435,6 +435,9 @@ async function requireOperatorRow(db: Database, publicIdValue: string, staff: St
     return row
   }
   assertWebsiteChat(row)
+  if (row.channel === 'telegram' && staff.role !== 'admin') {
+    throw new SupportError(403, 'Чаты Telegram доступны только администраторам')
+  }
   return row
 }
 
@@ -961,7 +964,11 @@ export class SupportService {
       ? filterValue as ChatFilter
       : null
     if (!filter) throw new SupportError(400, 'Неизвестный фильтр')
-    const channel = channelValue === 'website' || channelValue === 'telegram' ? channelValue : null
+    const requestedChannel = channelValue === 'website' || channelValue === 'telegram' ? channelValue : null
+    if (requestedChannel === 'telegram' && staff.role !== 'admin') {
+      throw new SupportError(403, 'Чаты Telegram доступны только администраторам')
+    }
+    const channel = staff.role === 'admin' ? requestedChannel : 'website'
     const channelSql = channel ? `c.channel = '${channel}'` : CUSTOMER_CHANNEL_SQL
     const countChannelSql = channel ? `channel = '${channel}'` : `channel IN ('website', 'telegram')`
     const db = await getDb()
@@ -1599,11 +1606,14 @@ export class SupportService {
 
   static async countAttention(staff: StaffActor) {
     const db = await getDb()
+    const channelFilter = staff.role === 'admin'
+      ? `c.channel IN ('website', 'telegram')`
+      : `c.channel = 'website'`
     const row = await db.get<{ c: number }>(
       `SELECT (
          SELECT COUNT(1)
          FROM support_conversations c
-         WHERE c.channel IN ('website', 'telegram')
+         WHERE ${channelFilter}
            AND c.status != 'closed'
            AND (
              SELECT direction FROM support_messages
