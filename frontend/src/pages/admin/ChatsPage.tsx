@@ -697,19 +697,29 @@ export const ChatsPage: React.FC = () => {
     void loadDetail(selectedId, !switched);
   }, [loadDetail, mode, selectedId]);
 
+  const pendingScrollToBottomRef = useRef(false);
+
+  useEffect(() => {
+    if (selectedId) pendingScrollToBottomRef.current = true;
+  }, [selectedId]);
+
   useEffect(() => {
     const node = logRef.current;
-    if (!node) return;
+    if (!node || detailLoading) return;
+    if (pendingScrollToBottomRef.current) {
+      pendingScrollToBottomRef.current = false;
+      const scrollDown = () => {
+        if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
+      };
+      scrollDown();
+      requestAnimationFrame(scrollDown);
+      return;
+    }
     const distanceFromBottom = node.scrollHeight - node.scrollTop - node.clientHeight;
     if (distanceFromBottom < 140) {
       node.scrollTop = node.scrollHeight;
     }
-  }, [messages.length]);
-
-  useEffect(() => {
-    const node = logRef.current;
-    if (node) node.scrollTop = node.scrollHeight;
-  }, [selectedId]);
+  }, [detailLoading, messages.length, selectedId]);
 
   useEffect(() => {
     const el = textareaRef.current;
