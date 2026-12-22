@@ -109,10 +109,23 @@ export interface ChatPresenceEntry {
   updatedAt: number;
 }
 
+export interface ChatAttachmentsDiskStats {
+  filesCount: number;
+  totalBytes: number;
+  oldestFileAt: string | null;
+  retentionDays: number;
+}
+
 export const supportChatsApi = {
   me: () => get<CurrentStaff>('/auth/me'),
   attention: () => get<{ count: number }>('/chats/attention'),
   telegramAccounts: () => get<{ accounts: TelegramAccountOption[] }>('/chats/telegram-accounts'),
+  attachmentsStats: () => get<ChatAttachmentsDiskStats>('/chats/attachments-stats'),
+  cleanupAttachments: (retentionDays?: number) =>
+    send<{ deletedFiles: number; freedBytes: number; retentionDays: number }>(
+      '/chats/attachments-cleanup',
+      retentionDays ? { retentionDays } : undefined,
+    ),
   getStreamUrl: async (): Promise<string> => {
     const { token } = await get<{ token: string }>('/chats/stream/token');
     const base = (apiClient.defaults.baseURL || '/api').replace(/\/+$/, '');
@@ -121,12 +134,25 @@ export const supportChatsApi = {
       : window.location.origin;
     return `${origin}/api/chats/stream?token=${encodeURIComponent(token)}`;
   },
-  list: (filter: ChatFilter, channel?: 'website' | 'telegram', accountKey?: string, query?: string) => {
+  list: (
+    filter: ChatFilter,
+    channel?: 'website' | 'telegram',
+    accountKey?: string,
+    query?: string,
+    pagination?: { limit?: number; offset?: number },
+  ) => {
     const params = new URLSearchParams({ filter });
     if (channel) params.set('channel', channel);
     if (channel === 'telegram' && accountKey) params.set('accountKey', accountKey);
     if (query && query.trim()) params.set('q', query.trim());
-    return get<{ conversations: OperatorConversation[]; unassignedCount: number }>(
+    if (pagination?.limit) params.set('limit', String(pagination.limit));
+    if (pagination?.offset) params.set('offset', String(pagination.offset));
+    return get<{
+      conversations: OperatorConversation[];
+      unassignedCount: number;
+      hasMore?: boolean;
+      nextOffset?: number | null;
+    }>(
       `/chats/conversations?${params.toString()}`,
     );
   },
@@ -138,10 +164,21 @@ export const supportChatsApi = {
   listStaff: () => get<{ conversations: OperatorConversation[] }>('/chats/staff'),
   openStaff: (userId: number) =>
     send<{ conversation: OperatorConversation }>('/chats/staff', { userId }),
-  detail: (id: string) =>
-    get<{ conversation: OperatorConversation; messages: OperatorMessage[]; presence?: ChatPresenceEntry[] }>(
-      `/chats/conversations/${encodeURIComponent(id)}`,
-    ),
+  detail: (id: string, pagination?: { beforeId?: string; limit?: number }) => {
+    const params = new URLSearchParams();
+    if (pagination?.beforeId) params.set('beforeId', pagination.beforeId);
+    if (pagination?.limit) params.set('limit', String(pagination.limit));
+    const qs = params.toString();
+    return get<{
+      conversation: OperatorConversation;
+      messages: OperatorMessage[];
+      presence?: ChatPresenceEntry[];
+      hasMoreMessages?: boolean;
+      oldestMessageId?: string | null;
+    }>(
+      `/chats/conversations/${encodeURIComponent(id)}${qs ? `?${qs}` : ''}`,
+    );
+  },
   claim: (id: string, takeOver = false) =>
     send<{ conversation: OperatorConversation }>(
       `/chats/conversations/${encodeURIComponent(id)}/claim`,

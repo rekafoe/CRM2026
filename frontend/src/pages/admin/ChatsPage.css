@@ -1374,6 +1374,12 @@ a.chats-chip-link {
   background: var(--pc-surface-2);
 }
 
+.chats-load-more {
+  display: flex;
+  justify-content: center;
+  padding: 10px 8px;
+}
+
 @media (max-width: 860px) {
   .chats-shell { grid-template-columns: 1fr; }
   .chats-shell.is-thread .chats-list { display: none; }

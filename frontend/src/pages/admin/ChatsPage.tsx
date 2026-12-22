@@ -354,10 +354,18 @@ export const ChatsPage: React.FC = () => {
   }, [soundMuted]);
   const [writeTo, setWriteTo] = useState<number | ''>('');
   const [conversations, setConversations] = useState<OperatorConversation[]>([]);
+  const [listHasMore, setListHasMore] = useState(false);
+  const [listNextOffset, setListNextOffset] = useState<number | null>(null);
+  const [loadingMoreList, setLoadingMoreList] = useState(false);
   const [unassignedCount, setUnassignedCount] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [mobileThread, setMobileThread] = useState(false);
   const [messages, setMessages] = useState<OperatorMessage[]>([]);
+  const [hasMoreMessages, setHasMoreMessages] = useState(false);
+  const [oldestMessageId, setOldestMessageId] = useState<string | null>(null);
+  const [loadingOlderMessages, setLoadingOlderMessages] = useState(false);
+  const [diskStats, setDiskStats] = useState<{ filesCount: number; totalBytes: number; retentionDays: number } | null>(null);
+  const [cleaningDisk, setCleaningDisk] = useState(false);
   const [presence, setPresence] = useState<ChatPresenceEntry[]>([]);
   const lastTypingPingRef = useRef(0);
   const [operators, setOperators] = useState<ChatOperator[]>([]);
@@ -444,10 +452,17 @@ export const ChatsPage: React.FC = () => {
           mode === 'telegram' ? 'telegram' : 'website',
           mode === 'telegram' ? (tgAccountFilter || undefined) : undefined,
           searchQuery || undefined,
+          { limit: 50, offset: 0 },
         ).then((data) => {
           setUnassignedCount(data.unassignedCount);
+          setListHasMore(Boolean(data.hasMore));
+          setListNextOffset(data.nextOffset ?? null);
           return data.conversations;
         });
+      if (mode === 'team') {
+        setListHasMore(false);
+        setListNextOffset(null);
+      }
       setConversations(conversations);
       setError(null);
       if (!silent) {
@@ -465,15 +480,43 @@ export const ChatsPage: React.FC = () => {
     }
   }, [filter, mode, searchQuery, tgAccountFilter]);
 
+  const loadMoreConversations = useCallback(async () => {
+    if (mode === 'instagram' || mode === 'team' || !listHasMore || listNextOffset == null || loadingMoreList) return;
+    setLoadingMoreList(true);
+    try {
+      const data = await supportChatsApi.list(
+        filter,
+        mode === 'telegram' ? 'telegram' : 'website',
+        mode === 'telegram' ? (tgAccountFilter || undefined) : undefined,
+        searchQuery || undefined,
+        { limit: 50, offset: listNextOffset },
+      );
+      setUnassignedCount(data.unassignedCount);
+      setListHasMore(Boolean(data.hasMore));
+      setListNextOffset(data.nextOffset ?? null);
+      setConversations((current) => {
+        const seen = new Set(current.map((item) => item.id));
+        const extra = data.conversations.filter((item) => !seen.has(item.id));
+        return extra.length > 0 ? [...current, ...extra] : current;
+      });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Не удалось подгрузить чаты');
+    } finally {
+      setLoadingMoreList(false);
+    }
+  }, [filter, listHasMore, listNextOffset, loadingMoreList, mode, searchQuery, tgAccountFilter]);
+
   const loadDetail = useCallback(async (id: string, silent = false) => {
     if (silent && inFlightDetailRef.current) return;
     const seq = ++detailReqSeqRef.current;
     inFlightDetailRef.current = true;
     if (!silent) setDetailLoading(true);
     try {
-      const data = await supportChatsApi.detail(id);
+      const data = await supportChatsApi.detail(id, { limit: 100 });
       if (seq !== detailReqSeqRef.current) return;
       setMessages(data.messages);
+      setHasMoreMessages(Boolean(data.hasMoreMessages));
+      setOldestMessageId(data.oldestMessageId ?? null);
       if (Array.isArray(data.presence)) {
         setPresence(data.presence.filter((entry) => entry.userId !== me?.id));
       }
@@ -493,6 +536,42 @@ export const ChatsPage: React.FC = () => {
       if (seq === detailReqSeqRef.current) setDetailLoading(false);
     }
   }, [me?.id]);
+
+  const loadOlderMessages = useCallback(async () => {
+    if (!selectedId || !hasMoreMessages || !oldestMessageId || loadingOlderMessages) return;
+    setLoadingOlderMessages(true);
+    try {
+      const data = await supportChatsApi.detail(selectedId, { beforeId: oldestMessageId, limit: 100 });
+      setHasMoreMessages(Boolean(data.hasMoreMessages));
+      setOldestMessageId(data.oldestMessageId ?? null);
+      setMessages((current) => {
+        const seen = new Set(current.map((m) => m.id));
+        const older = data.messages.filter((m) => !seen.has(m.id));
+        return older.length > 0 ? [...older, ...current] : current;
+      });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Не удалось загрузить ранние сообщения');
+    } finally {
+      setLoadingOlderMessages(false);
+    }
+  }, [hasMoreMessages, loadingOlderMessages, oldestMessageId, selectedId]);
+
+  const loadDiskStats = useCallback(async () => {
+    try {
+      const stats = await supportChatsApi.attachmentsStats();
+      setDiskStats({
+        filesCount: stats.filesCount,
+        totalBytes: stats.totalBytes,
+        retentionDays: stats.retentionDays,
+      });
+    } catch {
+      // ignore if forbidden or unavailable
+    }
+  }, []);
+
+  useEffect(() => {
+    if (me?.role === 'admin') void loadDiskStats();
+  }, [loadDiskStats, me?.role]);
 
   useEffect(() => {
     void supportChatsApi.me().then(setMe).catch(() => setMe(null));
@@ -1136,6 +1215,30 @@ export const ChatsPage: React.FC = () => {
           )}
           {mode !== 'instagram' && (
             <>
+              {isAdmin && diskStats && (
+                <button
+                  type="button"
+                  className="ig-btn"
+                  disabled={cleaningDisk}
+                  onClick={() => {
+                    if (!window.confirm(`Очистить вложения старше ${diskStats.retentionDays} дн.?`)) return;
+                    setCleaningDisk(true);
+                    void supportChatsApi.cleanupAttachments(diskStats.retentionDays)
+                      .then((res) => {
+                        setError(null);
+                        window.alert(`Удалено файлов: ${res.deletedFiles} (освобождено ${formatFileSize(res.freedBytes) || '0 Б'})`);
+                        void loadDiskStats();
+                      })
+                      .catch((cause) => {
+                        setError(cause instanceof Error ? cause.message : 'Не удалось очистить хранилище');
+                      })
+                      .finally(() => setCleaningDisk(false));
+                  }}
+                  title={`Вложений на диске: ${diskStats.filesCount} · Автоочистка старше ${diskStats.retentionDays} дн.`}
+                >
+                  {cleaningDisk ? 'Очистка...' : `Диск: ${formatFileSize(diskStats.totalBytes) || '0 Б'}`}
+                </button>
+              )}
               <button
                 type="button"
                 className="ig-btn"
@@ -1425,6 +1528,18 @@ export const ChatsPage: React.FC = () => {
                 </article>
               );
             })}
+            {listHasMore && mode !== 'team' && (
+              <div className="chats-load-more">
+                <button
+                  type="button"
+                  className="chats-btn"
+                  disabled={loadingMoreList}
+                  onClick={() => void loadMoreConversations()}
+                >
+                  {loadingMoreList ? 'Загрузка...' : 'Показать ещё'}
+                </button>
+              </div>
+            )}
           </div>
         </section>
 
@@ -1533,6 +1648,18 @@ export const ChatsPage: React.FC = () => {
                   </>
                 ) : (
                   <>
+                    {hasMoreMessages && (
+                      <div className="chats-load-more">
+                        <button
+                          type="button"
+                          className="chats-btn"
+                          disabled={loadingOlderMessages}
+                          onClick={() => void loadOlderMessages()}
+                        >
+                          {loadingOlderMessages ? 'Загрузка...' : 'Загрузить более ранние сообщения'}
+                        </button>
+                      </div>
+                    )}
                     {groupedMessages.map((group) => {
                       const imageAtts = group.messages
                         .map((m) => m.attachment)

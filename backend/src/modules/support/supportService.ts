@@ -1060,6 +1060,7 @@ export class SupportService {
     channelValue?: unknown,
     accountKeyValue?: unknown,
     searchValue?: unknown,
+    pagination?: { limit?: unknown; offset?: unknown },
   ) {
     const filter = typeof filterValue === 'string' && FILTERS.has(filterValue as ChatFilter)
       ? filterValue as ChatFilter
@@ -1127,11 +1128,19 @@ export class SupportService {
       const pattern = `%${rawSearch}%`
       params.push(pattern, pattern, pattern, pattern, pattern, useFts ? ftsQuery : pattern)
     }
+    const rawLimit = Number(pagination?.limit)
+    const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(10, Math.floor(rawLimit))) : 50
+    const rawOffset = Number(pagination?.offset)
+    const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0
     if (filter === 'mine') params.push(staff.id)
-    const rows = await db.all<ConversationRow[]>(
-      `${CONVERSATION_SELECT} WHERE ${where} ORDER BY c.last_message_at DESC LIMIT 100`,
+    const fetchedRows = await db.all<ConversationRow[]>(
+      `${CONVERSATION_SELECT} WHERE ${where} ORDER BY c.last_message_at DESC LIMIT ? OFFSET ?`,
       ...params,
+      limit + 1,
+      offset,
     )
+    const hasMore = fetchedRows.length > limit
+    const rows = hasMore ? fetchedRows.slice(0, limit) : fetchedRows
     const countParams: unknown[] = []
     if (accountKey && accountKey !== 'bot') countParams.push(accountKey)
     const count = await db.get<{ c: number }>(
@@ -1172,35 +1181,75 @@ export class SupportService {
         ),
       ),
       unassignedCount: Number(count?.c || 0),
+      hasMore,
+      nextOffset: hasMore ? offset + rows.length : null,
     }
   }
 
-  static async getForOperator(staff: StaffActor, publicIdValue: string) {
+  static async getForOperator(
+    staff: StaffActor,
+    publicIdValue: string,
+    pagination?: { beforeId?: unknown; limit?: unknown },
+  ) {
     const db = await getDb()
     const loaded = await requireOperatorRow(db, publicIdValue, staff)
+    const rawLimit = Number(pagination?.limit)
+    const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(20, Math.floor(rawLimit))) : 100
+    const rawBeforeId = Number(pagination?.beforeId)
+    const beforeId = Number.isInteger(rawBeforeId) && rawBeforeId > 0 ? rawBeforeId : null
+
+    const loadMessagesPage = async (conversationId: number) => {
+      const fetched = beforeId
+        ? await db.all<MessageRow[]>(
+            `SELECT id, direction, body, operator_name, operator_user_id, created_at,
+                    attachment_name, attachment_mime, attachment_size, attachment_file
+             FROM support_messages
+             WHERE conversation_id = ? AND id < ?
+             ORDER BY id DESC LIMIT ?`,
+            conversationId,
+            beforeId,
+            limit + 1,
+          )
+        : await db.all<MessageRow[]>(
+            `SELECT id, direction, body, operator_name, operator_user_id, created_at,
+                    attachment_name, attachment_mime, attachment_size, attachment_file
+             FROM support_messages
+             WHERE conversation_id = ?
+             ORDER BY id DESC LIMIT ?`,
+            conversationId,
+            limit + 1,
+          )
+      const hasMoreMessages = fetched.length > limit
+      const pageRows = (hasMoreMessages ? fetched.slice(0, limit) : fetched).reverse()
+      const oldestMessageId = pageRows.length > 0 ? String(pageRows[0].id) : null
+      return { pageRows, hasMoreMessages, oldestMessageId }
+    }
+
     if (loaded.channel === 'staff') {
-      await db.run(
-        `UPDATE support_conversations
-         SET staff_low_unread = CASE WHEN staff_low_id = ? THEN 0 ELSE staff_low_unread END,
-             staff_high_unread = CASE WHEN staff_high_id = ? THEN 0 ELSE staff_high_unread END
-         WHERE id = ?`,
-        staff.id,
-        staff.id,
-        loaded.id,
-      )
-      const cleared = {
-        ...loaded,
-        staff_low_unread: loaded.staff_low_id === staff.id ? 0 : loaded.staff_low_unread,
-        staff_high_unread: loaded.staff_high_id === staff.id ? 0 : loaded.staff_high_unread,
+      if (!beforeId) {
+        await db.run(
+          `UPDATE support_conversations
+           SET staff_low_unread = CASE WHEN staff_low_id = ? THEN 0 ELSE staff_low_unread END,
+               staff_high_unread = CASE WHEN staff_high_id = ? THEN 0 ELSE staff_high_unread END
+           WHERE id = ?`,
+          staff.id,
+          staff.id,
+          loaded.id,
+        )
       }
-      const messages = await db.all<MessageRow[]>(
-        `SELECT id, direction, body, operator_name, operator_user_id, created_at,
-                attachment_name, attachment_mime, attachment_size, attachment_file
-         FROM support_messages WHERE conversation_id = ? ORDER BY id ASC LIMIT 500`,
-        loaded.id,
-      )
+      const cleared = !beforeId
+        ? {
+            ...loaded,
+            staff_low_unread: loaded.staff_low_id === staff.id ? 0 : loaded.staff_low_unread,
+            staff_high_unread: loaded.staff_high_id === staff.id ? 0 : loaded.staff_high_unread,
+          }
+        : loaded
+      const { pageRows: messages, hasMoreMessages, oldestMessageId } = await loadMessagesPage(loaded.id)
       return {
         conversation: presentStaff(cleared, staff.id),
+        presence: getChatPresence(loaded.public_id, staff.id),
+        hasMoreMessages,
+        oldestMessageId,
         messages: messages.map((message) => {
           const attachment = presentAttachment(message)
           return {
@@ -1215,40 +1264,39 @@ export class SupportService {
       }
     }
     const row = await rememberOrder(db, loaded)
-    const messages = await db.all<MessageRow[]>(
-      `SELECT id, direction, body, operator_name, operator_user_id, created_at,
-              attachment_name, attachment_mime, attachment_size, attachment_file
-       FROM support_messages WHERE conversation_id = ? ORDER BY id ASC LIMIT 500`,
-      row.id,
-    )
-    const hasReads = await hasConversationReadsTable(db)
-    if (hasReads) {
-      let maxInId = 0
-      for (const m of messages) {
-        if (m.direction === 'in' && m.id > maxInId) maxInId = m.id
+    const { pageRows: messages, hasMoreMessages, oldestMessageId } = await loadMessagesPage(row.id)
+    if (!beforeId) {
+      const hasReads = await hasConversationReadsTable(db)
+      if (hasReads) {
+        let maxInId = 0
+        for (const m of messages) {
+          if (m.direction === 'in' && m.id > maxInId) maxInId = m.id
+        }
+        if (maxInId > 0) {
+          await db.run(
+            `INSERT INTO support_conversation_reads (conversation_id, user_id, last_read_message_id, updated_at)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(conversation_id, user_id) DO UPDATE SET
+               last_read_message_id = CASE
+                 WHEN excluded.last_read_message_id > support_conversation_reads.last_read_message_id
+                 THEN excluded.last_read_message_id
+                 ELSE support_conversation_reads.last_read_message_id
+               END,
+               updated_at = excluded.updated_at`,
+            row.id,
+            staff.id,
+            maxInId,
+            nowIso(),
+          )
+        }
       }
-      if (maxInId > 0) {
-        await db.run(
-          `INSERT INTO support_conversation_reads (conversation_id, user_id, last_read_message_id, updated_at)
-           VALUES (?, ?, ?, ?)
-           ON CONFLICT(conversation_id, user_id) DO UPDATE SET
-             last_read_message_id = CASE
-               WHEN excluded.last_read_message_id > support_conversation_reads.last_read_message_id
-               THEN excluded.last_read_message_id
-               ELSE support_conversation_reads.last_read_message_id
-             END,
-             updated_at = excluded.updated_at`,
-          row.id,
-          staff.id,
-          maxInId,
-          nowIso(),
-        )
-      }
+      await db.run('UPDATE support_conversations SET operator_unread = 0 WHERE id = ?', row.id)
     }
-    await db.run('UPDATE support_conversations SET operator_unread = 0 WHERE id = ?', row.id)
     return {
-      conversation: presentOperator({ ...row, operator_unread: 0 }, staff.id),
+      conversation: presentOperator(!beforeId ? { ...row, operator_unread: 0 } : row, staff.id),
       presence: getChatPresence(row.public_id, staff.id),
+      hasMoreMessages,
+      oldestMessageId,
       messages: messages.map((message) => {
         const attachment = presentAttachment(message)
         return {

@@ -324,6 +324,9 @@ async function startServer() {
       startSmsDebounceWorker()
       startCampaignWorker()
       startEditorProductionWorker()
+      import('./modules/support/supportAttachments')
+        .then((mod) => mod.startChatAttachmentCleanupScheduler())
+        .catch(() => {})
       logger.info(`Server running on port ${port}`)
       logger.info(`Uploads directory: ${uploadsDir}`)
       const tgMode = !telegramConfig.enabled

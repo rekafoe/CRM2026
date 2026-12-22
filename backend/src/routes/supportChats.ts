@@ -10,7 +10,9 @@ import { SupportError } from '../modules/support/supportErrors'
 import { assertOperatorRole, StaffActor, SupportService } from '../modules/support/supportService'
 import {
   attachmentFromMulterFile,
+  cleanupOldChatAttachments,
   createChatAttachmentMulter,
+  getChatAttachmentsDiskStats,
   resolveChatAttachmentPath,
   safeUnlinkChatAttachment,
   signChatAttachmentToken,
@@ -112,6 +114,24 @@ router.get('/stream', (req, res) => {
   })
 })
 
+router.get('/attachments-stats', asyncHandler(async (req: AuthenticatedRequest, res) => {
+  const actor = await staff(req)
+  if (actor.role !== 'admin') {
+    throw new SupportError(403, 'Статистика хранилища доступна только администраторам')
+  }
+  res.json(await getChatAttachmentsDiskStats())
+}))
+
+router.post('/attachments-cleanup', asyncHandler(async (req: AuthenticatedRequest, res) => {
+  const actor = await staff(req)
+  if (actor.role !== 'admin') {
+    throw new SupportError(403, 'Очистка хранилища доступна только администраторам')
+  }
+  const body = record(req.body)
+  const retentionDays = body.retentionDays != null ? Number(body.retentionDays) : undefined
+  res.json(await cleanupOldChatAttachments(retentionDays))
+}))
+
 router.get('/conversations', asyncHandler(async (req: AuthenticatedRequest, res) => {
   const actor = await staff(req)
   res.json(
@@ -121,6 +141,7 @@ router.get('/conversations', asyncHandler(async (req: AuthenticatedRequest, res)
       req.query.channel,
       req.query.accountKey,
       req.query.q,
+      { limit: req.query.limit, offset: req.query.offset },
     ),
   )
 }))
@@ -135,7 +156,12 @@ router.post('/conversations/:id/notes', asyncHandler(async (req: AuthenticatedRe
 
 router.get('/conversations/:id', asyncHandler(async (req: AuthenticatedRequest, res) => {
   const actor = await staff(req)
-  res.json(await SupportService.getForOperator(actor, publicId(String(req.params.id))))
+  res.json(
+    await SupportService.getForOperator(actor, publicId(String(req.params.id)), {
+      beforeId: req.query.beforeId,
+      limit: req.query.limit,
+    }),
+  )
 }))
 
 router.post('/conversations/:id/claim', asyncHandler(async (req: AuthenticatedRequest, res) => {

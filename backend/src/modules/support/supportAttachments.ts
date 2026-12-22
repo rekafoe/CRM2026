@@ -138,3 +138,105 @@ export function verifyChatAttachmentToken(storedName: string, token: unknown): b
   if (a.length !== b.length) return false
   return crypto.timingSafeEqual(a, b)
 }
+
+const defaultRetentionDays = Number(process.env.SUPPORT_CHAT_ATTACHMENT_RETENTION_DAYS || 90)
+export const SUPPORT_CHAT_ATTACHMENT_RETENTION_DAYS =
+  Number.isFinite(defaultRetentionDays) && defaultRetentionDays > 0
+    ? Math.floor(defaultRetentionDays)
+    : 90
+
+export interface ChatAttachmentsDiskStats {
+  filesCount: number
+  totalBytes: number
+  oldestFileAt: string | null
+  retentionDays: number
+}
+
+export async function getChatAttachmentsDiskStats(): Promise<ChatAttachmentsDiskStats> {
+  ensureChatAttachmentsDir()
+  let filesCount = 0
+  let totalBytes = 0
+  let oldestMs: number | null = null
+  const entries = await fs.promises.readdir(supportChatAttachmentsDir, { withFileTypes: true }).catch(() => [])
+  for (const entry of entries) {
+    if (!entry.isFile()) continue
+    const stat = await fs.promises.stat(path.join(supportChatAttachmentsDir, entry.name)).catch(() => null)
+    if (!stat) continue
+    filesCount += 1
+    totalBytes += stat.size
+    if (oldestMs === null || stat.mtimeMs < oldestMs) oldestMs = stat.mtimeMs
+  }
+  return {
+    filesCount,
+    totalBytes,
+    oldestFileAt: oldestMs !== null ? new Date(oldestMs).toISOString() : null,
+    retentionDays: SUPPORT_CHAT_ATTACHMENT_RETENTION_DAYS,
+  }
+}
+
+export async function cleanupOldChatAttachments(
+  retentionDays: number = SUPPORT_CHAT_ATTACHMENT_RETENTION_DAYS,
+): Promise<{ deletedFiles: number; freedBytes: number; retentionDays: number }> {
+  const safeDays = Number.isFinite(retentionDays) && retentionDays >= 1
+    ? Math.floor(retentionDays)
+    : SUPPORT_CHAT_ATTACHMENT_RETENTION_DAYS
+  const cutoffMs = Date.now() - safeDays * 24 * 60 * 60 * 1000
+  ensureChatAttachmentsDir()
+  const entries = await fs.promises.readdir(supportChatAttachmentsDir, { withFileTypes: true }).catch(() => [])
+  const removedNames: string[] = []
+  let freedBytes = 0
+  for (const entry of entries) {
+    if (!entry.isFile()) continue
+    const fullPath = path.join(supportChatAttachmentsDir, entry.name)
+    const stat = await fs.promises.stat(fullPath).catch(() => null)
+    if (!stat || stat.mtimeMs >= cutoffMs) continue
+    try {
+      await fs.promises.unlink(fullPath)
+      removedNames.push(entry.name)
+      freedBytes += stat.size
+    } catch {
+      // ignore single file unlink error
+    }
+  }
+  if (removedNames.length > 0) {
+    try {
+      const { getDb } = await import('../../config/database')
+      const db = await getDb()
+      const chunkSize = 200
+      for (let i = 0; i < removedNames.length; i += chunkSize) {
+        const chunk = removedNames.slice(i, i + chunkSize)
+        const placeholders = chunk.map(() => '?').join(', ')
+        await db.run(
+          `UPDATE support_messages SET attachment_file = NULL WHERE attachment_file IN (${placeholders})`,
+          ...chunk,
+        )
+      }
+    } catch (err) {
+      console.warn('[support-attachments] failed to clear DB references after cleanup:', (err as Error).message)
+    }
+  }
+  return { deletedFiles: removedNames.length, freedBytes, retentionDays: safeDays }
+}
+
+let cleanupSchedulerStarted = false
+export function startChatAttachmentCleanupScheduler(): void {
+  if (cleanupSchedulerStarted) return
+  cleanupSchedulerStarted = true
+  const run = () => {
+    void cleanupOldChatAttachments()
+      .then((res) => {
+        if (res.deletedFiles > 0) {
+          console.log(
+            `[support-attachments] cleaned ${res.deletedFiles} files (${Math.round(res.freedBytes / 1024 / 1024)} MB, older than ${res.retentionDays}d)`,
+          )
+        }
+      })
+      .catch((err) => {
+        console.warn('[support-attachments] scheduled cleanup failed:', (err as Error).message)
+      })
+  }
+  const initialTimer = setTimeout(run, 60_000)
+  initialTimer.unref?.()
+  const intervalTimer = setInterval(run, 24 * 60 * 60 * 1000)
+  intervalTimer.unref?.()
+}
