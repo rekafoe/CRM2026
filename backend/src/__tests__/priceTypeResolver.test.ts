@@ -264,4 +264,39 @@ describe('price_types migration, repository, and resolver', () => {
     expect(getItemReadyOffsetMs(item, 'website', override)).toBe(12 * 60 * 60 * 1000);
     expect(getItemReadyLabel(item, 'website', override)).toBe('12 часов');
   });
+
+  test('resolveAllowedPriceTypeKeys matches keys case-insensitively and preserves canonical casing', () => {
+    const catalog: PriceTypeDTO[] = [
+      makePriceType({ id: 1, key: 'Standard', name: 'Standard', sortOrder: 0 }),
+      makePriceType({ id: 2, key: 'online', name: 'Online', sortOrder: 1 }),
+      makePriceType({ id: 3, key: 'b2b_opt', name: 'B2B', legalOnly: true, sortOrder: 2 }),
+    ];
+
+    expect(
+      resolveAllowedPriceTypeKeys({
+        catalog,
+        productAllowed: ['ONLINE', 'standard', 'B2B_OPT'],
+        subtypeAllowed: ['Standard', 'ONLINE'],
+        channel: 'website',
+      })
+    ).toEqual(['online', 'Standard']);
+  });
+
+  test('extractProductAllowedPriceTypes handles constraints, overrides, and legacy simplified', () => {
+    const { extractProductAllowedPriceTypes } = require('../modules/pricing/services/priceTypeResolver');
+
+    expect(
+      extractProductAllowedPriceTypes(JSON.stringify({ allowed_price_types: ['Standard', 'online'] }))
+    ).toEqual(['standard', 'online']);
+
+    expect(
+      extractProductAllowedPriceTypes({ overrides: { allowed_price_types: ['PROMO', 'urgent'] } })
+    ).toEqual(['promo', 'urgent']);
+
+    expect(
+      extractProductAllowedPriceTypes({}, { allowed_price_types: ['special'] })
+    ).toEqual(['special']);
+
+    expect(extractProductAllowedPriceTypes(null, null)).toEqual([]);
+  });
 });
