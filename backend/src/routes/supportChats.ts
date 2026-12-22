@@ -215,7 +215,11 @@ async function loadAttachmentMeta(storedName: string) {
 }
 
 function sendAttachmentFile(
-  res: { setHeader: (name: string, value: string) => void; sendFile: (filePath: string) => void },
+  res: {
+    setHeader: (name: string, value: string) => void
+    removeHeader?: (name: string) => void
+    sendFile: (filePath: string) => void
+  },
   filePath: string,
   meta: { attachment_name: string | null; attachment_mime: string | null } | undefined,
   storedName: string,
@@ -238,6 +242,9 @@ function sendAttachmentFile(
       mime.startsWith('audio/') ||
       mime.startsWith('video/') ||
       mime === 'application/pdf')
+  if (isInline && mime === 'application/pdf' && typeof res.removeHeader === 'function') {
+    res.removeHeader('X-Frame-Options')
+  }
   const safeName = encodeURIComponent(meta?.attachment_name || storedName)
   res.setHeader(
     'Content-Disposition',

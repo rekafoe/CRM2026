@@ -309,14 +309,32 @@ const ChatAttachmentView: React.FC<{ attachment: ChatAttachment }> = ({ attachme
           <div className="chats-pdf-modal" onClick={(e) => e.stopPropagation()}>
             <div className="chats-notes-modal-head">
               <strong>{attachment.name}</strong>
-              <button
-                type="button"
-                className="chats-btn"
-                onClick={() => setPdfPreviewUrl(null)}
-                aria-label="Закрыть предпросмотр"
-              >
-                <AppIcon name="x" size="xs" />
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <a
+                  href={pdfPreviewUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="chats-btn"
+                >
+                  В новой вкладке
+                </a>
+                <button
+                  type="button"
+                  className="chats-btn"
+                  onClick={() => void handleDownload()}
+                  disabled={downloading}
+                >
+                  Скачать
+                </button>
+                <button
+                  type="button"
+                  className="chats-btn"
+                  onClick={() => setPdfPreviewUrl(null)}
+                  aria-label="Закрыть предпросмотр"
+                >
+                  <AppIcon name="x" size="xs" />
+                </button>
+              </div>
             </div>
             <iframe className="chats-pdf-frame" src={pdfPreviewUrl} title={attachment.name} />
           </div>
