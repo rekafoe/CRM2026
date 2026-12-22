@@ -10,7 +10,12 @@ import {
   ReplyScript,
   supportChatsApi,
 } from '../../services/supportChats';
-import { instagramApi } from '../../services/instagram';
+import {
+  AiReplyConflictCheckResult,
+  AiReplyExampleRecord,
+  instagramApi,
+  InstagramAiDraftResult,
+} from '../../services/instagram';
 import { InstagramHeaderControls, InstagramInboxPage } from './InstagramInboxPage';
 import './ChatsPage.css';
 
@@ -134,6 +139,26 @@ export const ChatsPage: React.FC = () => {
   const [closeArmed, setCloseArmed] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newBody, setNewBody] = useState('');
+  const [aiDraftLoading, setAiDraftLoading] = useState(false);
+  const [aiDraftMeta, setAiDraftMeta] = useState<Pick<InstagramAiDraftResult, 'model' | 'toolCalls'> | null>(null);
+  const [lastAiDraftText, setLastAiDraftText] = useState<string | null>(null);
+  const [copiedDraft, setCopiedDraft] = useState(false);
+  const [savingExample, setSavingExample] = useState(false);
+  const [savedExampleNotice, setSavedExampleNotice] = useState(false);
+  const [examplesOpen, setExamplesOpen] = useState(false);
+  const [examplesFilter, setExamplesFilter] = useState<'pending' | 'approved' | 'all'>('pending');
+  const [examples, setExamples] = useState<AiReplyExampleRecord[]>([]);
+  const [pendingExamplesCount, setPendingExamplesCount] = useState(0);
+  const [approvedExamplesCount, setApprovedExamplesCount] = useState(0);
+  const [examplesLoading, setExamplesLoading] = useState(false);
+  const [checkingConflictId, setCheckingConflictId] = useState<number | 'composer' | null>(null);
+  const [conflictDialog, setConflictDialog] = useState<{
+    mode: 'composer' | 'approve';
+    exampleId?: number;
+    clientQuestion: string;
+    operatorReply: string;
+    result: AiReplyConflictCheckResult;
+  } | null>(null);
   const logRef = useRef<HTMLDivElement>(null);
   const sendingRef = useRef(false);
 
@@ -246,8 +271,30 @@ export const ChatsPage: React.FC = () => {
     void loadList();
   }, [loadList, mode]);
 
+  const loadExamples = useCallback(async (exFilter: 'pending' | 'approved' | 'all' = examplesFilter) => {
+    if (!isAdmin) return;
+    setExamplesLoading(true);
+    try {
+      const res = await instagramApi.listReplyExamples(exFilter === 'all' ? undefined : exFilter);
+      setExamples(res.items);
+      setPendingExamplesCount(res.pendingCount);
+      setApprovedExamplesCount(res.approvedCount);
+    } catch {
+      // ignore
+    } finally {
+      setExamplesLoading(false);
+    }
+  }, [examplesFilter, isAdmin]);
+
+  useEffect(() => {
+    if (!isAdmin || mode !== 'site') return;
+    void loadExamples('pending');
+  }, [isAdmin, loadExamples, mode]);
+
   useEffect(() => {
     if (mode === 'instagram') return;
+    setAiDraftMeta(null);
+    setLastAiDraftText(null);
     if (!selectedId) {
       setMessages([]);
       return;
@@ -296,10 +343,16 @@ export const ChatsPage: React.FC = () => {
     const text = draft.trim();
     if (!selectedId || !text || busy || sendingRef.current) return;
     sendingRef.current = true;
+    const prevAiDraft = isAdmin && selected?.channel !== 'staff' ? (lastAiDraftText || undefined) : undefined;
     void run(async () => {
-      const result = await supportChatsApi.reply(selectedId, text);
+      const result = await supportChatsApi.reply(selectedId, text, prevAiDraft);
       setDraft('');
       setInserted(null);
+      setAiDraftMeta(null);
+      setLastAiDraftText(null);
+      if (prevAiDraft && prevAiDraft.trim() !== text) {
+        void loadExamples(examplesFilter);
+      }
       setMessages((current) => [...current.filter((item) => item.id !== result.message.id), result.message]);
       setConversations((current) => current.map((item) => (
         item.id === result.conversation.id ? result.conversation : item
@@ -307,6 +360,147 @@ export const ChatsPage: React.FC = () => {
     }).finally(() => {
       sendingRef.current = false;
     });
+  };
+
+  const handleGenerateAiDraft = async () => {
+    if (!isAdmin || !selected || selected.channel === 'staff' || aiDraftLoading || messages.length === 0) return;
+    setAiDraftLoading(true);
+    setError(null);
+    try {
+      const res = await supportChatsApi.generateAiDraft(selected.id);
+      setDraft(res.reply);
+      setInserted(null);
+      setLastAiDraftText(res.reply);
+      setAiDraftMeta({ model: res.model, toolCalls: res.toolCalls || [] });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Не удалось сгенерировать черновик AI');
+    } finally {
+      setAiDraftLoading(false);
+    }
+  };
+
+  const handleCopyDraft = async () => {
+    if (!draft.trim()) return;
+    try {
+      await navigator.clipboard.writeText(draft.trim());
+      setCopiedDraft(true);
+      window.setTimeout(() => setCopiedDraft(false), 2000);
+    } catch {
+      // ignore
+    }
+  };
+
+  const commitSaveAsExample = async (replaceIds?: number[]) => {
+    if (!isAdmin || !selected || selected.channel === 'staff' || !draft.trim()) return;
+    const lastClientMsg = [...messages].reverse().find((m) => m.direction === 'in' && m.text?.trim());
+    if (!lastClientMsg?.text?.trim()) return;
+    setSavingExample(true);
+    setError(null);
+    try {
+      await instagramApi.saveReplyExample({
+        channel: selected.channel === 'telegram' ? 'telegram' : 'web',
+        conversationId: null,
+        clientQuestion: lastClientMsg.text.trim(),
+        aiDraft: lastAiDraftText,
+        operatorReply: draft.trim(),
+        category: 'Одобренный ответ',
+        status: 'approved',
+        replaceIds,
+      });
+      setConflictDialog(null);
+      setSavedExampleNotice(true);
+      window.setTimeout(() => setSavedExampleNotice(false), 2500);
+      void loadExamples(examplesFilter);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Не удалось сохранить эталон');
+    } finally {
+      setSavingExample(false);
+    }
+  };
+
+  const handleSaveAsExample = async () => {
+    if (!isAdmin || !selected || selected.channel === 'staff' || !draft.trim() || savingExample || checkingConflictId !== null) return;
+    const lastClientMsg = [...messages].reverse().find((m) => m.direction === 'in' && m.text?.trim());
+    if (!lastClientMsg?.text?.trim()) {
+      setError('В диалоге нет текстового вопроса клиента для сохранения эталона');
+      return;
+    }
+    setCheckingConflictId('composer');
+    setError(null);
+    try {
+      const check = await instagramApi.checkReplyExampleConflicts({
+        clientQuestion: lastClientMsg.text.trim(),
+        operatorReply: draft.trim(),
+        category: 'Одобренный ответ',
+      });
+      if (check.hasConflict) {
+        setConflictDialog({
+          mode: 'composer',
+          clientQuestion: lastClientMsg.text.trim(),
+          operatorReply: draft.trim(),
+          result: check,
+        });
+        return;
+      }
+      await commitSaveAsExample();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Не удалось проверить эталон на конфликты');
+    } finally {
+      setCheckingConflictId(null);
+    }
+  };
+
+  const handleModerateExample = async (
+    ex: AiReplyExampleRecord,
+    status: 'approved' | 'rejected',
+    skipConflictCheck = false,
+    replaceIds?: number[],
+  ) => {
+    if (!isAdmin) return;
+    setError(null);
+    if (status === 'approved' && !skipConflictCheck) {
+      setCheckingConflictId(ex.id);
+      try {
+        const check = await instagramApi.checkReplyExampleConflicts({
+          excludeId: ex.id,
+          clientQuestion: ex.clientQuestion,
+          operatorReply: ex.operatorReply,
+          category: ex.category,
+        });
+        if (check.hasConflict) {
+          setConflictDialog({
+            mode: 'approve',
+            exampleId: ex.id,
+            clientQuestion: ex.clientQuestion,
+            operatorReply: ex.operatorReply,
+            result: check,
+          });
+          return;
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Не удалось проверить эталон на конфликты');
+        return;
+      } finally {
+        setCheckingConflictId(null);
+      }
+    }
+    try {
+      await instagramApi.updateReplyExample(ex.id, { status, replaceIds });
+      setConflictDialog(null);
+      await loadExamples(examplesFilter);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Не удалось обновить статус эталона');
+    }
+  };
+
+  const handleDeleteExample = async (id: number) => {
+    if (!isAdmin) return;
+    try {
+      await instagramApi.deleteReplyExample(id);
+      await loadExamples(examplesFilter);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Не удалось удалить эталон');
+    }
   };
 
   const saveScript = async (id: number, title: string, body: string) => {
@@ -388,6 +582,23 @@ export const ChatsPage: React.FC = () => {
       headerExtra={(
         <>
           {mode === 'site' && <span className="chats-count">{unassignedCount} не взят</span>}
+          {mode === 'site' && isAdmin ? (
+            <button
+              type="button"
+              className="ig-btn"
+              onClick={() => {
+                setExamplesOpen(true);
+                void loadExamples(examplesFilter);
+              }}
+              title="Правки операторов и одобренные эталоны для обучения AI-бота"
+            >
+              <AppIcon name="sparkles" size="xs" />
+              Эталоны AI ({approvedExamplesCount})
+              {pendingExamplesCount > 0 ? (
+                <span className="ig-unread-badge">{pendingExamplesCount}</span>
+              ) : null}
+            </button>
+          ) : null}
           {mode === 'site' && (
             <button type="button" className="chats-btn ghost" onClick={() => setScriptsOpen((value) => !value)}>
               {scriptsOpen ? 'К переписке' : 'Скрипты'}
@@ -679,9 +890,76 @@ export const ChatsPage: React.FC = () => {
                       <div className="chats-as"><span className="chats-mini">{initials(me?.name || 'Я')}</span>{hint}</div>
                       <div className="chats-as">
                         <span className="chats-key">Enter</span>
-                        <button type="submit" className="chats-send" disabled={!canSend || busy}>Отправить</button>
+                        <button type="submit" className="chats-send" disabled={!canSend || busy || aiDraftLoading}>Отправить</button>
                       </div>
                     </div>
+                    {isAdmin && selected.channel !== 'staff' ? (
+                      <>
+                        <div className="ig-composer__toolbar" style={{ padding: '8px 12px 6px' }}>
+                          <button
+                            type="button"
+                            className="ig-btn ig-btn--ai"
+                            onClick={() => void handleGenerateAiDraft()}
+                            disabled={aiDraftLoading || messages.length === 0}
+                            title="Сгенерировать готовый короткий ответ клиенту с актуальным расчётом из CRM"
+                          >
+                            <AppIcon name="sparkles" size="xs" />
+                            {aiDraftLoading ? 'AI готовит черновик...' : 'Черновик ответа AI'}
+                          </button>
+                          {draft.trim() ? (
+                            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                              <button
+                                type="button"
+                                className="ig-btn"
+                                onClick={() => void handleSaveAsExample()}
+                                disabled={savingExample || checkingConflictId !== null}
+                                title="Проверить на противоречия и сохранить ответ как одобренный эталон для AI"
+                              >
+                                <AppIcon name="check" size="xs" />
+                                {checkingConflictId === 'composer'
+                                  ? 'Проверка конфликтов...'
+                                  : savedExampleNotice
+                                    ? 'Сохранено в эталоны'
+                                    : savingExample
+                                      ? 'Сохранение...'
+                                      : 'В эталоны AI'}
+                              </button>
+                              <button
+                                type="button"
+                                className="ig-btn"
+                                onClick={() => void handleCopyDraft()}
+                                title="Скопировать текст ответа в буфер обмена"
+                              >
+                                <AppIcon name="copy" size="xs" />
+                                {copiedDraft ? 'Скопировано' : 'Копировать'}
+                              </button>
+                            </div>
+                          ) : null}
+                        </div>
+                        {aiDraftMeta ? (
+                          <div className="ig-ai-meta" style={{ margin: '0 12px 8px' }}>
+                            <strong>AI ({aiDraftMeta.model}):</strong>
+                            {aiDraftMeta.toolCalls.length > 0 ? (
+                              aiDraftMeta.toolCalls.map((tc, i) => (
+                                <span key={`${tc.name}-${i}`} className="ig-ai-meta__chip" title={tc.name}>
+                                  {tc.summary || tc.name}
+                                </span>
+                              ))
+                            ) : (
+                              <span>без обращения к калькулятору</span>
+                            )}
+                            <button
+                              type="button"
+                              className="ig-ai-meta__close"
+                              onClick={() => setAiDraftMeta(null)}
+                              title="Скрыть детали"
+                            >
+                              ✕
+                            </button>
+                          </div>
+                        ) : null}
+                      </>
+                    ) : null}
                   </div>
                 </form>
               )}
@@ -690,6 +968,176 @@ export const ChatsPage: React.FC = () => {
         </section>
       </div>
       )}
+
+      {isAdmin && mode === 'site' && examplesOpen ? (
+        <div className="ig-modal-backdrop" onClick={() => setExamplesOpen(false)}>
+          <div className="ig-modal ig-modal--wide" onClick={(e) => e.stopPropagation()}>
+            <div className="ig-modal__header">
+              <h3>Эталоны и правки AI-бота</h3>
+              <button type="button" className="ig-btn" onClick={() => setExamplesOpen(false)}>
+                Закрыть
+              </button>
+            </div>
+            <div style={{ fontSize: 12, color: '#64748b' }}>
+              Когда администратор правит черновик AI перед отправкой, правка попадает в «На проверке». После нажатия «Одобрить» бот сразу начинает учитывать её в будущих ответах (конкретные цены автоматически заменяются на <code>[цена из CRM]</code>).
+            </div>
+            <div className="ig-tabs">
+              {(
+                [
+                  { id: 'pending', label: `На проверке (${pendingExamplesCount})` },
+                  { id: 'approved', label: `Одобренные (${approvedExamplesCount})` },
+                  { id: 'all', label: 'Все' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  className={`ig-tab${examplesFilter === tab.id ? ' is-active' : ''}`}
+                  onClick={() => {
+                    setExamplesFilter(tab.id);
+                    void loadExamples(tab.id);
+                  }}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            {examplesLoading ? (
+              <div className="ig-empty">Загрузка эталонов...</div>
+            ) : examples.length === 0 ? (
+              <div className="ig-empty">Пока нет записей в этом разделе.</div>
+            ) : (
+              <div className="ig-examples-list">
+                {examples.map((ex) => (
+                  <div key={ex.id} className="ig-example-card">
+                    <div className="ig-example-card__head">
+                      <strong>#{ex.id} · {ex.category}</strong>
+                      <span className={`ig-example-status is-${ex.status}`}>
+                        {ex.status === 'approved' ? 'Одобрено' : ex.status === 'rejected' ? 'Отклонено' : 'На проверке'}
+                      </span>
+                    </div>
+                    <div className="ig-example-block">
+                      <span className="ig-example-label">Вопрос клиента:</span>
+                      <div>{ex.clientQuestion}</div>
+                    </div>
+                    {ex.aiDraft ? (
+                      <div className="ig-example-block is-muted">
+                        <span className="ig-example-label">Было у AI:</span>
+                        <div>{ex.aiDraft}</div>
+                      </div>
+                    ) : null}
+                    <div className="ig-example-block is-good">
+                      <span className="ig-example-label">Эталон для AI (цены замаскированы):</span>
+                      <div>{ex.sanitizedReply}</div>
+                    </div>
+                    <div className="ig-example-actions">
+                      {ex.status !== 'approved' ? (
+                        <button
+                          type="button"
+                          className="ig-btn ig-btn--primary"
+                          disabled={checkingConflictId === ex.id}
+                          onClick={() => void handleModerateExample(ex, 'approved')}
+                        >
+                          {checkingConflictId === ex.id ? 'Проверка конфликтов...' : 'Одобрить для AI'}
+                        </button>
+                      ) : null}
+                      {ex.status === 'pending' ? (
+                        <button
+                          type="button"
+                          className="ig-btn"
+                          onClick={() => void handleModerateExample(ex, 'rejected', true)}
+                        >
+                          Отклонить
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="ig-btn"
+                        onClick={() => void handleDeleteExample(ex.id)}
+                      >
+                        Удалить
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : null}
+
+      {isAdmin && mode === 'site' && conflictDialog ? (
+        <div className="ig-modal-backdrop" onClick={() => setConflictDialog(null)}>
+          <div className="ig-modal ig-modal--wide" onClick={(e) => e.stopPropagation()}>
+            <div className="ig-modal__header">
+              <h3>Обнаружены противоречия с существующими эталонами</h3>
+              <button type="button" className="ig-btn" onClick={() => setConflictDialog(null)}>
+                Закрыть
+              </button>
+            </div>
+            <div className="ig-conflict-list">
+              {conflictDialog.result.conflicts.map((c, idx) => (
+                <div key={`${c.targetId}-${idx}`} className={`ig-conflict-item is-${c.severity}`}>
+                  <div className="ig-conflict-item__title">
+                    <strong>{c.targetTitle}</strong>
+                    <span className={`ig-conflict-badge is-${c.severity}`}>
+                      {c.severity === 'high' ? 'Сильный конфликт' : 'Замечание'}
+                    </span>
+                  </div>
+                  <div>{c.reason}</div>
+                  {c.suggestion ? (
+                    <div className="ig-conflict-item__suggestion">Рекомендация: {c.suggestion}</div>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+            <div className="ig-example-actions">
+              {(() => {
+                const dbIds = Array.from(
+                  new Set(
+                    conflictDialog.result.conflicts
+                      .map((c) => c.targetDbId)
+                      .filter((id): id is number => id != null && id > 0),
+                  ),
+                );
+                return dbIds.length > 0 ? (
+                  <button
+                    type="button"
+                    className="ig-btn ig-btn--primary"
+                    onClick={() => {
+                      if (conflictDialog.mode === 'composer') {
+                        void commitSaveAsExample(dbIds);
+                      } else if (conflictDialog.exampleId) {
+                        const target = examples.find((e) => e.id === conflictDialog.exampleId);
+                        if (target) void handleModerateExample(target, 'approved', true, dbIds);
+                      }
+                    }}
+                  >
+                    Одобрить новый и заменить старый ({dbIds.length})
+                  </button>
+                ) : null;
+              })()}
+              <button
+                type="button"
+                className="ig-btn"
+                onClick={() => {
+                  if (conflictDialog.mode === 'composer') {
+                    void commitSaveAsExample();
+                  } else if (conflictDialog.exampleId) {
+                    const target = examples.find((e) => e.id === conflictDialog.exampleId);
+                    if (target) void handleModerateExample(target, 'approved', true);
+                  }
+                }}
+              >
+                Одобрить всё равно
+              </button>
+              <button type="button" className="ig-btn" onClick={() => setConflictDialog(null)}>
+                Отмена (исправлю текст)
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </AdminPageLayout>
   );
 };

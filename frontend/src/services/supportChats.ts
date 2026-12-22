@@ -1,4 +1,5 @@
 import { apiClient } from '../utils/api';
+import type { InstagramAiDraftResult } from './instagram';
 
 export type ChatFilter = 'unassigned' | 'mine' | 'open' | 'closed';
 
@@ -96,11 +97,13 @@ export const supportChatsApi = {
     send<{ conversation: OperatorConversation }>(`/chats/conversations/${encodeURIComponent(id)}/release`),
   close: (id: string) =>
     send<{ conversation: OperatorConversation }>(`/chats/conversations/${encodeURIComponent(id)}/close`),
-  reply: (id: string, text: string) =>
+  reply: (id: string, text: string, aiDraftText?: string) =>
     send<{ conversation: OperatorConversation; message: OperatorMessage }>(
       `/chats/conversations/${encodeURIComponent(id)}/messages`,
-      { text },
+      aiDraftText ? { text, aiDraftText } : { text },
     ),
+  generateAiDraft: (id: string) =>
+    send<InstagramAiDraftResult>(`/chats/conversations/${encodeURIComponent(id)}/ai-draft`),
   operators: () => get<{ operators: ChatOperator[] }>('/chats/operators'),
   scripts: () => get<{ scripts: ReplyScript[] }>('/chats/scripts'),
   createScript: (title: string, body: string) =>

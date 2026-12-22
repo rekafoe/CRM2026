@@ -1,10 +1,20 @@
 import { Router } from 'express'
 import { asyncHandler, AuthenticatedRequest } from '../middleware'
+import { rateLimiter } from '../middleware/rateLimiter'
 import { getDb } from '../config/database'
+import { AiChatService } from '../modules/ai-chat/aiChatService'
+import { AiReplyExamplesService } from '../modules/ai-chat/replyExamplesService'
+import type { AiClientDraftMessage } from '../modules/ai-chat/types'
 import { SupportError } from '../modules/support/supportErrors'
 import { assertOperatorRole, StaffActor, SupportService } from '../modules/support/supportService'
 
 const router = Router()
+
+const supportAiDraftLimit = rateLimiter.middleware({
+  windowMs: 60 * 1000,
+  max: 20,
+  message: 'Слишком много запросов на генерацию черновика AI, подождите минуту',
+})
 
 function publicId(value: string): string {
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(value || '')) {
@@ -73,12 +83,76 @@ router.post('/conversations/:id/close', asyncHandler(async (req: AuthenticatedRe
 }))
 
 router.post('/conversations/:id/messages', asyncHandler(async (req: AuthenticatedRequest, res) => {
+  const actor = await staff(req)
+  const conversationPublicId = publicId(String(req.params.id))
   const body = record(req.body)
-  res.status(201).json(await SupportService.addOperatorMessage(
-    await staff(req),
-    publicId(String(req.params.id)),
+  const sent = await SupportService.addOperatorMessage(
+    actor,
+    conversationPublicId,
     body.text,
-  ))
+  )
+
+  // Если админ поправил AI-черновик перед отправкой — фиксируем правку в ai_reply_examples (pending)
+  const aiDraftText = typeof body.aiDraftText === 'string' ? body.aiDraftText.trim() : ''
+  const finalText = typeof body.text === 'string' ? body.text.trim() : ''
+  if (
+    actor.role === 'admin' &&
+    sent.conversation.channel !== 'staff' &&
+    aiDraftText &&
+    finalText &&
+    aiDraftText !== finalText
+  ) {
+    try {
+      const detail = await SupportService.getForOperator(actor, conversationPublicId)
+      const lastClientMsg = [...detail.messages].reverse().find((m) => m.direction === 'in' && m.text?.trim())
+      if (lastClientMsg?.text?.trim()) {
+        await AiReplyExamplesService.createExample({
+          channel: sent.conversation.channel === 'telegram' ? 'telegram' : 'web',
+          conversationId: null,
+          category: 'Правка оператора',
+          clientQuestion: lastClientMsg.text.trim(),
+          aiDraft: aiDraftText,
+          operatorReply: finalText,
+          status: 'pending',
+          notes: 'Автоматически зафиксировано при правке AI-черновика перед отправкой (чат сайта)',
+          actorUserId: actor.id,
+        })
+      }
+    } catch {
+      // Не ломаем отправку сообщения при ошибке логирования фидбэка
+    }
+  }
+
+  res.status(201).json(sent)
+}))
+
+router.post('/conversations/:id/ai-draft', supportAiDraftLimit, asyncHandler(async (req: AuthenticatedRequest, res) => {
+  const actor = await staff(req)
+  if (actor.role !== 'admin') {
+    throw new SupportError(403, 'AI-помощник доступен только администраторам')
+  }
+  const detail = await SupportService.getForOperator(actor, publicId(String(req.params.id)))
+  if (detail.conversation.channel === 'staff') {
+    throw new SupportError(400, 'AI-черновик доступен только для клиентских чатов')
+  }
+  const history: AiClientDraftMessage[] = detail.messages
+    .map((m) => ({
+      role: m.direction === 'out' ? ('operator' as const) : ('client' as const),
+      text: (m.text || '').trim(),
+    }))
+    .filter((m) => m.text.length > 0)
+
+  if (history.length === 0) {
+    throw new SupportError(400, 'В диалоге нет текстовых сообщений для генерации черновика')
+  }
+
+  const channel = detail.conversation.channel === 'telegram' ? 'telegram' : 'web'
+  const clientName = detail.conversation.customerName || undefined
+  const result = await AiChatService.generateClientDraft(history, {
+    channel,
+    clientName,
+  })
+  res.json(result)
 }))
 
 router.get('/operators', asyncHandler(async (req: AuthenticatedRequest, res) => {

@@ -159,6 +159,7 @@ export const instagramApi = {
     category?: string;
   }) => post<AiReplyConflictCheckResult>('/ai-chat/reply-examples/check-conflicts', payload),
   saveReplyExample: (payload: {
+    channel?: 'instagram' | 'web' | 'telegram';
     conversationId?: number | null;
     clientQuestion: string;
     aiDraft?: string | null;
@@ -166,7 +167,7 @@ export const instagramApi = {
     category?: string;
     status?: 'pending' | 'approved';
     replaceIds?: number[];
-  }) => post<AiReplyExampleRecord>('/ai-chat/reply-examples', { channel: 'instagram', ...payload }),
+  }) => post<AiReplyExampleRecord>('/ai-chat/reply-examples', { channel: payload.channel ?? 'instagram', ...payload }),
   updateReplyExample: async (
     id: number,
     patch: { status?: AiReplyExampleStatus; sanitizedReply?: string; category?: string; replaceIds?: number[] },
