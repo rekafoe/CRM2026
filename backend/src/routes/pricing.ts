@@ -6,6 +6,14 @@ import { isRollWideM2Enabled } from '../config/app'
 import { hasColumn, invalidateTableSchemaCache } from '../utils/tableSchemaCache'
 import { ServiceManagementService } from '../modules/pricing/services/serviceManagementService'
 import { PriceTypeService } from '../modules/pricing/services/priceTypeService'
+import { PriceTypeValidationError } from '../modules/pricing/repositories/priceTypeRepository'
+import {
+  PRICE_TYPE_CHANNELS,
+  type PriceTypeChannel,
+  type PriceTypeCustomerType,
+  type PriceTypeApplyTarget,
+  type PriceTypeLegalDiscountPolicy,
+} from '../modules/pricing/dtos/priceType.dto'
 import { PricingServiceRepository } from '../modules/pricing/repositories/serviceRepository'
 import { PlotterCuttingTariffRepository } from '../modules/pricing/repositories/plotterCuttingTariffRepository'
 import { quoteBarePlotter } from '../modules/pricing/services/plotterBareQuote'
@@ -1441,10 +1449,97 @@ router.delete('/service-categories/:id', asyncHandler(async (req, res) => {
   res.json({ success: true })
 }))
 
-// --- Типы цен (price types) — управление скидками/наценками ---
+// --- Типы цен (price types) — управление тарифами, каналами и политикой скидок ---
+function parseBoolField(value: unknown): boolean | undefined {
+  if (value === undefined) return undefined
+  if (typeof value === 'boolean') return value
+  if (typeof value === 'number') return value !== 0
+  if (typeof value === 'string') {
+    const s = value.trim().toLowerCase()
+    if (s === '1' || s === 'true') return true
+    if (s === '0' || s === 'false') return false
+  }
+  return Boolean(value)
+}
+
+function parseNullableNumField(value: unknown): number | null | undefined {
+  if (value === undefined) return undefined
+  if (value === null || value === '') return null
+  const n = Number(value)
+  return Number.isFinite(n) ? n : null
+}
+
+function parsePriceTypePayload(body: Record<string, any>) {
+  return {
+    key: body.key !== undefined ? String(body.key ?? '').trim() : undefined,
+    name: body.name !== undefined ? String(body.name ?? '').trim() : undefined,
+    multiplier: body.multiplier !== undefined ? Number(body.multiplier) : undefined,
+    productionDays:
+      body.production_days !== undefined
+        ? Number(body.production_days)
+        : body.productionDays !== undefined
+          ? Number(body.productionDays)
+          : undefined,
+    description:
+      body.description !== undefined ? (body.description ? String(body.description).trim() : null) : undefined,
+    sortOrder:
+      body.sort_order !== undefined
+        ? Number(body.sort_order)
+        : body.sortOrder !== undefined
+          ? Number(body.sortOrder)
+          : undefined,
+    isActive: parseBoolField(body.is_active !== undefined ? body.is_active : body.isActive),
+    showInCrm: parseBoolField(body.show_in_crm !== undefined ? body.show_in_crm : body.showInCrm),
+    showOnWebsite: parseBoolField(body.show_on_website !== undefined ? body.show_on_website : body.showOnWebsite),
+    showInMiniapp: parseBoolField(body.show_in_miniapp !== undefined ? body.show_in_miniapp : body.showInMiniapp),
+    legalOnly: parseBoolField(body.legal_only !== undefined ? body.legal_only : body.legalOnly),
+    applyTarget: (body.apply_target ?? body.applyTarget) as PriceTypeApplyTarget | undefined,
+    legalDiscountPolicy: (body.legal_discount_policy ?? body.legalDiscountPolicy) as
+      | PriceTypeLegalDiscountPolicy
+      | undefined,
+    isUrgent: parseBoolField(body.is_urgent !== undefined ? body.is_urgent : body.isUrgent),
+    slaCrmHours: parseNullableNumField(body.sla_crm_hours !== undefined ? body.sla_crm_hours : body.slaCrmHours),
+    slaWebsiteHours: parseNullableNumField(
+      body.sla_website_hours !== undefined ? body.sla_website_hours : body.slaWebsiteHours,
+    ),
+    slaLabelCrm:
+      body.sla_label_crm !== undefined
+        ? (body.sla_label_crm ? String(body.sla_label_crm).trim() : null)
+        : body.slaLabelCrm !== undefined
+          ? (body.slaLabelCrm ? String(body.slaLabelCrm).trim() : null)
+          : undefined,
+    slaLabelWebsite:
+      body.sla_label_website !== undefined
+        ? (body.sla_label_website ? String(body.sla_label_website).trim() : null)
+        : body.slaLabelWebsite !== undefined
+          ? (body.slaLabelWebsite ? String(body.slaLabelWebsite).trim() : null)
+          : undefined,
+    color: body.color !== undefined ? (body.color ? String(body.color).trim() : null) : undefined,
+  }
+}
+
 router.get('/price-types', asyncHandler(async (req, res) => {
   const activeOnly = req.query.active === '1' || req.query.active === 'true'
-  const list = await PriceTypeService.list(activeOnly)
+  const rawChannel = typeof req.query.channel === 'string' ? req.query.channel.trim().toLowerCase() : ''
+  const channel = PRICE_TYPE_CHANNELS.has(rawChannel as PriceTypeChannel)
+    ? (rawChannel as PriceTypeChannel)
+    : undefined
+  const rawCustomerType = typeof req.query.customerType === 'string' ? req.query.customerType.trim().toLowerCase() : ''
+  const customerType: PriceTypeCustomerType | undefined =
+    rawCustomerType === 'legal' || rawCustomerType === 'individual' ? rawCustomerType : undefined
+  const includeLegalOnly = req.query.includeLegalOnly === '1' || req.query.includeLegalOnly === 'true'
+
+  if (!channel && !customerType && !includeLegalOnly) {
+    const list = await PriceTypeService.list(activeOnly)
+    res.json(list)
+    return
+  }
+  const list = await PriceTypeService.listFiltered({
+    activeOnly,
+    channel,
+    customerType,
+    includeLegalOnly,
+  })
   res.json(list)
 }))
 router.get('/price-types/:id', asyncHandler(async (req, res) => {
@@ -1453,30 +1548,70 @@ router.get('/price-types/:id', asyncHandler(async (req, res) => {
   res.json(pt)
 }))
 router.post('/price-types', asyncHandler(async (req, res) => {
-  const { key, name, multiplier, production_days, productionDays, description, sort_order, sortOrder } = req.body
-  const created = await PriceTypeService.create({
-    key: String(key ?? '').trim(),
-    name: String(name ?? '').trim(),
-    multiplier: Number(multiplier ?? 1),
-    productionDays: Number(production_days ?? productionDays ?? 3),
-    description: description != null ? String(description) : undefined,
-    sortOrder: Number(sort_order ?? sortOrder ?? 0),
-  })
-  res.status(201).json(created)
+  try {
+    const parsed = parsePriceTypePayload(req.body || {})
+    const created = await PriceTypeService.create({
+      key: parsed.key ?? '',
+      name: parsed.name ?? '',
+      multiplier: parsed.multiplier ?? 1,
+      productionDays: parsed.productionDays ?? 3,
+      description: parsed.description ?? undefined,
+      sortOrder: parsed.sortOrder ?? 0,
+      showInCrm: parsed.showInCrm,
+      showOnWebsite: parsed.showOnWebsite,
+      showInMiniapp: parsed.showInMiniapp,
+      legalOnly: parsed.legalOnly,
+      applyTarget: parsed.applyTarget,
+      legalDiscountPolicy: parsed.legalDiscountPolicy,
+      isUrgent: parsed.isUrgent,
+      slaCrmHours: parsed.slaCrmHours,
+      slaWebsiteHours: parsed.slaWebsiteHours,
+      slaLabelCrm: parsed.slaLabelCrm,
+      slaLabelWebsite: parsed.slaLabelWebsite,
+      color: parsed.color,
+    })
+    res.status(201).json(created)
+  } catch (err: any) {
+    if (err instanceof PriceTypeValidationError) {
+      res.status(400).json({ error: err.message })
+      return
+    }
+    throw err
+  }
 }))
 router.put('/price-types/:id', asyncHandler(async (req, res) => {
   const id = Number(req.params.id)
-  const { name, multiplier, production_days, productionDays, description, sort_order, sortOrder, is_active, isActive } = req.body
-  const updated = await PriceTypeService.update(id, {
-    name: name != null ? String(name).trim() : undefined,
-    multiplier: multiplier !== undefined ? Number(multiplier) : undefined,
-    productionDays: production_days !== undefined ? Number(production_days) : productionDays !== undefined ? Number(productionDays) : undefined,
-    description: description !== undefined ? (description ? String(description).trim() : null) : undefined,
-    sortOrder: sort_order !== undefined ? Number(sort_order) : sortOrder !== undefined ? Number(sortOrder) : undefined,
-    isActive: is_active !== undefined ? !!is_active : isActive !== undefined ? !!isActive : undefined,
-  })
-  if (!updated) { res.status(404).json({ error: 'Price type not found' }); return }
-  res.json(updated)
+  try {
+    const parsed = parsePriceTypePayload(req.body || {})
+    const updated = await PriceTypeService.update(id, {
+      name: parsed.name,
+      multiplier: parsed.multiplier,
+      productionDays: parsed.productionDays,
+      description: parsed.description,
+      sortOrder: parsed.sortOrder,
+      isActive: parsed.isActive,
+      showInCrm: parsed.showInCrm,
+      showOnWebsite: parsed.showOnWebsite,
+      showInMiniapp: parsed.showInMiniapp,
+      legalOnly: parsed.legalOnly,
+      applyTarget: parsed.applyTarget,
+      legalDiscountPolicy: parsed.legalDiscountPolicy,
+      isUrgent: parsed.isUrgent,
+      slaCrmHours: parsed.slaCrmHours,
+      slaWebsiteHours: parsed.slaWebsiteHours,
+      slaLabelCrm: parsed.slaLabelCrm,
+      slaLabelWebsite: parsed.slaLabelWebsite,
+      color: parsed.color,
+    })
+    if (!updated) { res.status(404).json({ error: 'Price type not found' }); return }
+    res.json(updated)
+  } catch (err: any) {
+    if (err instanceof PriceTypeValidationError) {
+      res.status(400).json({ error: err.message })
+      return
+    }
+    throw err
+  }
 }))
 router.delete('/price-types/:id', asyncHandler(async (req, res) => {
   await PriceTypeService.delete(Number(req.params.id))

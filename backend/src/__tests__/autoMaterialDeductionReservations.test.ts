@@ -7,6 +7,8 @@ import { getDb } from '../config/database'
  */
 describe('AutoMaterialDeductionService respects active reservations', () => {
   let materialId: number
+  let productId: number
+  let hasNewProductMaterialsSchema = false
   let holdOrderId: number
   let checkoutOrderId: number
   let reservationId: number
@@ -14,6 +16,7 @@ describe('AutoMaterialDeductionService respects active reservations', () => {
   beforeAll(async () => {
     const db = await getDb()
     const stamp = Date.now()
+    productId = 890000 + Math.floor(Math.random() * 10000)
 
     const material = await db.run(
       'INSERT INTO materials (name, unit, quantity, min_quantity) VALUES (?, ?, ?, ?)',
@@ -23,6 +26,30 @@ describe('AutoMaterialDeductionService respects active reservations', () => {
       0
     )
     materialId = material.lastID!
+
+    await db.exec('PRAGMA foreign_keys = OFF')
+    const columns = (await db.all<{ name: string }>(
+      'PRAGMA table_info(product_materials)'
+    )) as unknown as Array<{ name: string }>
+    hasNewProductMaterialsSchema = columns.some((c) => c.name === 'material_id')
+
+    if (hasNewProductMaterialsSchema) {
+      await db.run(
+        'INSERT INTO product_materials (product_id, material_id, qty_per_sheet) VALUES (?, ?, ?)',
+        productId,
+        materialId,
+        50
+      )
+    } else {
+      await db.run(
+        'INSERT INTO product_materials (presetCategory, presetDescription, materialId, qtyPerItem) VALUES (?, ?, ?, ?)',
+        String(productId),
+        '',
+        materialId,
+        50
+      )
+    }
+    await db.exec('PRAGMA foreign_keys = ON')
 
     const holdOrder = await db.run(
       'INSERT INTO orders (number, status, createdAt) VALUES (?, ?, ?)',
@@ -60,6 +87,15 @@ describe('AutoMaterialDeductionService respects active reservations', () => {
     if (reservationId) {
       await db.run('DELETE FROM material_reservations WHERE id = ?', reservationId)
     }
+    if (productId) {
+      await db.exec('PRAGMA foreign_keys = OFF')
+      if (hasNewProductMaterialsSchema) {
+        await db.run('DELETE FROM product_materials WHERE product_id = ?', productId)
+      } else {
+        await db.run('DELETE FROM product_materials WHERE presetCategory = ?', String(productId))
+      }
+      await db.exec('PRAGMA foreign_keys = ON')
+    }
     if (materialId) {
       await db.run('DELETE FROM material_moves WHERE material_id = ?', materialId)
       await db.run('DELETE FROM materials WHERE id = ?', materialId)
@@ -83,10 +119,9 @@ describe('AutoMaterialDeductionService respects active reservations', () => {
       checkoutOrderId,
       [
         {
-          type: 'test',
-          params: {},
+          type: String(productId),
+          params: { productId },
           quantity: 1,
-          components: [{ materialId, qtyPerItem: 50 }],
         },
       ]
     )

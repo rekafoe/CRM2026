@@ -28,7 +28,7 @@ export interface ProductSpecs {
     | 'designer';
   paperDensity: number;
   lamination: 'none' | 'matte' | 'glossy';
-  priceType: 'standard' | 'urgent' | 'online' | 'promo' | 'special';
+  priceType: string;
   customerType: 'regular' | 'vip';
   pages?: number;
   magnetic?: boolean;
@@ -38,7 +38,7 @@ export interface ProductSpecs {
   plotter_mounting?: boolean;
   folding?: boolean;
   roundCorners?: boolean;
-  urgency?: 'standard' | 'urgent';
+  urgency?: string;
   /** Срок изготовления в днях (если задан — используется вместо значения по типу цены) */
   productionDays?: number;
   vipLevel?: 'bronze' | 'silver' | 'gold' | 'platinum';

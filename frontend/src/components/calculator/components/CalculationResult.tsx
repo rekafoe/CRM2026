@@ -9,7 +9,7 @@ interface CalculatorSpecs {
   paperType: string;
   paperDensity: number;
   lamination: 'none' | 'matte' | 'glossy';
-  priceType: 'standard' | 'urgent' | 'online' | 'promo' | 'special';
+  priceType: string;
   customerType: 'regular' | 'vip';
 }
 

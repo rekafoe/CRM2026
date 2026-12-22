@@ -7,6 +7,42 @@
 
 export type ReadySlaSource = 'crm' | 'website' | 'telegram' | 'mini_app' | string | null | undefined
 
+export type PriceTypeSlaOverride = Record<
+  string,
+  {
+    crmHours?: number | null
+    websiteHours?: number | null
+    crmLabel?: string | null
+    websiteLabel?: string | null
+    isUrgent?: boolean
+  }
+>
+
+export function buildSlaOverrideFromPriceTypes(
+  priceTypes: Array<{
+    key: string
+    slaCrmHours?: number | null
+    slaWebsiteHours?: number | null
+    slaLabelCrm?: string | null
+    slaLabelWebsite?: string | null
+    isUrgent?: boolean
+  }>,
+): PriceTypeSlaOverride {
+  const out: PriceTypeSlaOverride = {}
+  for (const pt of priceTypes) {
+    const key = String(pt.key ?? '').trim().toLowerCase()
+    if (!key) continue
+    out[key] = {
+      crmHours: pt.slaCrmHours ?? null,
+      websiteHours: pt.slaWebsiteHours ?? null,
+      crmLabel: pt.slaLabelCrm ?? null,
+      websiteLabel: pt.slaLabelWebsite ?? null,
+      isUrgent: Boolean(pt.isUrgent),
+    }
+  }
+  return out
+}
+
 export type ReadySlaItem = {
   type?: string | null
   params?: unknown
@@ -208,35 +244,56 @@ export function getItemSlaKey(item: ReadySlaItem, source?: ReadySlaSource): stri
   return normalizePriceTypeKey(raw)
 }
 
-export function getItemReadyOffsetMs(item: ReadySlaItem, source?: ReadySlaSource): number {
+export function getItemReadyOffsetMs(
+  item: ReadySlaItem,
+  source?: ReadySlaSource,
+  slaOverride?: PriceTypeSlaOverride,
+): number {
   const key = getItemSlaKey(item, source)
+  const custom = slaOverride?.[key]
+  if (custom) {
+    const hours = isWebsiteLikeSource(source) ? custom.websiteHours : custom.crmHours
+    if (hours != null && Number.isFinite(hours) && hours > 0) {
+      return hours * 60 * 60 * 1000
+    }
+  }
   const { offsets } = slaTable(source)
   return offsets[key] ?? (isWebsiteLikeSource(source) ? TWO_DAY_SLA_MS : DAY_SLA_MS)
 }
 
-export function getItemReadyLabel(item: ReadySlaItem, source?: ReadySlaSource): string {
+export function getItemReadyLabel(
+  item: ReadySlaItem,
+  source?: ReadySlaSource,
+  slaOverride?: PriceTypeSlaOverride,
+): string {
   const key = getItemSlaKey(item, source)
+  const custom = slaOverride?.[key]
+  if (custom) {
+    const label = isWebsiteLikeSource(source) ? custom.websiteLabel : custom.crmLabel
+    if (label && label.trim()) return label.trim()
+  }
   const { labels } = slaTable(source)
   return labels[key] ?? (isWebsiteLikeSource(source) ? WEBSITE_LABELS.online : READY_LABELS.standard)
 }
 
 export function getOrderGoverningSla(
   items: ReadySlaItem[] | null | undefined,
-  source?: ReadySlaSource
+  source?: ReadySlaSource,
+  slaOverride?: PriceTypeSlaOverride,
 ): { key: string; offsetMs: number; label: string } {
   const list = Array.isArray(items) && items.length > 0 ? items : [{}]
   let best = {
     key: getItemSlaKey(list[0], source),
-    offsetMs: getItemReadyOffsetMs(list[0], source),
-    label: getItemReadyLabel(list[0], source),
+    offsetMs: getItemReadyOffsetMs(list[0], source, slaOverride),
+    label: getItemReadyLabel(list[0], source, slaOverride),
   }
   for (const item of list.slice(1)) {
-    const offsetMs = getItemReadyOffsetMs(item, source)
+    const offsetMs = getItemReadyOffsetMs(item, source, slaOverride)
     if (offsetMs >= best.offsetMs) {
       best = {
         key: getItemSlaKey(item, source),
         offsetMs,
-        label: getItemReadyLabel(item, source),
+        label: getItemReadyLabel(item, source, slaOverride),
       }
     }
   }

@@ -3587,27 +3587,51 @@ export class SimplifiedPricingService {
     const sheetMultiplier = sheetBlock
       ? sheetBlockPriceTypeMultiplier(priceTypeKey, simplifiedConfig.price_type_multipliers)
       : undefined;
+    const pricingPolicy = await PriceTypeService.getPricingPolicy(priceTypeKey);
     const priceTypeMult =
       configuredMultiplier ??
       sheetMultiplier ??
-      (await PriceTypeService.getMultiplier(priceTypeKey));
+      pricingPolicy.multiplier;
     if (priceTypeMult !== 1) {
-      logger.info('Применяем множитель типа цены только к печати', { priceTypeKey, multiplier: priceTypeMult });
-      printPrice *= priceTypeMult;
-      coverPrice += coverPrintPrice * (priceTypeMult - 1);
-      subtotal = printPrice + materialPrice + otherFinishingPrice + bindingPrice + coverPrice + readyLidPrice;
-      finalPrice = Math.round(subtotal * 100) / 100;
-      pricePerUnit = quantity > 0 ? Math.round((finalPrice / quantity) * 100) / 100 : 0;
-      if (printDetails) {
-        printDetails.tier = { ...printDetails.tier, price: printDetails.tier.price * priceTypeMult };
-        printDetails.priceForQuantity *= priceTypeMult;
+      if (pricingPolicy.applyTarget === 'full_item') {
+        logger.info('Применяем множитель типа цены ко всей позиции', { priceTypeKey, multiplier: priceTypeMult });
+        printPrice *= priceTypeMult;
+        materialPrice *= priceTypeMult;
+        otherFinishingPrice *= priceTypeMult;
+        bindingPrice *= priceTypeMult;
+        coverPrice *= priceTypeMult;
+        readyLidPrice *= priceTypeMult;
+        subtotal = printPrice + materialPrice + otherFinishingPrice + bindingPrice + coverPrice + readyLidPrice;
+        finalPrice = Math.round(subtotal * 100) / 100;
+        pricePerUnit = quantity > 0 ? Math.round((finalPrice / quantity) * 100) / 100 : 0;
+        if (printDetails) {
+          printDetails.tier = { ...printDetails.tier, price: printDetails.tier.price * priceTypeMult };
+          printDetails.priceForQuantity *= priceTypeMult;
+        }
+        tierPricesResult.forEach((t) => {
+          t.total_price = Math.round(t.total_price * priceTypeMult * 100) / 100;
+          t.unit_price = t.min_qty > 0
+            ? Math.round((t.total_price / t.min_qty) * 10000) / 10000
+            : t.unit_price;
+        });
+      } else {
+        logger.info('Применяем множитель типа цены только к печати', { priceTypeKey, multiplier: priceTypeMult });
+        printPrice *= priceTypeMult;
+        coverPrice += coverPrintPrice * (priceTypeMult - 1);
+        subtotal = printPrice + materialPrice + otherFinishingPrice + bindingPrice + coverPrice + readyLidPrice;
+        finalPrice = Math.round(subtotal * 100) / 100;
+        pricePerUnit = quantity > 0 ? Math.round((finalPrice / quantity) * 100) / 100 : 0;
+        if (printDetails) {
+          printDetails.tier = { ...printDetails.tier, price: printDetails.tier.price * priceTypeMult };
+          printDetails.priceForQuantity *= priceTypeMult;
+        }
+        tierPricesResult.forEach((t) => {
+          t.total_price = Math.round((t.total_price + t.print_price * (priceTypeMult - 1)) * 100) / 100;
+          t.unit_price = t.min_qty > 0
+            ? Math.round((t.total_price / t.min_qty) * 10000) / 10000
+            : t.unit_price;
+        });
       }
-      tierPricesResult.forEach((t) => {
-        t.total_price = Math.round((t.total_price + t.print_price * (priceTypeMult - 1)) * 100) / 100;
-        t.unit_price = t.min_qty > 0
-          ? Math.round((t.total_price / t.min_qty) * 10000) / 10000
-          : t.unit_price;
-      });
     }
     const directCostFloor = directCostFloorFor(quantity);
     if (directCostFloor > finalPrice) {

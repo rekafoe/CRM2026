@@ -28,6 +28,7 @@ function appendInteractiveLayers(strippedSvg: string, parsed: ReturnType<typeof 
       )
       continue
     }
+    if (layer.kind !== 'text') continue
     const t = layer.data
     const textAnchor = t.textAnchor === 'middle' ? 'middle' : t.textAnchor === 'end' ? 'end' : 'start'
     const rotate = t.angle != null ? ` transform="rotate(${t.angle} ${t.svg.x} ${t.svg.y})"` : ''
