@@ -27,6 +27,15 @@ export interface SendMtprotoMessageParams {
   text: string
 }
 
+export interface SendMtprotoMediaParams {
+  accountKey: string
+  chatId: string
+  caption?: string
+  fileBuffer: Buffer
+  fileName: string
+  mimeType: string
+}
+
 export async function sendViaMtprotoWorker(params: SendMtprotoMessageParams): Promise<boolean> {
   const baseUrl = getMtprotoWorkerUrl()
   const secret = getMtprotoInternalSecret()
@@ -58,6 +67,49 @@ export async function sendViaMtprotoWorker(params: SendMtprotoMessageParams): Pr
     if (!response.ok) {
       const body = await response.text().catch(() => '')
       throw new Error(`MTProto worker responded ${response.status}: ${body.slice(0, 200)}`)
+    }
+
+    return true
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export async function sendMediaViaMtprotoWorker(params: SendMtprotoMediaParams): Promise<boolean> {
+  const baseUrl = getMtprotoWorkerUrl()
+  const secret = getMtprotoInternalSecret()
+  if (!baseUrl) {
+    throw new Error('TG_MTPROTO_WORKER_URL is not configured')
+  }
+  if (!secret) {
+    throw new Error('TG_MTPROTO_INTERNAL_SECRET is not configured')
+  }
+
+  const form = new FormData()
+  form.append('accountKey', params.accountKey)
+  form.append('peerId', params.chatId)
+  if (params.caption) form.append('caption', params.caption)
+  const blob = new Blob([new Uint8Array(params.fileBuffer)], {
+    type: params.mimeType || 'application/octet-stream',
+  })
+  form.append('file', blob, params.fileName || 'file')
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 30_000)
+
+  try {
+    const response = await fetch(`${baseUrl}/send-media`, {
+      method: 'POST',
+      headers: {
+        'X-Internal-Secret': secret,
+      },
+      body: form,
+      signal: controller.signal,
+    })
+
+    if (!response.ok) {
+      const body = await response.text().catch(() => '')
+      throw new Error(`MTProto worker send-media responded ${response.status}: ${body.slice(0, 200)}`)
     }
 
     return true

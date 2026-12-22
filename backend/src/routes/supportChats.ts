@@ -1,4 +1,6 @@
 import { Router } from 'express'
+import fs from 'fs'
+import multer from 'multer'
 import { asyncHandler, AuthenticatedRequest } from '../middleware'
 import { rateLimiter } from '../middleware/rateLimiter'
 import { getDb } from '../config/database'
@@ -7,8 +9,18 @@ import { AiReplyExamplesService } from '../modules/ai-chat/replyExamplesService'
 import type { AiClientDraftMessage } from '../modules/ai-chat/types'
 import { SupportError } from '../modules/support/supportErrors'
 import { assertOperatorRole, StaffActor, SupportService } from '../modules/support/supportService'
+import {
+  resolveChatAttachmentPath,
+  saveChatAttachmentBuffer,
+  SUPPORT_CHAT_MAX_ATTACHMENT_BYTES,
+} from '../modules/support/supportAttachments'
 
 const router = Router()
+
+const attachmentUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: SUPPORT_CHAT_MAX_ATTACHMENT_BYTES },
+})
 
 const supportAiDraftLimit = rateLimiter.middleware({
   windowMs: 60 * 1000,
@@ -81,6 +93,55 @@ router.post('/conversations/:id/release', asyncHandler(async (req: Authenticated
 router.post('/conversations/:id/close', asyncHandler(async (req: AuthenticatedRequest, res) => {
   res.json(await SupportService.close(await staff(req), publicId(String(req.params.id))))
 }))
+
+router.get('/attachments/:filename', asyncHandler(async (req: AuthenticatedRequest, res) => {
+  await staff(req)
+  const filePath = resolveChatAttachmentPath(String(req.params.filename || ''))
+  if (!filePath || !fs.existsSync(filePath)) {
+    res.status(404).json({ message: 'Файл не найден' })
+    return
+  }
+  const db = await getDb()
+  const row = await db.get<{ attachment_name: string | null; attachment_mime: string | null }>(
+    `SELECT attachment_name, attachment_mime FROM support_messages WHERE attachment_file = ? LIMIT 1`,
+    String(req.params.filename),
+  ).catch(() => undefined)
+  const mime = row?.attachment_mime || 'application/octet-stream'
+  res.setHeader('Content-Type', mime)
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  const isInline = mime.startsWith('image/')
+  const safeName = encodeURIComponent(row?.attachment_name || String(req.params.filename))
+  res.setHeader(
+    'Content-Disposition',
+    `${isInline ? 'inline' : 'attachment'}; filename*=UTF-8''${safeName}`,
+  )
+  res.sendFile(filePath)
+}))
+
+router.post(
+  '/conversations/:id/attachments',
+  attachmentUpload.single('file'),
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const actor = await staff(req)
+    const conversationPublicId = publicId(String(req.params.id))
+    if (!req.file) {
+      throw new SupportError(400, 'Выберите файл для отправки')
+    }
+    const attachment = saveChatAttachmentBuffer(
+      req.file.buffer,
+      req.file.originalname,
+      req.file.mimetype,
+    )
+    const body = (req.body || {}) as Record<string, unknown>
+    const sent = await SupportService.addOperatorMessage(
+      actor,
+      conversationPublicId,
+      body.text ?? '',
+      attachment,
+    )
+    res.json(sent)
+  }),
+)
 
 router.post('/conversations/:id/messages', asyncHandler(async (req: AuthenticatedRequest, res) => {
   const actor = await staff(req)

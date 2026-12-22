@@ -73,6 +73,7 @@ const PUBLIC_ROUTE_RULES: PublicRouteRule[] = [
   { method: 'GET', path: /^\/api\/webhooks\/instagram\/?$/ },
   { method: 'POST', path: /^\/api\/webhooks\/instagram\/?$/ },
   { method: 'POST', path: /^\/api\/webhooks\/telegram-mtproto\/events\/?$/ },
+  { method: 'POST', path: /^\/api\/webhooks\/telegram-mtproto\/events\/media\/?$/ },
   { method: 'POST', path: /^\/api\/orders\/from-website$/ },
   { method: 'POST', path: /^\/api\/orders\/from-website\/with-files$/ },
   { method: 'POST', path: /^\/api\/orders\/from-website\/[0-9]+\/files$/ },

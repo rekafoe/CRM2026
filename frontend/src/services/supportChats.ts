@@ -27,12 +27,21 @@ export interface OperatorConversation {
   awaitingReply: boolean;
 }
 
+export interface ChatAttachment {
+  name: string;
+  mimeType: string;
+  size: number;
+  fileName: string;
+  url: string;
+}
+
 export interface OperatorMessage {
   id: string;
   direction: 'in' | 'out';
   text: string;
   operatorName: string | null;
   createdAt: string;
+  attachment?: ChatAttachment;
 }
 
 export interface ReplyScript {
@@ -104,6 +113,29 @@ export const supportChatsApi = {
       `/chats/conversations/${encodeURIComponent(id)}/messages`,
       aiDraftText ? { text, aiDraftText } : { text },
     ),
+  replyWithAttachment: async (id: string, file: File, text?: string) => {
+    const form = new FormData();
+    form.append('file', file);
+    if (text && text.trim()) form.append('text', text.trim());
+    try {
+      const response = await apiClient.post<{ conversation: OperatorConversation; message: OperatorMessage }>(
+        `/chats/conversations/${encodeURIComponent(id)}/attachments`,
+        form,
+        { headers: { 'Content-Type': 'multipart/form-data' } },
+      );
+      return response.data;
+    } catch (error) {
+      throw new Error(messageOf(error));
+    }
+  },
+  fetchAttachmentBlob: async (url: string): Promise<Blob> => {
+    try {
+      const response = await apiClient.get<Blob>(url, { responseType: 'blob' });
+      return response.data;
+    } catch (error) {
+      throw new Error(messageOf(error));
+    }
+  },
   generateAiDraft: (id: string) =>
     send<InstagramAiDraftResult>(`/chats/conversations/${encodeURIComponent(id)}/ai-draft`),
   operators: () => get<{ operators: ChatOperator[] }>('/chats/operators'),

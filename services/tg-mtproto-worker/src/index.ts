@@ -1,9 +1,17 @@
 import 'dotenv/config'
 import crypto from 'crypto'
 import express, { Request, Response } from 'express'
+import multer from 'multer'
 import { Api, TelegramClient } from 'telegram'
+import { CustomFile } from 'telegram/client/uploads'
 import { StringSession } from 'telegram/sessions'
 import { NewMessage, NewMessageEvent } from 'telegram/events'
+
+const MAX_MEDIA_BYTES = 15 * 1024 * 1024 // 15 MB
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_MEDIA_BYTES },
+})
 
 interface AccountConfig {
   accountKey: string
@@ -22,6 +30,9 @@ interface ActiveAccount {
 const PORT = Number(process.env.PORT || 3100)
 const INTERNAL_SECRET = (process.env.INTERNAL_SECRET || '').trim()
 const CRM_WEBHOOK_URL = (process.env.CRM_WEBHOOK_URL || '').trim()
+const CRM_MEDIA_WEBHOOK_URL = CRM_WEBHOOK_URL
+  ? CRM_WEBHOOK_URL.replace(/\/events\/?$/, '/events/media')
+  : ''
 const API_ID = Number(process.env.TG_API_ID || 0)
 const API_HASH = (process.env.TG_API_HASH || '').trim()
 
@@ -132,6 +143,92 @@ async function forwardEventToCrm(payload: {
   )
 }
 
+async function forwardMediaToCrm(
+  payload: {
+    accountKey: string
+    accountLabel: string
+    chatId: string
+    text: string
+    direction: 'in' | 'out'
+    customerName?: string | null
+    customerPhone?: string | null
+    operatorName?: string | null
+  },
+  fileBuffer: Buffer,
+  fileName: string,
+  mimeType: string,
+): Promise<void> {
+  if (!CRM_MEDIA_WEBHOOK_URL || !INTERNAL_SECRET) {
+    console.warn('[worker] CRM_WEBHOOK_URL or INTERNAL_SECRET not set, skipping media forward')
+    return
+  }
+
+  const maxAttempts = 3
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const form = new FormData()
+    form.append('accountKey', payload.accountKey)
+    form.append('accountLabel', payload.accountLabel)
+    form.append('chatId', payload.chatId)
+    form.append('text', payload.text)
+    form.append('direction', payload.direction)
+    if (payload.customerName) form.append('customerName', payload.customerName)
+    if (payload.customerPhone) form.append('customerPhone', payload.customerPhone)
+    if (payload.operatorName) form.append('operatorName', payload.operatorName)
+    form.append(
+      'file',
+      new Blob([new Uint8Array(fileBuffer)], { type: mimeType || 'application/octet-stream' }),
+      fileName || 'file',
+    )
+
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 30_000)
+
+    try {
+      const response = await fetch(CRM_MEDIA_WEBHOOK_URL, {
+        method: 'POST',
+        headers: {
+          'X-Internal-Secret': INTERNAL_SECRET,
+        },
+        body: form,
+        signal: controller.signal,
+      })
+
+      if (response.ok) {
+        workerMetrics.forwarded += 1
+        workerMetrics.lastEventAt = new Date().toISOString()
+        console.log(
+          `[${payload.accountKey}] Forwarded ${payload.direction} media "${fileName}" (${fileBuffer.length}B) from chat ${payload.chatId} -> CRM ${response.status}`,
+        )
+        return
+      }
+
+      const body = await response.text().catch(() => '')
+      if (response.status >= 400 && response.status < 500) {
+        workerMetrics.failed += 1
+        console.error(`[worker] CRM media webhook returned ${response.status}: ${body.slice(0, 300)}`)
+        return
+      }
+
+      console.warn(
+        `[worker] CRM media webhook ${response.status} (attempt ${attempt}/${maxAttempts}): ${body.slice(0, 200)}`,
+      )
+    } catch (error) {
+      console.warn(`[worker] Media forward failed (attempt ${attempt}/${maxAttempts}):`, error)
+    } finally {
+      clearTimeout(timer)
+    }
+
+    if (attempt < maxAttempts) {
+      await sleep(1000 * Math.pow(2, attempt - 1))
+    }
+  }
+
+  workerMetrics.failed += 1
+  console.error(
+    `[${payload.accountKey}] Dropping media "${fileName}" from chat ${payload.chatId} after ${maxAttempts} failed attempts`,
+  )
+}
+
 function attachMessageListener(account: ActiveAccount): void {
   const { client, config } = account
 
@@ -148,12 +245,6 @@ function attachMessageListener(account: ActiveAccount): void {
 
       if (!isPrivate) {
         console.log(`[${config.accountKey}] Ignored non-private message (peer=${peerClass || 'unknown'}, chat=${chatId || '?'})`)
-        return
-      }
-
-      const rawText = (msg.message || '').trim()
-      if (!rawText) {
-        console.log(`[${config.accountKey}] Ignored empty/non-text private message (chat=${chatId || '?'})`)
         return
       }
 
@@ -176,12 +267,8 @@ function attachMessageListener(account: ActiveAccount): void {
 
       const direction: 'in' | 'out' = msg.out ? 'out' : 'in'
       const userEntity = chatEntity instanceof Api.User ? chatEntity : null
-
-      console.log(
-        `[${config.accountKey}] Received ${direction} message from chat ${chatId}: "${rawText.slice(0, 40)}"`,
-      )
-
-      await forwardEventToCrm({
+      const rawText = (msg.message || '').trim()
+      const basePayload = {
         accountKey: config.accountKey,
         accountLabel: config.label,
         chatId,
@@ -190,7 +277,56 @@ function attachMessageListener(account: ActiveAccount): void {
         customerName: formatUserName(userEntity, chatId),
         customerPhone: userEntity?.phone ? `+${userEntity.phone.replace(/^\+/, '')}` : null,
         operatorName: direction === 'out' ? config.label : null,
-      })
+      }
+
+      const hasDownloadableMedia =
+        msg.media instanceof Api.MessageMediaPhoto ||
+        msg.media instanceof Api.MessageMediaDocument
+
+      if (hasDownloadableMedia) {
+        const declaredSize = Number(msg.file?.size || 0)
+        const mimeType = msg.file?.mimeType || (msg.media instanceof Api.MessageMediaPhoto ? 'image/jpeg' : 'application/octet-stream')
+        const ext = msg.file?.ext || (mimeType.startsWith('image/') ? '.jpg' : '')
+        const fallbackName = msg.media instanceof Api.MessageMediaPhoto
+          ? `photo-${msg.id}${ext || '.jpg'}`
+          : `file-${msg.id}${ext}`
+        const fileName = msg.file?.name || fallbackName
+
+        if (declaredSize > MAX_MEDIA_BYTES) {
+          console.warn(`[${config.accountKey}] Media "${fileName}" exceeds 15 MB (${declaredSize}B)`)
+          await forwardEventToCrm({
+            ...basePayload,
+            text: rawText
+              ? `${rawText}\n[Файл слишком большой (>15 МБ): ${fileName}]`
+              : `[Файл слишком большой (>15 МБ): ${fileName}]`,
+          })
+          return
+        }
+
+        console.log(`[${config.accountKey}] Downloading ${direction} media "${fileName}" from chat ${chatId}`)
+        const downloaded = await client.downloadMedia(msg, {})
+        if (Buffer.isBuffer(downloaded) && downloaded.length > 0 && downloaded.length <= MAX_MEDIA_BYTES) {
+          await forwardMediaToCrm(basePayload, downloaded, fileName, mimeType)
+          return
+        }
+        console.warn(`[${config.accountKey}] Could not download media "${fileName}" (empty or too large)`)
+        await forwardEventToCrm({
+          ...basePayload,
+          text: rawText || `[Вложение: ${fileName}]`,
+        })
+        return
+      }
+
+      if (!rawText) {
+        console.log(`[${config.accountKey}] Ignored empty/non-text private message (chat=${chatId})`)
+        return
+      }
+
+      console.log(
+        `[${config.accountKey}] Received ${direction} message from chat ${chatId}: "${rawText.slice(0, 40)}"`,
+      )
+
+      await forwardEventToCrm(basePayload)
     } catch (error) {
       console.error(`[${config.accountKey}] Error handling NewMessage:`, error)
     }
@@ -309,6 +445,57 @@ async function main() {
       res.status(502).json({ message })
     }
   })
+
+  app.post(
+    '/send-media',
+    (req: Request, res: Response, next) => {
+      if (!INTERNAL_SECRET) {
+        res.status(503).json({ message: 'INTERNAL_SECRET is not configured' })
+        return
+      }
+      const provided = req.header('X-Internal-Secret') || req.header('x-internal-secret')
+      if (!isSecretValid(provided)) {
+        res.status(401).json({ message: 'Unauthorized' })
+        return
+      }
+      next()
+    },
+    upload.single('file'),
+    async (req: Request, res: Response) => {
+      const accountKey = typeof req.body?.accountKey === 'string' ? req.body.accountKey.trim() : ''
+      const peerId = req.body?.peerId != null ? String(req.body.peerId).trim() : ''
+      const caption = typeof req.body?.caption === 'string' ? req.body.caption.trim() : ''
+      const file = req.file
+
+      if (!accountKey || !peerId || !file) {
+        res.status(400).json({ message: 'accountKey, peerId, and file are required' })
+        return
+      }
+
+      const account = registry.get(accountKey)
+      if (!account) {
+        res.status(404).json({ message: `Account "${accountKey}" is not connected` })
+        return
+      }
+
+      const isImage = (file.mimetype || '').startsWith('image/')
+      const customFile = new CustomFile(file.originalname || 'file', file.size, '', file.buffer)
+
+      try {
+        await account.client.sendFile(peerId, {
+          file: customFile,
+          caption: caption || undefined,
+          forceDocument: !isImage,
+        })
+        console.log(`[${accountKey}] Sent media "${file.originalname}" (${file.size}B) to ${peerId}`)
+        res.json({ ok: true })
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Failed to send Telegram media'
+        console.error(`[${accountKey}] Send media failed to ${peerId}:`, error)
+        res.status(502).json({ message })
+      }
+    },
+  )
 
   if (CRM_WEBHOOK_URL && !CRM_WEBHOOK_URL.includes('/telegram-mtproto/events')) {
     console.warn(

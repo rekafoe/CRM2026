@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { AdminPageLayout } from '../../components/admin/AdminPageLayout';
 import { AppIcon } from '../../components/ui/AppIcon';
 import {
+  ChatAttachment,
   ChatFilter,
   ChatOperator,
   OperatorConversation,
@@ -101,6 +102,80 @@ function scriptPreview(body: string): string {
   return line || 'Пустой ответ';
 }
 
+function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} Б`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} КБ`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
+}
+
+const ChatAttachmentView: React.FC<{ attachment: ChatAttachment }> = ({ attachment }) => {
+  const isImage = attachment.mimeType.startsWith('image/');
+  const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const [downloading, setDownloading] = useState(false);
+
+  useEffect(() => {
+    if (!isImage) return;
+    let active = true;
+    let objectUrl: string | null = null;
+    supportChatsApi.fetchAttachmentBlob(attachment.url)
+      .then((blob) => {
+        if (!active) return;
+        objectUrl = URL.createObjectURL(blob);
+        setBlobUrl(objectUrl);
+      })
+      .catch(() => {
+        // Fallback to download card below if preview fails
+      });
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [attachment.url, isImage]);
+
+  const handleDownload = async () => {
+    if (downloading) return;
+    setDownloading(true);
+    try {
+      const blob = await supportChatsApi.fetchAttachmentBlob(attachment.url);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = attachment.name || 'file';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  if (isImage && blobUrl) {
+    return (
+      <div className="chats-att">
+        <a href={blobUrl} target="_blank" rel="noreferrer" title={attachment.name}>
+          <img className="chats-att-img" src={blobUrl} alt={attachment.name} />
+        </a>
+      </div>
+    );
+  }
+
+  return (
+    <div className="chats-att">
+      <button type="button" className="chats-att-file" onClick={() => void handleDownload()} disabled={downloading}>
+        <span className="chats-att-icon" aria-hidden="true">{isImage ? '🖼' : '📄'}</span>
+        <span className="chats-att-meta">
+          <span className="chats-att-name">{attachment.name}</span>
+          <span className="chats-att-size">
+            {downloading ? 'Загрузка...' : (formatFileSize(attachment.size) || 'Скачать файл')}
+          </span>
+        </span>
+      </button>
+    </div>
+  );
+};
+
 export const ChatsPage: React.FC = () => {
   const [searchParams] = useSearchParams();
   const requestedId = searchParams.get('chat');
@@ -122,6 +197,8 @@ export const ChatsPage: React.FC = () => {
   const [scripts, setScripts] = useState<ReplyScript[]>([]);
   const [me, setMe] = useState<{ id: number; name: string; role: string } | null>(null);
   const [draft, setDraft] = useState('');
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [inserted, setInserted] = useState<string | null>(null);
   const [transferTo, setTransferTo] = useState<number | ''>('');
   const [loading, setLoading] = useState(true);
@@ -381,12 +458,17 @@ export const ChatsPage: React.FC = () => {
   const onSend = (event?: FormEvent) => {
     event?.preventDefault();
     const text = draft.trim();
-    if (!selectedId || !text || busy || sendingRef.current) return;
+    const file = pendingFile;
+    if (!selectedId || (!text && !file) || busy || sendingRef.current) return;
     sendingRef.current = true;
-    const prevAiDraft = isAdmin && selected?.channel !== 'staff' ? (lastAiDraftText || undefined) : undefined;
+    const prevAiDraft = !file && isAdmin && selected?.channel !== 'staff' ? (lastAiDraftText || undefined) : undefined;
     void run(async () => {
-      const result = await supportChatsApi.reply(selectedId, text, prevAiDraft);
+      const result = file
+        ? await supportChatsApi.replyWithAttachment(selectedId, file, text)
+        : await supportChatsApi.reply(selectedId, text, prevAiDraft);
       setDraft('');
+      setPendingFile(null);
+      if (fileInputRef.current) fileInputRef.current.value = '';
       setInserted(null);
       setAiDraftMeta(null);
       setLastAiDraftText(null);
@@ -954,7 +1036,12 @@ export const ChatsPage: React.FC = () => {
                             ? (message.direction === 'out' ? (me?.name || 'Вы') : (message.operatorName || selected.customerName))
                             : (message.direction === 'out' ? (message.operatorName || 'Сотрудник') : 'Клиент')
                         }</p>
-                        <div className="chats-bubble"><p>{message.text}</p></div>
+                        <div className="chats-bubble">
+                          {message.attachment && <ChatAttachmentView attachment={message.attachment} />}
+                          {(!message.attachment || (message.text && !message.text.startsWith('[Фото] ') && !message.text.startsWith('[Файл] ') && !message.text.startsWith('[Видео] ') && !message.text.startsWith('[Аудио] '))) && (
+                            <p>{message.text}</p>
+                          )}
+                        </div>
                         <p className="chats-stamp">{formatStamp(message.createdAt)}</p>
                       </article>
                     ))}
@@ -992,23 +1079,74 @@ export const ChatsPage: React.FC = () => {
                   </div>}
                   <div className="chats-sheet">
                     {inserted && <div className="chats-inserted">Вставлено из скрипта «{inserted}»</div>}
+                    {pendingFile && (
+                      <div className="chats-pending-file">
+                        <span>📎 {pendingFile.name} ({formatFileSize(pendingFile.size)})</span>
+                        <button
+                          type="button"
+                          aria-label="Убрать файл"
+                          onClick={() => {
+                            setPendingFile(null);
+                            if (fileInputRef.current) fileInputRef.current.value = '';
+                          }}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    )}
                     <textarea
                       value={draft}
                       onChange={(event) => setDraft(event.target.value)}
+                      onPaste={(event) => {
+                        const item = Array.from(event.clipboardData?.items || []).find((i) => i.kind === 'file');
+                        const file = item?.getAsFile();
+                        if (file) {
+                          if (file.size > 15 * 1024 * 1024) {
+                            setError('Файл слишком большой (максимум 15 МБ)');
+                            return;
+                          }
+                          setPendingFile(file);
+                          event.preventDefault();
+                        }
+                      }}
                       onKeyDown={(event) => {
                         if (event.key === 'Enter' && !event.shiftKey) {
                           event.preventDefault();
                           onSend();
                         }
                       }}
-                      placeholder={selected.channel === 'staff' ? 'Напишите коллеге' : 'Напишите ответ или вставьте скрипт'}
+                      placeholder={selected.channel === 'staff' ? 'Напишите коллеге' : 'Напишите ответ, прикрепите файл или вставьте скрипт'}
                       aria-label={selected.channel === 'staff' ? 'Сообщение коллеге' : 'Ответ клиенту'}
                     />
                     <div className="chats-bar">
                       <div className="chats-as"><span className="chats-mini">{initials(me?.name || 'Я')}</span>{hint}</div>
                       <div className="chats-as">
+                        <input
+                          ref={fileInputRef}
+                          type="file"
+                          style={{ display: 'none' }}
+                          onChange={(event) => {
+                            const file = event.target.files?.[0] || null;
+                            if (file && file.size > 15 * 1024 * 1024) {
+                              setError('Файл слишком большой (максимум 15 МБ)');
+                              event.target.value = '';
+                              return;
+                            }
+                            setPendingFile(file);
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="chats-attach-btn"
+                          onClick={() => fileInputRef.current?.click()}
+                          disabled={busy || aiDraftLoading}
+                          title="Прикрепить фото или файл (до 15 МБ)"
+                          aria-label="Прикрепить файл"
+                        >
+                          📎
+                        </button>
                         <span className="chats-key">Enter</span>
-                        <button type="submit" className="chats-send" disabled={!canSend || busy || aiDraftLoading}>Отправить</button>
+                        <button type="submit" className="chats-send" disabled={(!canSend && !pendingFile) || busy || aiDraftLoading}>Отправить</button>
                       </div>
                     </div>
                     {isAdmin && selected.channel !== 'staff' ? (

@@ -1,11 +1,21 @@
 import crypto from 'crypto'
+import fs from 'fs'
 import { Database } from 'sqlite'
 import { getDb } from '../../config/database'
 import { UserInboxNotificationService } from '../../services/userInboxNotificationService'
 import { TelegramService } from '../../services/telegramService'
 import { WebsiteCustomer } from './supportCustomerAuth'
 import { SupportError } from './supportErrors'
-import { sendViaMtprotoWorker, shouldPrefixMtprotoOperator } from './telegramMtprotoClient'
+import {
+  sendMediaViaMtprotoWorker,
+  sendViaMtprotoWorker,
+  shouldPrefixMtprotoOperator,
+} from './telegramMtprotoClient'
+import {
+  attachmentFallbackLabel,
+  resolveChatAttachmentPath,
+  SavedChatAttachment,
+} from './supportAttachments'
 
 export const SUPPORT_TOPICS = [
   { id: 'print_quality', label: 'Качество печати' },
@@ -91,6 +101,21 @@ interface MessageRow {
   operator_name: string | null
   operator_user_id?: number | null
   created_at: string
+  attachment_name?: string | null
+  attachment_mime?: string | null
+  attachment_size?: number | null
+  attachment_file?: string | null
+}
+
+function presentAttachment(row: Pick<MessageRow, 'attachment_name' | 'attachment_mime' | 'attachment_size' | 'attachment_file'>) {
+  if (!row.attachment_file || !row.attachment_name) return undefined
+  return {
+    name: row.attachment_name,
+    mimeType: row.attachment_mime || 'application/octet-stream',
+    size: Number(row.attachment_size || 0),
+    fileName: row.attachment_file,
+    url: `/chats/attachments/${encodeURIComponent(row.attachment_file)}`,
+  }
 }
 
 function nowIso(): string {
@@ -981,37 +1006,47 @@ export class SupportService {
         staff_high_unread: loaded.staff_high_id === staff.id ? 0 : loaded.staff_high_unread,
       }
       const messages = await db.all<MessageRow[]>(
-        `SELECT id, direction, body, operator_name, operator_user_id, created_at
+        `SELECT id, direction, body, operator_name, operator_user_id, created_at,
+                attachment_name, attachment_mime, attachment_size, attachment_file
          FROM support_messages WHERE conversation_id = ? ORDER BY id ASC LIMIT 500`,
         loaded.id,
       )
       return {
         conversation: presentStaff(cleared, staff.id),
-        messages: messages.map((message) => ({
-          id: String(message.id),
-          direction: message.operator_user_id === staff.id ? 'out' as const : 'in' as const,
-          text: message.body,
-          operatorName: message.operator_name,
-          createdAt: message.created_at,
-        })),
+        messages: messages.map((message) => {
+          const attachment = presentAttachment(message)
+          return {
+            id: String(message.id),
+            direction: message.operator_user_id === staff.id ? 'out' as const : 'in' as const,
+            text: message.body,
+            operatorName: message.operator_name,
+            createdAt: message.created_at,
+            ...(attachment ? { attachment } : {}),
+          }
+        }),
       }
     }
     const row = await rememberOrder(db, loaded)
     await db.run('UPDATE support_conversations SET operator_unread = 0 WHERE id = ?', row.id)
     const messages = await db.all<MessageRow[]>(
-      `SELECT id, direction, body, operator_name, operator_user_id, created_at
+      `SELECT id, direction, body, operator_name, operator_user_id, created_at,
+              attachment_name, attachment_mime, attachment_size, attachment_file
        FROM support_messages WHERE conversation_id = ? ORDER BY id ASC LIMIT 500`,
       row.id,
     )
     return {
       conversation: presentOperator({ ...row, operator_unread: 0 }, staff.id),
-      messages: messages.map((message) => ({
-        id: String(message.id),
-        direction: message.direction === 'out' ? 'out' as const : 'in' as const,
-        text: message.body,
-        operatorName: message.operator_name,
-        createdAt: message.created_at,
-      })),
+      messages: messages.map((message) => {
+        const attachment = presentAttachment(message)
+        return {
+          id: String(message.id),
+          direction: message.direction === 'out' ? 'out' as const : 'in' as const,
+          text: message.body,
+          operatorName: message.operator_name,
+          createdAt: message.created_at,
+          ...(attachment ? { attachment } : {}),
+        }
+      }),
     }
   }
 
@@ -1107,8 +1142,16 @@ export class SupportService {
     return { conversation: presentOperator(row, staff.id) }
   }
 
-  static async addOperatorMessage(staff: StaffActor, publicIdValue: string, textValue: unknown) {
-    const text = cleanMessage(textValue)
+  static async addOperatorMessage(
+    staff: StaffActor,
+    publicIdValue: string,
+    textValue: unknown,
+    attachment?: SavedChatAttachment,
+  ) {
+    const rawCaption = typeof textValue === 'string' ? textValue.replace(/\u0000/g, '').trim() : ''
+    const text = attachment
+      ? (rawCaption ? cleanMessage(rawCaption) : attachmentFallbackLabel(attachment.originalName, attachment.mimeType))
+      : cleanMessage(textValue)
     const normalizedText = normalizeForDedup(text)
     const createdAt = nowIso()
     const result = await withTx(async (db) => {
@@ -1240,13 +1283,19 @@ export class SupportService {
         })
       }
       const inserted = await db.run(
-        `INSERT INTO support_messages (conversation_id, direction, body, operator_user_id, operator_name, created_at)
-         VALUES (?, 'out', ?, ?, ?, ?)`,
+        `INSERT INTO support_messages (
+          conversation_id, direction, body, operator_user_id, operator_name, created_at,
+          attachment_name, attachment_mime, attachment_size, attachment_file
+        ) VALUES (?, 'out', ?, ?, ?, ?, ?, ?, ?, ?)`,
         current.id,
         text,
         staff.id,
         staff.name,
         createdAt,
+        attachment?.originalName ?? null,
+        attachment?.mimeType ?? null,
+        attachment?.size ?? null,
+        attachment?.storedName ?? null,
       )
       await db.run(
         `UPDATE support_conversations
@@ -1260,6 +1309,14 @@ export class SupportService {
       )
       const row = await requireRow(db, publicIdValue)
       const parsedTg = parseTelegramKey(row.website_user_id)
+      const presentedAttachment = attachment
+        ? presentAttachment({
+            attachment_name: attachment.originalName,
+            attachment_mime: attachment.mimeType,
+            attachment_size: attachment.size,
+            attachment_file: attachment.storedName,
+          })
+        : undefined
       return {
         duplicate: false,
         staffMessage: false,
@@ -1274,6 +1331,7 @@ export class SupportService {
           text,
           operatorName: staff.name,
           createdAt,
+          ...(presentedAttachment ? { attachment: presentedAttachment } : {}),
         },
       }
     })
@@ -1281,14 +1339,32 @@ export class SupportService {
     if (!result.duplicate && result.telegramChatId) {
       try {
         if (result.telegramAccountKey && result.telegramAccountKey !== 'bot') {
-          const outgoingText = shouldPrefixMtprotoOperator()
-            ? formatTelegramOperatorReply(staff.name, staff.role, text)
-            : text
-          await sendViaMtprotoWorker({
-            accountKey: result.telegramAccountKey,
-            chatId: result.telegramChatId,
-            text: outgoingText,
-          })
+          const isFallbackCaption =
+            attachment && text === attachmentFallbackLabel(attachment.originalName, attachment.mimeType)
+          const rawOut = isFallbackCaption ? '' : text
+          const outgoingText = rawOut && shouldPrefixMtprotoOperator()
+            ? formatTelegramOperatorReply(staff.name, staff.role, rawOut)
+            : rawOut
+          if (attachment) {
+            const fullPath = resolveChatAttachmentPath(attachment.storedName)
+            if (fullPath && fs.existsSync(fullPath)) {
+              const fileBuffer = fs.readFileSync(fullPath)
+              await sendMediaViaMtprotoWorker({
+                accountKey: result.telegramAccountKey,
+                chatId: result.telegramChatId,
+                caption: outgoingText || undefined,
+                fileBuffer,
+                fileName: attachment.originalName,
+                mimeType: attachment.mimeType,
+              })
+            }
+          } else {
+            await sendViaMtprotoWorker({
+              accountKey: result.telegramAccountKey,
+              chatId: result.telegramChatId,
+              text: outgoingText,
+            })
+          }
         } else {
           await TelegramService.sendMessageToUser(
             result.telegramChatId,
@@ -1317,11 +1393,16 @@ export class SupportService {
       customerPhone?: string | null
       direction?: 'in' | 'out'
       operatorName?: string | null
+      attachment?: SavedChatAttachment | null
     },
   ) {
     const normalizedChatId = String(chatId).trim()
     if (!/^-?\d+$/.test(normalizedChatId)) throw new SupportError(400, 'Некорректный чат')
-    const text = cleanMessage(textValue)
+    const attachment = options?.attachment || null
+    const rawCaption = typeof textValue === 'string' ? textValue.replace(/\u0000/g, '').trim() : ''
+    const text = attachment
+      ? (rawCaption ? cleanMessage(rawCaption) : attachmentFallbackLabel(attachment.originalName, attachment.mimeType))
+      : cleanMessage(textValue)
     const accountKey = cleanTelegramAccountKey(options?.accountKey)
     const direction: 'in' | 'out' = options?.direction === 'out' ? 'out' : 'in'
     const key = accountKey ? `tg:${accountKey}:${normalizedChatId}` : `tg:${normalizedChatId}`
@@ -1368,14 +1449,16 @@ export class SupportService {
       )
       if (existing) {
         if (direction === 'out') {
-          const recentOut = await db.get<{ body: string; created_at: string }>(
-            `SELECT body, created_at FROM support_messages
+          const recentOut = await db.get<{ body: string; created_at: string; attachment_name: string | null }>(
+            `SELECT body, created_at, attachment_name FROM support_messages
              WHERE conversation_id = ? AND direction = 'out'
              ORDER BY id DESC LIMIT 1`,
             existing.id,
           )
           if (
             recentOut &&
+            !attachment &&
+            !recentOut.attachment_name &&
             normalizeForDedup(recentOut.body) === normalizeForDedup(text) &&
             isWithinWindow(recentOut.created_at, createdAt, OPERATOR_MESSAGE_DEDUP_WINDOW_MS)
           ) {
@@ -1403,12 +1486,18 @@ export class SupportService {
             existing.id,
           )
           await db.run(
-            `INSERT INTO support_messages (conversation_id, direction, body, operator_name, created_at)
-             VALUES (?, 'out', ?, ?, ?)`,
+            `INSERT INTO support_messages (
+              conversation_id, direction, body, operator_name, created_at,
+              attachment_name, attachment_mime, attachment_size, attachment_file
+            ) VALUES (?, 'out', ?, ?, ?, ?, ?, ?, ?)`,
             existing.id,
             text,
             operatorName || resolvedLabel || 'Telegram',
             createdAt,
+            attachment?.originalName ?? null,
+            attachment?.mimeType ?? null,
+            attachment?.size ?? null,
+            attachment?.storedName ?? null,
           )
           return { publicId: existing.public_id, created: false, duplicate: false }
         }
@@ -1436,10 +1525,17 @@ export class SupportService {
           existing.id,
         )
         await db.run(
-          `INSERT INTO support_messages (conversation_id, direction, body, created_at) VALUES (?, 'in', ?, ?)`,
+          `INSERT INTO support_messages (
+            conversation_id, direction, body, created_at,
+            attachment_name, attachment_mime, attachment_size, attachment_file
+          ) VALUES (?, 'in', ?, ?, ?, ?, ?, ?)`,
           existing.id,
           text,
           createdAt,
+          attachment?.originalName ?? null,
+          attachment?.mimeType ?? null,
+          attachment?.size ?? null,
+          attachment?.storedName ?? null,
         )
         if (reopened) await insertEvent(db, existing.id, 'reopened', null)
         return { publicId: existing.public_id, created: false, duplicate: false }
@@ -1471,13 +1567,19 @@ export class SupportService {
         createdAt,
       )
       await db.run(
-        `INSERT INTO support_messages (conversation_id, direction, body, operator_name, created_at)
-         VALUES (?, ?, ?, ?, ?)`,
+        `INSERT INTO support_messages (
+          conversation_id, direction, body, operator_name, created_at,
+          attachment_name, attachment_mime, attachment_size, attachment_file
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         Number(inserted.lastID),
         direction,
         text,
         direction === 'out' ? operatorName || resolvedLabel || 'Telegram' : null,
         createdAt,
+        attachment?.originalName ?? null,
+        attachment?.mimeType ?? null,
+        attachment?.size ?? null,
+        attachment?.storedName ?? null,
       )
       await insertEvent(db, Number(inserted.lastID), 'opened', null, {
         channel: 'telegram',
