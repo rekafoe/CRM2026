@@ -264,6 +264,7 @@ export const ChatsPage: React.FC = () => {
   const [draft, setDraft] = useState('');
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [inserted, setInserted] = useState<string | null>(null);
   const [transferTo, setTransferTo] = useState<number | ''>('');
   const [loading, setLoading] = useState(true);
@@ -507,6 +508,13 @@ export const ChatsPage: React.FC = () => {
     const node = logRef.current;
     if (node) node.scrollTop = node.scrollHeight;
   }, [selectedId]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 168)}px`;
+  }, [draft, composerMode, selectedId]);
 
   useEffect(() => {
     if (isAdmin && mode === 'telegram') {
@@ -1355,24 +1363,91 @@ export const ChatsPage: React.FC = () => {
                   </div>}
                   <div className={`chats-sheet${selected.channel !== 'staff' && composerMode === 'note' ? ' is-note' : ''}`}>
                     {selected.channel !== 'staff' && (
-                      <div className="chats-composer-modes" role="tablist" aria-label="Режим ввода">
-                        <button
-                          type="button"
-                          className={`chats-composer-mode${composerMode === 'reply' ? ' is-on' : ''}`}
-                          onClick={() => setComposerMode('reply')}
-                        >
-                          Ответ клиенту
-                        </button>
-                        <button
-                          type="button"
-                          className={`chats-composer-mode is-note${composerMode === 'note' ? ' is-on' : ''}`}
-                          onClick={() => setComposerMode('note')}
-                        >
-                          <AppIcon name="warning" size="xs" />
-                          Заметка для команды
-                        </button>
+                      <div className="chats-composer-top">
+                        <div className="chats-composer-modes" role="tablist" aria-label="Режим ввода">
+                          <button
+                            type="button"
+                            className={`chats-composer-mode${composerMode === 'reply' ? ' is-on' : ''}`}
+                            onClick={() => setComposerMode('reply')}
+                          >
+                            Ответ клиенту
+                          </button>
+                          <button
+                            type="button"
+                            className={`chats-composer-mode is-note${composerMode === 'note' ? ' is-on' : ''}`}
+                            onClick={() => setComposerMode('note')}
+                          >
+                            <AppIcon name="warning" size="xs" />
+                            Заметка для команды
+                          </button>
+                        </div>
+                        {isAdmin && composerMode === 'reply' && (
+                          <div className="chats-composer-tools">
+                            <button
+                              type="button"
+                              className="ig-btn ig-btn--ai"
+                              onClick={() => void handleGenerateAiDraft()}
+                              disabled={aiDraftLoading || messages.length === 0}
+                              title="Сгенерировать готовый короткий ответ клиенту с актуальным расчётом из CRM"
+                            >
+                              <AppIcon name="sparkles" size="xs" />
+                              {aiDraftLoading ? 'AI готовит...' : 'Черновик AI'}
+                            </button>
+                            {draft.trim() ? (
+                              <>
+                                <button
+                                  type="button"
+                                  className="ig-btn"
+                                  onClick={() => void handleSaveAsExample()}
+                                  disabled={savingExample || checkingConflictId !== null}
+                                  title="Проверить на противоречия и сохранить ответ как одобренный эталон для AI"
+                                >
+                                  <AppIcon name="check" size="xs" />
+                                  {checkingConflictId === 'composer'
+                                    ? 'Проверка...'
+                                    : savedExampleNotice
+                                      ? 'Сохранено'
+                                      : savingExample
+                                        ? 'Сохранение...'
+                                        : 'В эталоны'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="ig-btn"
+                                  onClick={() => void handleCopyDraft()}
+                                  title="Скопировать текст ответа в буфер обмена"
+                                >
+                                  <AppIcon name="copy" size="xs" />
+                                  {copiedDraft ? 'Скопировано' : 'Копировать'}
+                                </button>
+                              </>
+                            ) : null}
+                          </div>
+                        )}
                       </div>
                     )}
+                    {isAdmin && selected.channel !== 'staff' && composerMode === 'reply' && aiDraftMeta ? (
+                      <div className="ig-ai-meta">
+                        <strong>AI ({aiDraftMeta.model}):</strong>
+                        {aiDraftMeta.toolCalls.length > 0 ? (
+                          aiDraftMeta.toolCalls.map((tc, i) => (
+                            <span key={`${tc.name}-${i}`} className="ig-ai-meta__chip" title={tc.name}>
+                              {tc.summary || tc.name}
+                            </span>
+                          ))
+                        ) : (
+                          <span>без обращения к калькулятору</span>
+                        )}
+                        <button
+                          type="button"
+                          className="ig-ai-meta__close"
+                          onClick={() => setAiDraftMeta(null)}
+                          title="Скрыть детали"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    ) : null}
                     {inserted && composerMode === 'reply' && <div className="chats-inserted">Вставлено из скрипта «{inserted}»</div>}
                     {pendingFile && composerMode === 'reply' && (
                       <div className="chats-pending-file">
@@ -1391,6 +1466,8 @@ export const ChatsPage: React.FC = () => {
                       </div>
                     )}
                     <textarea
+                      ref={textareaRef}
+                      rows={1}
                       value={draft}
                       onChange={(event) => setDraft(event.target.value)}
                       onPaste={(event) => {
@@ -1414,10 +1491,10 @@ export const ChatsPage: React.FC = () => {
                       }}
                       placeholder={
                         selected.channel === 'staff'
-                          ? 'Напишите коллеге'
+                          ? 'Напишите коллеге...'
                           : composerMode === 'note'
                             ? 'Внутренняя заметка — клиент её НЕ увидит'
-                            : 'Напишите ответ, прикрепите файл или вставьте скрипт'
+                            : 'Напишите ответ или вставьте скриншот (Ctrl+V)...'
                       }
                       aria-label={
                         selected.channel === 'staff'
@@ -1430,9 +1507,11 @@ export const ChatsPage: React.FC = () => {
                     <div className="chats-bar">
                       <div className="chats-as">
                         <span className="chats-mini">{initials(me?.name || 'Я')}</span>
-                        {selected.channel !== 'staff' && composerMode === 'note'
-                          ? 'Видит только команда'
-                          : hint}
+                        <span>
+                          {selected.channel !== 'staff' && composerMode === 'note'
+                            ? 'Видит только команда'
+                            : hint}
+                        </span>
                       </div>
                       <div className="chats-as">
                         {composerMode === 'reply' && (
@@ -1473,73 +1552,6 @@ export const ChatsPage: React.FC = () => {
                         </button>
                       </div>
                     </div>
-                    {isAdmin && selected.channel !== 'staff' ? (
-                      <>
-                        <div className="ig-composer__toolbar" style={{ padding: '8px 12px 6px' }}>
-                          <button
-                            type="button"
-                            className="ig-btn ig-btn--ai"
-                            onClick={() => void handleGenerateAiDraft()}
-                            disabled={aiDraftLoading || messages.length === 0}
-                            title="Сгенерировать готовый короткий ответ клиенту с актуальным расчётом из CRM"
-                          >
-                            <AppIcon name="sparkles" size="xs" />
-                            {aiDraftLoading ? 'AI готовит черновик...' : 'Черновик ответа AI'}
-                          </button>
-                          {draft.trim() ? (
-                            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                              <button
-                                type="button"
-                                className="ig-btn"
-                                onClick={() => void handleSaveAsExample()}
-                                disabled={savingExample || checkingConflictId !== null}
-                                title="Проверить на противоречия и сохранить ответ как одобренный эталон для AI"
-                              >
-                                <AppIcon name="check" size="xs" />
-                                {checkingConflictId === 'composer'
-                                  ? 'Проверка конфликтов...'
-                                  : savedExampleNotice
-                                    ? 'Сохранено в эталоны'
-                                    : savingExample
-                                      ? 'Сохранение...'
-                                      : 'В эталоны AI'}
-                              </button>
-                              <button
-                                type="button"
-                                className="ig-btn"
-                                onClick={() => void handleCopyDraft()}
-                                title="Скопировать текст ответа в буфер обмена"
-                              >
-                                <AppIcon name="copy" size="xs" />
-                                {copiedDraft ? 'Скопировано' : 'Копировать'}
-                              </button>
-                            </div>
-                          ) : null}
-                        </div>
-                        {aiDraftMeta ? (
-                          <div className="ig-ai-meta" style={{ margin: '0 12px 8px' }}>
-                            <strong>AI ({aiDraftMeta.model}):</strong>
-                            {aiDraftMeta.toolCalls.length > 0 ? (
-                              aiDraftMeta.toolCalls.map((tc, i) => (
-                                <span key={`${tc.name}-${i}`} className="ig-ai-meta__chip" title={tc.name}>
-                                  {tc.summary || tc.name}
-                                </span>
-                              ))
-                            ) : (
-                              <span>без обращения к калькулятору</span>
-                            )}
-                            <button
-                              type="button"
-                              className="ig-ai-meta__close"
-                              onClick={() => setAiDraftMeta(null)}
-                              title="Скрыть детали"
-                            >
-                              ✕
-                            </button>
-                          </div>
-                        ) : null}
-                      </>
-                    ) : null}
                   </div>
                 </form>
               )}
