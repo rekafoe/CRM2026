@@ -319,11 +319,14 @@ async function forwardMediaToCrm(
 
 function attachMessageListener(account: ActiveAccount): void {
   const { client, config } = account
+  let eventQueue: Promise<void> = Promise.resolve()
 
-  client.addEventHandler(async (event: NewMessageEvent) => {
-    try {
-      const msg = event.message
-      if (!msg) return
+  client.addEventHandler((event: NewMessageEvent) => {
+    eventQueue = eventQueue
+      .then(async () => {
+        try {
+          const msg = event.message
+          if (!msg) return
 
       const peerClass = msg.peerId?.className
       const isPrivate = Boolean(event.isPrivate || peerClass === 'PeerUser')
@@ -403,13 +406,17 @@ function attachMessageListener(account: ActiveAccount): void {
         }
 
         ensureWorkerTmpDir()
+        const nameExt = path.extname(fileName).toLowerCase()
+        const tempExt = /^\.[a-z0-9]{1,10}$/.test(nameExt) ? nameExt : ext
         const tempPath = path.join(
           WORKER_TMP_DIR,
-          `in-${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`,
+          `in-${msg.id}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}${tempExt}`,
         )
         console.log(`[${config.accountKey}] Downloading ${direction} media "${fileName}" to disk from chat ${chatId}`)
         try {
           await client.downloadMedia(msg, { outputFile: tempPath })
+          // Wait briefly so OS/GramJS finishes flushing file descriptor before openAsBlob reads it
+          await sleep(120)
           const stat = fs.existsSync(tempPath) ? fs.statSync(tempPath) : null
           if (stat && stat.size > 0 && stat.size <= MAX_MEDIA_BYTES) {
             await forwardMediaToCrm(basePayload, tempPath, stat.size, fileName, mimeType)
@@ -436,9 +443,13 @@ function attachMessageListener(account: ActiveAccount): void {
       )
 
       await forwardEventToCrm(basePayload)
-    } catch (error) {
-      console.error(`[${config.accountKey}] Error handling NewMessage:`, error)
-    }
+        } catch (error) {
+          console.error(`[${config.accountKey}] Error handling NewMessage:`, error)
+        }
+      })
+      .catch((error) => {
+        console.error(`[${config.accountKey}] Queue error:`, error)
+      })
   }, new NewMessage({}))
 }
 

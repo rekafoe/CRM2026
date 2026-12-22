@@ -110,6 +110,62 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
 }
 
+function isAutoAttachmentLabel(message: OperatorMessage): boolean {
+  if (!message.attachment || !message.text) return false;
+  return (
+    message.text.startsWith('[Фото] ')
+    || message.text.startsWith('[Файл] ')
+    || message.text.startsWith('[Видео] ')
+    || message.text.startsWith('[Аудио] ')
+    || message.text.startsWith('[Вложение:')
+  );
+}
+
+interface MessageGroup {
+  key: string;
+  direction: 'in' | 'out' | 'note';
+  operatorName: string | null;
+  startedAt: string;
+  endedAt: string;
+  messages: OperatorMessage[];
+}
+
+const MESSAGE_GROUP_WINDOW_MS = 90 * 1000;
+
+function groupMessages(messages: OperatorMessage[]): MessageGroup[] {
+  const groups: MessageGroup[] = [];
+  for (const msg of messages) {
+    const prev = groups[groups.length - 1];
+    const msgTime = Date.parse(msg.createdAt);
+    const prevTime = prev ? Date.parse(prev.endedAt) : NaN;
+    const withinWindow =
+      Number.isFinite(msgTime) && Number.isFinite(prevTime)
+        ? Math.abs(msgTime - prevTime) <= MESSAGE_GROUP_WINDOW_MS
+        : false;
+    const canGroup =
+      prev
+      && msg.direction !== 'note'
+      && prev.direction === msg.direction
+      && (msg.direction !== 'out' || prev.operatorName === msg.operatorName)
+      && withinWindow;
+
+    if (canGroup) {
+      prev.messages.push(msg);
+      prev.endedAt = msg.createdAt;
+    } else {
+      groups.push({
+        key: msg.id,
+        direction: msg.direction,
+        operatorName: msg.operatorName,
+        startedAt: msg.createdAt,
+        endedAt: msg.createdAt,
+        messages: [msg],
+      });
+    }
+  }
+  return groups;
+}
+
 const ChatAttachmentView: React.FC<{ attachment: ChatAttachment }> = ({ attachment }) => {
   const isImage = attachment.mimeType.startsWith('image/');
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
@@ -251,6 +307,10 @@ export const ChatsPage: React.FC = () => {
   const selected = conversations.find((item) => item.id === selectedId) || null;
   const pinnedNotes = useMemo(
     () => messages.filter((message) => message.direction === 'note'),
+    [messages],
+  );
+  const groupedMessages = useMemo(
+    () => groupMessages(messages),
     [messages],
   );
 
@@ -1214,32 +1274,60 @@ export const ChatsPage: React.FC = () => {
                   </>
                 ) : (
                   <>
-                    {messages.map((message) => (
-                      <article
-                        key={message.id}
-                        className={`chats-msg ${message.direction === 'note' ? 'note' : message.direction === 'out' ? 'out' : 'in'}`}
-                      >
-                        <p className="chats-who-line">{
-                          message.direction === 'note'
-                            ? (
-                              <>
-                                <AppIcon name="warning" size="xs" />
-                                Внутренняя заметка · {message.operatorName || 'Команда'}
-                              </>
-                            )
-                            : selected.channel === 'staff'
-                              ? (message.direction === 'out' ? (me?.name || 'Вы') : (message.operatorName || selected.customerName))
-                              : (message.direction === 'out' ? (message.operatorName || 'Сотрудник') : 'Клиент')
-                        }</p>
-                        <div className="chats-bubble">
-                          {message.attachment && <ChatAttachmentView attachment={message.attachment} />}
-                          {(!message.attachment || (message.text && !message.text.startsWith('[Фото] ') && !message.text.startsWith('[Файл] ') && !message.text.startsWith('[Видео] ') && !message.text.startsWith('[Аудио] '))) && (
-                            <p>{message.text}</p>
-                          )}
-                        </div>
-                        <p className="chats-stamp">{formatStamp(message.createdAt)}</p>
-                      </article>
-                    ))}
+                    {groupedMessages.map((group) => {
+                      const imageAtts = group.messages
+                        .map((m) => m.attachment)
+                        .filter((att): att is ChatAttachment => Boolean(att && att.mimeType.startsWith('image/')));
+                      const fileAtts = group.messages
+                        .map((m) => m.attachment)
+                        .filter((att): att is ChatAttachment => Boolean(att && !att.mimeType.startsWith('image/')));
+                      const textLines = group.messages
+                        .filter((m) => m.text && !isAutoAttachmentLabel(m))
+                        .map((m) => ({ id: m.id, text: m.text }));
+                      return (
+                        <article
+                          key={group.key}
+                          className={`chats-msg ${group.direction === 'note' ? 'note' : group.direction === 'out' ? 'out' : 'in'}`}
+                        >
+                          <p className="chats-who-line">{
+                            group.direction === 'note'
+                              ? (
+                                <>
+                                  <AppIcon name="warning" size="xs" />
+                                  Внутренняя заметка · {group.operatorName || 'Команда'}
+                                </>
+                              )
+                              : selected.channel === 'staff'
+                                ? (group.direction === 'out' ? (me?.name || 'Вы') : (group.operatorName || selected.customerName))
+                                : (group.direction === 'out' ? (group.operatorName || 'Сотрудник') : 'Клиент')
+                          }</p>
+                          <div className="chats-bubble">
+                            {imageAtts.length > 0 && (
+                              <div className={`chats-att-grid${imageAtts.length === 1 ? ' is-single' : ''}`}>
+                                {imageAtts.map((att) => (
+                                  <ChatAttachmentView key={att.fileName} attachment={att} />
+                                ))}
+                              </div>
+                            )}
+                            {fileAtts.length > 0 && (
+                              <div className="chats-att-list">
+                                {fileAtts.map((att) => (
+                                  <ChatAttachmentView key={att.fileName} attachment={att} />
+                                ))}
+                              </div>
+                            )}
+                            {textLines.length > 0 && (
+                              <div className="chats-bubble-texts">
+                                {textLines.map((line) => (
+                                  <p key={line.id}>{line.text}</p>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                          <p className="chats-stamp">{formatStamp(group.endedAt)}</p>
+                        </article>
+                      );
+                    })}
                     {messages.length === 0 && (
                       <div className="chats-empty-box">
                         <strong>Сообщений пока нет</strong>
