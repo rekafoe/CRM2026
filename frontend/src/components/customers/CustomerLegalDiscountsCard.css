@@ -1,0 +1,106 @@
+.customer-legal-discounts {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.customer-legal-discounts__summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.customer-legal-discounts__stat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 16px;
+  border: 1px solid var(--pc-border, #e2ded6);
+  border-radius: 10px;
+  background: var(--pc-surface, #ffffff);
+}
+
+.customer-legal-discounts__stat--accent {
+  border-color: var(--pc-accent, #2f6fde);
+  background: var(--pc-accent-soft, rgba(47, 111, 222, 0.06));
+}
+
+.customer-legal-discounts__stat-label {
+  color: var(--pc-muted, #6f6c66);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.customer-legal-discounts__stat-value {
+  color: var(--pc-text, #1c1b19);
+  font-size: 19px;
+  font-weight: 700;
+}
+
+.customer-legal-discounts__stat-hint {
+  color: var(--pc-muted, #6f6c66);
+  font-size: 11.5px;
+}
+
+.customer-legal-discounts__progress {
+  width: 100%;
+  height: 7px;
+  margin-top: 4px;
+  border: none;
+  border-radius: 999px;
+  background: var(--pc-border-control, #d0ccc2);
+  accent-color: var(--pc-accent, #2f6fde);
+  overflow: hidden;
+  appearance: none;
+}
+
+.customer-legal-discounts__card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--pc-border, #e2ded6);
+  border-radius: 10px;
+  background: var(--pc-surface, #ffffff);
+}
+
+.customer-legal-discounts__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.customer-legal-discounts__title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.customer-legal-discounts__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+}
+
+.customer-legal-discounts__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+}
+
+.customer-legal-discounts__checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.customer-legal-discounts__hint {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--pc-muted, #6f6c66);
+}

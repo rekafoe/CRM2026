@@ -8,6 +8,7 @@ import './OrderDetailSection.css';
 import '../workplace.css';
 import { OrderTotal } from '../../order/OrderTotal';
 import { OrderBonusControl } from '../../order/OrderBonusControl';
+import { OrderLegalDiscountCard } from '../../order/OrderLegalDiscountCard';
 import { MemoizedOrderItem } from '../MemoizedOrderItem';
 import { OrderDates } from '../../order/OrderDates';
 import { useToast } from '../../Toast';
@@ -499,9 +500,9 @@ export const OrderDetailSection: React.FC<OrderDetailSectionProps> = React.memo(
                     setDiscountMenuOpen((v) => !v);
                   }}
                   className="pc-btn pc-btn--quiet"
-                  title="Скидка или наценка на итог заказа"
+                  title={selectedOrder.discount_locked ? 'Скидка зафиксирована после выпуска документа или завершения' : 'Скидка или наценка на итог заказа'}
                 >
-                  <AppIcon name="tag" size="xs" /> {discountPercent > 0 ? `Скидка ${discountPercent}%` : discountPercent < 0 ? `Наценка ${-discountPercent}%` : 'Скидка'}
+                  <AppIcon name="tag" size="xs" /> {selectedOrder.discount_locked ? '🔒 ' : ''}{discountPercent > 0 ? `Скидка ${discountPercent}%` : discountPercent < 0 ? `Наценка ${-discountPercent}%` : 'Скидка'}
                 </button>
                 {discountMenuOpen && (
                   <Menu label="Скидка и наценка">
@@ -740,6 +741,14 @@ export const OrderDetailSection: React.FC<OrderDetailSectionProps> = React.memo(
           onLoadOrders();
           addToast({ type: 'success', title: 'Готово', message: 'Заказ передан' });
         }}
+        onError={(msg) => addToast({ type: 'error', title: 'Ошибка', message: msg })}
+      />
+
+      <OrderLegalDiscountCard
+        order={selectedOrder}
+        isAdmin={currentUser?.role === 'admin'}
+        onUpdated={onLoadOrders}
+        onSuccess={(msg) => addToast({ type: 'success', title: 'Скидки юрлиц', message: msg })}
         onError={(msg) => addToast({ type: 'error', title: 'Ошибка', message: msg })}
       />
 
