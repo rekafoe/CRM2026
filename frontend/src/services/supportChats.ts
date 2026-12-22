@@ -80,9 +80,9 @@ async function send<T>(url: string, body?: unknown, method: 'post' | 'patch' | '
 export const supportChatsApi = {
   me: () => get<CurrentStaff>('/auth/me'),
   attention: () => get<{ count: number }>('/chats/attention'),
-  list: (filter: ChatFilter) =>
+  list: (filter: ChatFilter, channel?: 'website' | 'telegram') =>
     get<{ conversations: OperatorConversation[]; unassignedCount: number }>(
-      `/chats/conversations?filter=${filter}`,
+      `/chats/conversations?filter=${filter}${channel ? `&channel=${channel}` : ''}`,
     ),
   listStaff: () => get<{ conversations: OperatorConversation[] }>('/chats/staff'),
   openStaff: (userId: number) =>

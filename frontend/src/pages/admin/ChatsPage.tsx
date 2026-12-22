@@ -113,9 +113,9 @@ function scriptPreview(body: string): string {
 export const ChatsPage: React.FC = () => {
   const [searchParams] = useSearchParams();
   const requestedId = searchParams.get('chat');
-  const [mode, setMode] = useState<'site' | 'team' | 'instagram'>(() => {
+  const [mode, setMode] = useState<'site' | 'telegram' | 'team' | 'instagram'>(() => {
     const m = searchParams.get('mode');
-    if (m === 'team' || m === 'instagram') return m;
+    if (m === 'telegram' || m === 'team' || m === 'instagram') return m;
     return 'site';
   });
   const [instagramUnread, setInstagramUnread] = useState(0);
@@ -164,6 +164,7 @@ export const ChatsPage: React.FC = () => {
   const sendingRef = useRef(false);
 
   const isAdmin = me?.role === 'admin';
+  const isCustomerMode = mode === 'site' || mode === 'telegram';
   const selected = conversations.find((item) => item.id === selectedId) || null;
 
   const loadList = useCallback(async (silent = false) => {
@@ -171,7 +172,7 @@ export const ChatsPage: React.FC = () => {
     try {
       const conversations = mode === 'team'
         ? (await supportChatsApi.listStaff()).conversations
-        : await supportChatsApi.list(filter).then((data) => {
+        : await supportChatsApi.list(filter, mode === 'telegram' ? 'telegram' : 'website').then((data) => {
           setUnassignedCount(data.unassignedCount);
           return data.conversations;
         });
@@ -219,7 +220,7 @@ export const ChatsPage: React.FC = () => {
 
   useEffect(() => {
     const m = searchParams.get('mode');
-    if (m === 'team' || m === 'instagram') setMode(m);
+    if (m === 'site' || m === 'telegram' || m === 'team' || m === 'instagram') setMode(m);
   }, [searchParams]);
 
   useEffect(() => {
@@ -288,9 +289,9 @@ export const ChatsPage: React.FC = () => {
   }, [examplesFilter, isAdmin]);
 
   useEffect(() => {
-    if (!isAdmin || mode !== 'site') return;
+    if (!isAdmin || !isCustomerMode) return;
     void loadExamples('pending');
-  }, [isAdmin, loadExamples, mode]);
+  }, [isAdmin, isCustomerMode, loadExamples]);
 
   useEffect(() => {
     if (mode === 'instagram') return;
@@ -550,6 +551,13 @@ export const ChatsPage: React.FC = () => {
       </button>
       <button
         type="button"
+        className={`chats-mode${mode === 'telegram' ? ' is-on' : ''}`}
+        onClick={() => { setMode('telegram'); setScriptsOpen(false); setMobileThread(false); }}
+      >
+        Telegram
+      </button>
+      <button
+        type="button"
         className={`chats-mode${mode === 'team' ? ' is-on' : ''}`}
         onClick={() => { setMode('team'); setScriptsOpen(false); setMobileThread(false); }}
       >
@@ -574,16 +582,18 @@ export const ChatsPage: React.FC = () => {
       description={
         mode === 'instagram'
           ? 'Связь · Instagram Direct (только администраторы)'
-          : mode === 'team'
-            ? 'Связь · переписка команды'
-            : 'Связь · сайт и Telegram'
+          : mode === 'telegram'
+            ? 'Связь · Telegram'
+            : mode === 'team'
+              ? 'Связь · переписка команды'
+              : 'Связь · чаты с сайта'
       }
       icon={<AppIcon name={mode === 'instagram' ? 'camera' : 'bell'} size="sm" />}
       backTo="/"
       headerExtra={(
         <>
-          {mode === 'site' && <span className="chats-count">{unassignedCount} не взят</span>}
-          {mode === 'site' && isAdmin ? (
+          {isCustomerMode && <span className="chats-count">{unassignedCount} не взят</span>}
+          {isCustomerMode && isAdmin ? (
             <button
               type="button"
               className="ig-btn"
@@ -600,7 +610,7 @@ export const ChatsPage: React.FC = () => {
               ) : null}
             </button>
           ) : null}
-          {mode === 'site' && (
+          {isCustomerMode && (
             <button type="button" className="chats-btn ghost" onClick={() => setScriptsOpen((value) => !value)}>
               {scriptsOpen ? 'К переписке' : 'Скрипты'}
             </button>
@@ -970,7 +980,7 @@ export const ChatsPage: React.FC = () => {
       </div>
       )}
 
-      {isAdmin && mode === 'site' && examplesOpen ? (
+      {isAdmin && isCustomerMode && examplesOpen ? (
         <div className="ig-modal-backdrop" onClick={() => setExamplesOpen(false)}>
           <div className="ig-modal ig-modal--wide" onClick={(e) => e.stopPropagation()}>
             <div className="ig-modal__header">
@@ -1067,7 +1077,7 @@ export const ChatsPage: React.FC = () => {
         </div>
       ) : null}
 
-      {isAdmin && mode === 'site' && conflictDialog ? (
+      {isAdmin && isCustomerMode && conflictDialog ? (
         <div className="ig-modal-backdrop" onClick={() => setConflictDialog(null)}>
           <div className="ig-modal ig-modal--wide" onClick={(e) => e.stopPropagation()}>
             <div className="ig-modal__header">

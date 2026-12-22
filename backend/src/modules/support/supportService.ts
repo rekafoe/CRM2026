@@ -931,19 +931,22 @@ export class SupportService {
     return { conversation: presentStaff(loaded, staff.id) }
   }
 
-  static async listForOperator(staff: StaffActor, filterValue: unknown) {
+  static async listForOperator(staff: StaffActor, filterValue: unknown, channelValue?: unknown) {
     const filter = typeof filterValue === 'string' && FILTERS.has(filterValue as ChatFilter)
       ? filterValue as ChatFilter
       : null
     if (!filter) throw new SupportError(400, 'Неизвестный фильтр')
+    const channel = channelValue === 'website' || channelValue === 'telegram' ? channelValue : null
+    const channelSql = channel ? `c.channel = '${channel}'` : CUSTOMER_CHANNEL_SQL
+    const countChannelSql = channel ? `channel = '${channel}'` : `channel IN ('website', 'telegram')`
     const db = await getDb()
     const where = filter === 'unassigned'
-      ? `${CUSTOMER_CHANNEL_SQL} AND c.status != 'closed' AND c.assigned_user_id IS NULL`
+      ? `${channelSql} AND c.status != 'closed' AND c.assigned_user_id IS NULL`
       : filter === 'mine'
-        ? `${CUSTOMER_CHANNEL_SQL} AND c.status != 'closed' AND c.assigned_user_id = ?`
+        ? `${channelSql} AND c.status != 'closed' AND c.assigned_user_id = ?`
         : filter === 'closed'
-          ? `${CUSTOMER_CHANNEL_SQL} AND c.status = 'closed'`
-          : `${CUSTOMER_CHANNEL_SQL} AND c.status != 'closed'`
+          ? `${channelSql} AND c.status = 'closed'`
+          : `${channelSql} AND c.status != 'closed'`
     const params = filter === 'mine' ? [staff.id] : []
     const rows = await db.all<ConversationRow[]>(
       `${CONVERSATION_SELECT} WHERE ${where} ORDER BY c.last_message_at DESC LIMIT 100`,
@@ -951,7 +954,7 @@ export class SupportService {
     )
     const count = await db.get<{ c: number }>(
       `SELECT COUNT(1) as c FROM support_conversations
-       WHERE channel IN ('website', 'telegram') AND status != 'closed' AND assigned_user_id IS NULL`,
+       WHERE ${countChannelSql} AND status != 'closed' AND assigned_user_id IS NULL`,
     )
     return {
       conversations: rows.map((row) => presentOperator(row, staff.id)),

@@ -57,7 +57,7 @@ router.post('/staff', asyncHandler(async (req: AuthenticatedRequest, res) => {
 
 router.get('/conversations', asyncHandler(async (req: AuthenticatedRequest, res) => {
   const actor = await staff(req)
-  res.json(await SupportService.listForOperator(actor, req.query.filter || 'open'))
+  res.json(await SupportService.listForOperator(actor, req.query.filter || 'open', req.query.channel))
 }))
 
 router.get('/conversations/:id', asyncHandler(async (req: AuthenticatedRequest, res) => {
