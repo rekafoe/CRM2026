@@ -221,10 +221,23 @@ function sendAttachmentFile(
   storedName: string,
   forceAttachment = false,
 ) {
-  const mime = meta?.attachment_mime || 'application/octet-stream'
+  let mime = (meta?.attachment_mime || 'application/octet-stream').split(';')[0].trim().toLowerCase()
+  if (mime === 'audio/x-opus+ogg' || mime === 'audio/opus') {
+    mime = 'audio/ogg'
+  } else if (mime === 'application/octet-stream' && /\.(ogg|oga|opus)$/i.test(meta?.attachment_name || storedName)) {
+    mime = 'audio/ogg'
+  } else if (mime === 'application/octet-stream' && /\.pdf$/i.test(meta?.attachment_name || storedName)) {
+    mime = 'application/pdf'
+  }
   res.setHeader('Content-Type', mime)
+  res.setHeader('Accept-Ranges', 'bytes')
   res.setHeader('X-Content-Type-Options', 'nosniff')
-  const isInline = !forceAttachment && mime.startsWith('image/')
+  const isInline =
+    !forceAttachment &&
+    (mime.startsWith('image/') ||
+      mime.startsWith('audio/') ||
+      mime.startsWith('video/') ||
+      mime === 'application/pdf')
   const safeName = encodeURIComponent(meta?.attachment_name || storedName)
   res.setHeader(
     'Content-Disposition',
