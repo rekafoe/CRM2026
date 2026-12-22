@@ -320,6 +320,7 @@ router.post('/conversations/:id/ai-draft', supportAiDraftLimit, asyncHandler(asy
     throw new SupportError(400, 'AI-черновик доступен только для клиентских чатов')
   }
   const history: AiClientDraftMessage[] = detail.messages
+    .filter((m) => m.direction === 'in' || m.direction === 'out')
     .map((m) => ({
       role: m.direction === 'out' ? ('operator' as const) : ('client' as const),
       text: (m.text || '').trim(),
