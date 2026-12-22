@@ -37,7 +37,7 @@ export interface ChatAttachment {
 
 export interface OperatorMessage {
   id: string;
-  direction: 'in' | 'out';
+  direction: 'in' | 'out' | 'note';
   text: string;
   operatorName: string | null;
   createdAt: string;
@@ -114,14 +114,20 @@ export const supportChatsApi = {
       : window.location.origin;
     return `${origin}/api/chats/stream?token=${encodeURIComponent(token)}`;
   },
-  list: (filter: ChatFilter, channel?: 'website' | 'telegram', accountKey?: string) => {
+  list: (filter: ChatFilter, channel?: 'website' | 'telegram', accountKey?: string, query?: string) => {
     const params = new URLSearchParams({ filter });
     if (channel) params.set('channel', channel);
     if (channel === 'telegram' && accountKey) params.set('accountKey', accountKey);
+    if (query && query.trim()) params.set('q', query.trim());
     return get<{ conversations: OperatorConversation[]; unassignedCount: number }>(
       `/chats/conversations?${params.toString()}`,
     );
   },
+  addNote: (id: string, text: string) =>
+    send<{ conversation: OperatorConversation; message: OperatorMessage }>(
+      `/chats/conversations/${encodeURIComponent(id)}/notes`,
+      { text },
+    ),
   listStaff: () => get<{ conversations: OperatorConversation[] }>('/chats/staff'),
   openStaff: (userId: number) =>
     send<{ conversation: OperatorConversation }>('/chats/staff', { userId }),

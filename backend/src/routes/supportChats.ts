@@ -113,7 +113,23 @@ router.get('/stream', (req, res) => {
 
 router.get('/conversations', asyncHandler(async (req: AuthenticatedRequest, res) => {
   const actor = await staff(req)
-  res.json(await SupportService.listForOperator(actor, req.query.filter || 'open', req.query.channel, req.query.accountKey))
+  res.json(
+    await SupportService.listForOperator(
+      actor,
+      req.query.filter || 'open',
+      req.query.channel,
+      req.query.accountKey,
+      req.query.q,
+    ),
+  )
+}))
+
+router.post('/conversations/:id/notes', asyncHandler(async (req: AuthenticatedRequest, res) => {
+  const actor = await staff(req)
+  const body = record(req.body)
+  res.status(201).json(
+    await SupportService.addInternalNote(actor, publicId(String(req.params.id)), body.text),
+  )
 }))
 
 router.get('/conversations/:id', asyncHandler(async (req: AuthenticatedRequest, res) => {

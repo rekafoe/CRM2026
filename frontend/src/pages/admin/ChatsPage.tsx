@@ -189,6 +189,9 @@ export const ChatsPage: React.FC = () => {
   const [filter, setFilter] = useState<ChatFilter>('open');
   const [tgAccounts, setTgAccounts] = useState<TelegramAccountOption[]>([]);
   const [tgAccountFilter, setTgAccountFilter] = useState<string>('');
+  const [searchInput, setSearchInput] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [composerMode, setComposerMode] = useState<'reply' | 'note'>('reply');
   const [liveConnected, setLiveConnected] = useState(false);
   const [writeTo, setWriteTo] = useState<number | ''>('');
   const [conversations, setConversations] = useState<OperatorConversation[]>([]);
@@ -254,6 +257,11 @@ export const ChatsPage: React.FC = () => {
     }
   }, [isAdmin]);
 
+  useEffect(() => {
+    const t = window.setTimeout(() => setSearchQuery(searchInput.trim()), 280);
+    return () => window.clearTimeout(t);
+  }, [searchInput]);
+
   const loadList = useCallback(async (silent = false) => {
     if (mode === 'instagram') return;
     if (silent && inFlightListRef.current) return;
@@ -265,6 +273,7 @@ export const ChatsPage: React.FC = () => {
           filter,
           mode === 'telegram' ? 'telegram' : 'website',
           mode === 'telegram' ? (tgAccountFilter || undefined) : undefined,
+          searchQuery || undefined,
         ).then((data) => {
           setUnassignedCount(data.unassignedCount);
           return data.conversations;
@@ -284,7 +293,7 @@ export const ChatsPage: React.FC = () => {
       inFlightListRef.current = false;
       if (!silent) setLoading(false);
     }
-  }, [filter, mode, tgAccountFilter]);
+  }, [filter, mode, searchQuery, tgAccountFilter]);
 
   const loadDetail = useCallback(async (id: string, silent = false) => {
     if (silent && inFlightDetailRef.current) return;
@@ -545,17 +554,22 @@ export const ChatsPage: React.FC = () => {
   const onSend = (event?: FormEvent) => {
     event?.preventDefault();
     const text = draft.trim();
-    const file = pendingFile;
+    const isNote = composerMode === 'note' && selected?.channel !== 'staff';
+    const file = isNote ? null : pendingFile;
     if (!selectedId || (!text && !file) || busy || sendingRef.current) return;
     sendingRef.current = true;
-    const prevAiDraft = !file && isAdmin && selected?.channel !== 'staff' ? (lastAiDraftText || undefined) : undefined;
+    const prevAiDraft = !isNote && !file && isAdmin && selected?.channel !== 'staff' ? (lastAiDraftText || undefined) : undefined;
     void run(async () => {
-      const result = file
-        ? await supportChatsApi.replyWithAttachment(selectedId, file, text)
-        : await supportChatsApi.reply(selectedId, text, prevAiDraft);
+      const result = isNote
+        ? await supportChatsApi.addNote(selectedId, text)
+        : file
+          ? await supportChatsApi.replyWithAttachment(selectedId, file, text)
+          : await supportChatsApi.reply(selectedId, text, prevAiDraft);
       setDraft('');
-      setPendingFile(null);
-      if (fileInputRef.current) fileInputRef.current.value = '';
+      if (!isNote) {
+        setPendingFile(null);
+        if (fileInputRef.current) fileInputRef.current.value = '';
+      }
       setInserted(null);
       setAiDraftMeta(null);
       setLastAiDraftText(null);
@@ -940,6 +954,26 @@ export const ChatsPage: React.FC = () => {
                   ))}
                 </div>
               )}
+              <div className="chats-search-wrap">
+                <input
+                  type="search"
+                  className="chats-search-input"
+                  value={searchInput}
+                  onChange={(event) => setSearchInput(event.target.value)}
+                  placeholder="Поиск по имени, телефону, заказу или тексту..."
+                  aria-label="Поиск по чатам"
+                />
+                {searchInput && (
+                  <button
+                    type="button"
+                    className="chats-search-clear"
+                    onClick={() => { setSearchInput(''); setSearchQuery(''); }}
+                    aria-label="Очистить поиск"
+                  >
+                    ×
+                  </button>
+                )}
+              </div>
             </>
           )}
           <div className="chats-rows">
@@ -1144,11 +1178,16 @@ export const ChatsPage: React.FC = () => {
                 ) : (
                   <>
                     {messages.map((message) => (
-                      <article key={message.id} className={`chats-msg ${message.direction === 'out' ? 'out' : 'in'}`}>
+                      <article
+                        key={message.id}
+                        className={`chats-msg ${message.direction === 'note' ? 'note' : message.direction === 'out' ? 'out' : 'in'}`}
+                      >
                         <p className="chats-who-line">{
-                          selected.channel === 'staff'
-                            ? (message.direction === 'out' ? (me?.name || 'Вы') : (message.operatorName || selected.customerName))
-                            : (message.direction === 'out' ? (message.operatorName || 'Сотрудник') : 'Клиент')
+                          message.direction === 'note'
+                            ? `🔒 Внутренняя заметка · ${message.operatorName || 'Команда'}`
+                            : selected.channel === 'staff'
+                              ? (message.direction === 'out' ? (me?.name || 'Вы') : (message.operatorName || selected.customerName))
+                              : (message.direction === 'out' ? (message.operatorName || 'Сотрудник') : 'Клиент')
                         }</p>
                         <div className="chats-bubble">
                           {message.attachment && <ChatAttachmentView attachment={message.attachment} />}
@@ -1174,7 +1213,7 @@ export const ChatsPage: React.FC = () => {
                 <form className="chats-dock" onSubmit={onSend}>
                   <span className="chats-crop tl" /><span className="chats-crop tr" />
                   <span className="chats-crop bl" /><span className="chats-crop br" />
-                  {selected.channel !== 'staff' && <div className="chats-scripts">
+                  {selected.channel !== 'staff' && composerMode === 'reply' && <div className="chats-scripts">
                     {scripts.map((script) => (
                       <button
                         key={script.id}
@@ -1191,9 +1230,27 @@ export const ChatsPage: React.FC = () => {
                       </button>
                     ))}
                   </div>}
-                  <div className="chats-sheet">
-                    {inserted && <div className="chats-inserted">Вставлено из скрипта «{inserted}»</div>}
-                    {pendingFile && (
+                  <div className={`chats-sheet${selected.channel !== 'staff' && composerMode === 'note' ? ' is-note' : ''}`}>
+                    {selected.channel !== 'staff' && (
+                      <div className="chats-composer-modes" role="tablist" aria-label="Режим ввода">
+                        <button
+                          type="button"
+                          className={`chats-composer-mode${composerMode === 'reply' ? ' is-on' : ''}`}
+                          onClick={() => setComposerMode('reply')}
+                        >
+                          Ответ клиенту
+                        </button>
+                        <button
+                          type="button"
+                          className={`chats-composer-mode is-note${composerMode === 'note' ? ' is-on' : ''}`}
+                          onClick={() => setComposerMode('note')}
+                        >
+                          🔒 Заметка для команды
+                        </button>
+                      </div>
+                    )}
+                    {inserted && composerMode === 'reply' && <div className="chats-inserted">Вставлено из скрипта «{inserted}»</div>}
+                    {pendingFile && composerMode === 'reply' && (
                       <div className="chats-pending-file">
                         <span>📎 {pendingFile.name} ({formatFileSize(pendingFile.size)})</span>
                         <button
@@ -1212,6 +1269,7 @@ export const ChatsPage: React.FC = () => {
                       value={draft}
                       onChange={(event) => setDraft(event.target.value)}
                       onPaste={(event) => {
+                        if (composerMode === 'note') return;
                         const item = Array.from(event.clipboardData?.items || []).find((i) => i.kind === 'file');
                         const file = item?.getAsFile();
                         if (file) {
@@ -1229,38 +1287,65 @@ export const ChatsPage: React.FC = () => {
                           onSend();
                         }
                       }}
-                      placeholder={selected.channel === 'staff' ? 'Напишите коллеге' : 'Напишите ответ, прикрепите файл или вставьте скрипт'}
-                      aria-label={selected.channel === 'staff' ? 'Сообщение коллеге' : 'Ответ клиенту'}
+                      placeholder={
+                        selected.channel === 'staff'
+                          ? 'Напишите коллеге'
+                          : composerMode === 'note'
+                            ? 'Внутренняя заметка — клиент её НЕ увидит'
+                            : 'Напишите ответ, прикрепите файл или вставьте скрипт'
+                      }
+                      aria-label={
+                        selected.channel === 'staff'
+                          ? 'Сообщение коллеге'
+                          : composerMode === 'note'
+                            ? 'Внутренняя заметка'
+                            : 'Ответ клиенту'
+                      }
                     />
                     <div className="chats-bar">
-                      <div className="chats-as"><span className="chats-mini">{initials(me?.name || 'Я')}</span>{hint}</div>
                       <div className="chats-as">
-                        <input
-                          ref={fileInputRef}
-                          type="file"
-                          style={{ display: 'none' }}
-                          onChange={(event) => {
-                            const file = event.target.files?.[0] || null;
-                            if (file && file.size > 250 * 1024 * 1024) {
-                              setError('Файл слишком большой (максимум 250 МБ)');
-                              event.target.value = '';
-                              return;
-                            }
-                            setPendingFile(file);
-                          }}
-                        />
-                        <button
-                          type="button"
-                          className="chats-attach-btn"
-                          onClick={() => fileInputRef.current?.click()}
-                          disabled={busy || aiDraftLoading}
-                          title="Прикрепить фото или файл (до 250 МБ)"
-                          aria-label="Прикрепить файл"
-                        >
-                          📎
-                        </button>
+                        <span className="chats-mini">{initials(me?.name || 'Я')}</span>
+                        {selected.channel !== 'staff' && composerMode === 'note'
+                          ? 'Видит только команда'
+                          : hint}
+                      </div>
+                      <div className="chats-as">
+                        {composerMode === 'reply' && (
+                          <>
+                            <input
+                              ref={fileInputRef}
+                              type="file"
+                              style={{ display: 'none' }}
+                              onChange={(event) => {
+                                const file = event.target.files?.[0] || null;
+                                if (file && file.size > 250 * 1024 * 1024) {
+                                  setError('Файл слишком большой (максимум 250 МБ)');
+                                  event.target.value = '';
+                                  return;
+                                }
+                                setPendingFile(file);
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="chats-attach-btn"
+                              onClick={() => fileInputRef.current?.click()}
+                              disabled={busy || aiDraftLoading}
+                              title="Прикрепить фото или файл (до 250 МБ)"
+                              aria-label="Прикрепить файл"
+                            >
+                              📎
+                            </button>
+                          </>
+                        )}
                         <span className="chats-key">Enter</span>
-                        <button type="submit" className="chats-send" disabled={(!canSend && !pendingFile) || busy || aiDraftLoading}>Отправить</button>
+                        <button
+                          type="submit"
+                          className={`chats-send${selected.channel !== 'staff' && composerMode === 'note' ? ' is-note' : ''}`}
+                          disabled={(composerMode === 'note' ? !draft.trim() : (!canSend && !pendingFile)) || busy || aiDraftLoading}
+                        >
+                          {selected.channel !== 'staff' && composerMode === 'note' ? 'Сохранить заметку' : 'Отправить'}
+                        </button>
                       </div>
                     </div>
                     {isAdmin && selected.channel !== 'staff' ? (

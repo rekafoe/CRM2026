@@ -384,7 +384,7 @@ const CONVERSATION_SELECT = `
   LEFT JOIN users lowu ON lowu.id = c.staff_low_id
   LEFT JOIN users highu ON highu.id = c.staff_high_id
   LEFT JOIN support_messages m ON m.id = (
-    SELECT id FROM support_messages WHERE conversation_id = c.id ORDER BY id DESC LIMIT 1
+    SELECT id FROM support_messages WHERE conversation_id = c.id AND direction IN ('in', 'out') ORDER BY id DESC LIMIT 1
   )
 `
 
@@ -816,7 +816,7 @@ export class SupportService {
     await db.run('UPDATE support_conversations SET customer_unread = 0 WHERE id = ?', row.id)
     const messages = await db.all<MessageRow[]>(
       `SELECT id, direction, body, operator_name, created_at
-       FROM support_messages WHERE conversation_id = ? ORDER BY id ASC LIMIT 500`,
+       FROM support_messages WHERE conversation_id = ? AND direction IN ('in', 'out') ORDER BY id ASC LIMIT 500`,
       row.id,
     )
     return { messages: messages.map((message) => presentMessage(message, row.public_id)) }
@@ -1018,6 +1018,7 @@ export class SupportService {
     filterValue: unknown,
     channelValue?: unknown,
     accountKeyValue?: unknown,
+    searchValue?: unknown,
   ) {
     const filter = typeof filterValue === 'string' && FILTERS.has(filterValue as ChatFilter)
       ? filterValue as ChatFilter
@@ -1029,6 +1030,7 @@ export class SupportService {
     }
     const channel = staff.role === 'admin' ? requestedChannel : 'website'
     const accountKey = channel === 'telegram' ? cleanTelegramAccountKey(accountKeyValue) : null
+    const rawSearch = typeof searchValue === 'string' ? searchValue.trim().slice(0, 100) : ''
     const channelSql = channel ? `c.channel = '${channel}'` : CUSTOMER_CHANNEL_SQL
     const countChannelSql = channel ? `channel = '${channel}'` : `channel IN ('website', 'telegram')`
     const accountSql = accountKey
@@ -1041,16 +1043,33 @@ export class SupportService {
         ? ` AND (telegram_account_key = 'bot' OR telegram_account_key IS NULL)`
         : ` AND telegram_account_key = ?`
       : ''
+    const searchSql = rawSearch
+      ? ` AND (
+           c.customer_name LIKE ?
+           OR c.customer_phone LIKE ?
+           OR c.customer_email LIKE ?
+           OR c.order_ref LIKE ?
+           OR c.last_message_preview LIKE ?
+           OR EXISTS (
+             SELECT 1 FROM support_messages sm
+             WHERE sm.conversation_id = c.id AND sm.body LIKE ?
+           )
+         )`
+      : ''
     const db = await getDb()
     const where = filter === 'unassigned'
-      ? `${channelSql}${accountSql} AND c.status != 'closed' AND c.assigned_user_id IS NULL`
+      ? `${channelSql}${accountSql}${searchSql} AND c.status != 'closed' AND c.assigned_user_id IS NULL`
       : filter === 'mine'
-        ? `${channelSql}${accountSql} AND c.status != 'closed' AND c.assigned_user_id = ?`
+        ? `${channelSql}${accountSql}${searchSql} AND c.status != 'closed' AND c.assigned_user_id = ?`
         : filter === 'closed'
-          ? `${channelSql}${accountSql} AND c.status = 'closed'`
-          : `${channelSql}${accountSql} AND c.status != 'closed'`
+          ? `${channelSql}${accountSql}${searchSql} AND c.status = 'closed'`
+          : `${channelSql}${accountSql}${searchSql} AND c.status != 'closed'`
     const params: unknown[] = []
     if (accountKey && accountKey !== 'bot') params.push(accountKey)
+    if (rawSearch) {
+      const pattern = `%${rawSearch}%`
+      params.push(pattern, pattern, pattern, pattern, pattern, pattern)
+    }
     if (filter === 'mine') params.push(staff.id)
     const rows = await db.all<ConversationRow[]>(
       `${CONVERSATION_SELECT} WHERE ${where} ORDER BY c.last_message_at DESC LIMIT 100`,
@@ -1122,13 +1141,61 @@ export class SupportService {
         const attachment = presentAttachment(message)
         return {
           id: String(message.id),
-          direction: message.direction === 'out' ? 'out' as const : 'in' as const,
+          direction: message.direction === 'note'
+            ? 'note' as const
+            : message.direction === 'out'
+              ? 'out' as const
+              : 'in' as const,
           text: message.body,
           operatorName: message.operator_name,
           createdAt: message.created_at,
           ...(attachment ? { attachment } : {}),
         }
       }),
+    }
+  }
+
+  static async addInternalNote(staff: StaffActor, publicIdValue: string, textValue: unknown) {
+    const text = cleanMessage(textValue)
+    const createdAt = nowIso()
+    const result = await withTx(async (db) => {
+      const current = await requireOperatorRow(db, publicIdValue, staff)
+      assertWebsiteChat(current)
+      const inserted = await db.run(
+        `INSERT INTO support_messages (conversation_id, direction, body, operator_user_id, operator_name, created_at)
+         VALUES (?, 'note', ?, ?, ?, ?)`,
+        current.id,
+        text,
+        staff.id,
+        staff.name,
+        createdAt,
+      )
+      await db.run(
+        `UPDATE support_conversations SET updated_at = ? WHERE id = ?`,
+        createdAt,
+        current.id,
+      )
+      const row = await requireRow(db, publicIdValue)
+      return {
+        row,
+        message: {
+          id: String(inserted.lastID),
+          direction: 'note' as const,
+          text,
+          operatorName: staff.name,
+          createdAt,
+        },
+      }
+    })
+    publishSupportChatEvent({
+      type: 'message_created',
+      conversationId: result.row.public_id,
+      channel: result.row.channel === 'telegram' ? 'telegram' : 'website',
+      telegramAccountKey: result.row.telegram_account_key || null,
+    })
+    return {
+      conversation: presentOperator(result.row, staff.id),
+      message: result.message,
     }
   }
 
@@ -1488,6 +1555,8 @@ export class SupportService {
       direction?: 'in' | 'out'
       operatorName?: string | null
       attachment?: SavedChatAttachment | null
+      createdAt?: string | null
+      silent?: boolean
     },
   ) {
     const normalizedChatId = String(chatId).trim()
@@ -1499,6 +1568,7 @@ export class SupportService {
       : cleanMessage(textValue)
     const accountKey = cleanTelegramAccountKey(options?.accountKey)
     const direction: 'in' | 'out' = options?.direction === 'out' ? 'out' : 'in'
+    const silent = Boolean(options?.silent)
     const key = accountKey ? `tg:${accountKey}:${normalizedChatId}` : `tg:${normalizedChatId}`
     const accountLabel =
       typeof options?.accountLabel === 'string' && options.accountLabel.trim()
@@ -1522,7 +1592,11 @@ export class SupportService {
             ? options.operatorName.trim().slice(0, 80)
             : accountLabel || 'Telegram')
         : null
-    const createdAt = nowIso()
+    const parsedTs =
+      typeof options?.createdAt === 'string' && Number.isFinite(Date.parse(options.createdAt))
+        ? new Date(Date.parse(options.createdAt)).toISOString()
+        : null
+    const createdAt = parsedTs || nowIso()
 
     const saved = await withTx(async (db) => {
       let resolvedLabel = accountLabel
@@ -1542,6 +1616,59 @@ export class SupportService {
         key,
       )
       if (existing) {
+        if (silent) {
+          const dup = await db.get<{ id: number }>(
+            `SELECT id FROM support_messages
+             WHERE conversation_id = ? AND direction = ? AND body = ?
+               AND ABS(strftime('%s', created_at) - strftime('%s', ?)) <= 60
+             LIMIT 1`,
+            existing.id,
+            direction,
+            text,
+            createdAt,
+          )
+          if (dup) {
+            return { publicId: existing.public_id, created: false, duplicate: true }
+          }
+          await db.run(
+            `INSERT INTO support_messages (
+              conversation_id, direction, body, operator_name, created_at,
+              attachment_name, attachment_mime, attachment_size, attachment_file
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            existing.id,
+            direction,
+            text,
+            direction === 'out' ? operatorName || resolvedLabel || 'Telegram' : null,
+            createdAt,
+            attachment?.originalName ?? null,
+            attachment?.mimeType ?? null,
+            attachment?.size ?? null,
+            attachment?.storedName ?? null,
+          )
+          await db.run(
+            `UPDATE support_conversations
+             SET customer_name = CASE WHEN customer_name LIKE 'Telegram %' OR customer_name = 'Клиент Telegram' THEN ? ELSE customer_name END,
+                 customer_phone = COALESCE(customer_phone, ?),
+                 telegram_account_key = COALESCE(?, telegram_account_key),
+                 telegram_account_label = COALESCE(?, telegram_account_label),
+                 last_message_at = CASE WHEN datetime(?) > datetime(last_message_at) THEN ? ELSE last_message_at END,
+                 last_message_preview = CASE WHEN datetime(?) > datetime(last_message_at) THEN ? ELSE last_message_preview END,
+                 updated_at = ?
+             WHERE id = ?`,
+            profile.name,
+            profile.phone,
+            accountKey,
+            resolvedLabel,
+            createdAt,
+            createdAt,
+            createdAt,
+            preview(text),
+            nowIso(),
+            existing.id,
+          )
+          return { publicId: existing.public_id, created: false, duplicate: false }
+        }
+
         if (direction === 'out') {
           const recentOut = await db.get<{ body: string; created_at: string; attachment_name: string | null }>(
             `SELECT body, created_at, attachment_name FROM support_messages
@@ -1685,10 +1812,10 @@ export class SupportService {
     const row = await loadConversation(await getDb(), saved.publicId)
     if (!row) throw new SupportError(404, 'Чат не найден')
     const linked = await rememberOrder(await getDb(), row)
-    if (!saved.duplicate && direction === 'in') {
+    if (!saved.duplicate && !silent && direction === 'in') {
       await notifyCustomerWrote(linked, text, saved.created)
     }
-    if (!saved.duplicate) {
+    if (!saved.duplicate && !silent) {
       publishSupportChatEvent({
         type: 'message_created',
         conversationId: linked.public_id,

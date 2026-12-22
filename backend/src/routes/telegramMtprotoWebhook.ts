@@ -25,6 +25,8 @@ interface MtprotoEventBody {
   customerName?: unknown
   customerPhone?: unknown
   operatorName?: unknown
+  createdAt?: unknown
+  silent?: unknown
 }
 
 function checkMtprotoSecret(
@@ -73,6 +75,8 @@ router.post(
         customerPhone: typeof body.customerPhone === 'string' ? body.customerPhone : null,
         direction: body.direction === 'out' ? 'out' : 'in',
         operatorName: typeof body.operatorName === 'string' ? body.operatorName : null,
+        createdAt: typeof body.createdAt === 'string' ? body.createdAt : null,
+        silent: body.silent === true,
       })
 
       res.json({ ok: true, ...result })

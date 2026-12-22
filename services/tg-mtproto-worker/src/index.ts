@@ -167,6 +167,8 @@ async function forwardEventToCrm(payload: {
   customerName?: string | null
   customerPhone?: string | null
   operatorName?: string | null
+  createdAt?: string | null
+  silent?: boolean
 }): Promise<void> {
   if (!CRM_WEBHOOK_URL || !INTERNAL_SECRET) {
     console.warn('[worker] CRM_WEBHOOK_URL or INTERNAL_SECRET not set, skipping forward')
@@ -615,10 +617,101 @@ async function main() {
     )
   }
 
+  const syncHistoryDialogs = Math.max(0, Number(process.env.SYNC_HISTORY_DIALOGS ?? 15) || 0)
+  const syncHistoryMessages = Math.max(0, Number(process.env.SYNC_HISTORY_MESSAGES ?? 20) || 0)
+
+  const syncAccountHistory = async (account: ActiveAccount, maxDialogs = syncHistoryDialogs, maxMessages = syncHistoryMessages) => {
+    if (!maxDialogs || !maxMessages) return { dialogs: 0, messages: 0 }
+    if (!CRM_WEBHOOK_URL || !INTERNAL_SECRET) return { dialogs: 0, messages: 0 }
+
+    let syncedDialogs = 0
+    let syncedMessages = 0
+    try {
+      const dialogs = await account.client.getDialogs({ limit: maxDialogs * 2 })
+      for (const dialog of dialogs) {
+        if (syncedDialogs >= maxDialogs) break
+        const entity = dialog.entity
+        if (!(entity instanceof Api.User)) continue
+        if (entity.bot) continue
+        const chatId = entity.id.toString()
+        if (account.meId && chatId === account.meId) continue
+
+        const userName = formatUserName(entity) || 'Клиент Telegram'
+        const userPhone = entity.phone ? `+${entity.phone.replace(/^\+/, '')}` : null
+
+        const messages = await account.client.getMessages(entity, { limit: maxMessages }).catch(() => [])
+        const chronological = [...messages].reverse()
+        for (const msg of chronological) {
+          const text = (msg.message || '').trim()
+          if (!text) continue
+          const direction: 'in' | 'out' = msg.out ? 'out' : 'in'
+          const tsIso = msg.date ? new Date(msg.date * 1000).toISOString() : undefined
+          await forwardEventToCrm({
+            accountKey: account.config.accountKey,
+            accountLabel: account.config.label,
+            chatId,
+            text,
+            direction,
+            customerName: userName,
+            customerPhone: userPhone,
+            operatorName: direction === 'out' ? account.config.label : null,
+            createdAt: tsIso,
+            silent: true,
+          })
+          syncedMessages += 1
+        }
+        syncedDialogs += 1
+      }
+      console.log(
+        `[${account.config.accountKey}] History sync done: ${syncedDialogs} dialogs, ${syncedMessages} messages`,
+      )
+    } catch (error) {
+      console.warn(`[${account.config.accountKey}] History sync failed:`, error)
+    }
+    return { dialogs: syncedDialogs, messages: syncedMessages }
+  }
+
+  app.post('/sync-history', async (req: Request, res: Response) => {
+    if (!INTERNAL_SECRET) {
+      res.status(503).json({ message: 'INTERNAL_SECRET is not configured' })
+      return
+    }
+    const provided = req.header('X-Internal-Secret') || req.header('x-internal-secret')
+    if (!isSecretValid(provided)) {
+      res.status(401).json({ message: 'Unauthorized' })
+      return
+    }
+    const accountKey = typeof req.body?.accountKey === 'string' ? req.body.accountKey.trim() : ''
+    const dialogs = Math.min(50, Math.max(1, Number(req.body?.dialogs || syncHistoryDialogs || 15)))
+    const messages = Math.min(50, Math.max(1, Number(req.body?.messages || syncHistoryMessages || 20)))
+
+    const targets = accountKey
+      ? Array.from(registry.values()).filter((a) => a.config.accountKey === accountKey)
+      : Array.from(registry.values())
+
+    if (targets.length === 0) {
+      res.status(404).json({ message: 'No matching connected accounts' })
+      return
+    }
+
+    const results: Record<string, { dialogs: number; messages: number }> = {}
+    for (const acc of targets) {
+      results[acc.config.accountKey] = await syncAccountHistory(acc, dialogs, messages)
+    }
+    res.json({ ok: true, results })
+  })
+
   const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(
-      `[worker] Listening on :${PORT} (accounts: ${registry.size}/${accounts.length}, webhook=${CRM_WEBHOOK_URL || 'NOT SET'}, secret=${INTERNAL_SECRET ? 'set' : 'NOT SET'})`,
+      `[worker] Listening on :${PORT} (accounts: ${registry.size}/${accounts.length}, webhook=${CRM_WEBHOOK_URL || 'NOT SET'}, secret=${INTERNAL_SECRET ? 'set' : 'NOT SET'}, syncHistory=${syncHistoryDialogs}x${syncHistoryMessages})`,
     )
+    if (syncHistoryDialogs > 0 && syncHistoryMessages > 0 && registry.size > 0) {
+      setTimeout(() => {
+        for (const acc of registry.values()) {
+          void syncAccountHistory(acc, syncHistoryDialogs, syncHistoryMessages)
+        }
+      }, 2000)
+    }
   })
 
   let shuttingDown = false

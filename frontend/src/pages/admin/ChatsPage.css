@@ -734,6 +734,111 @@ a.chats-chip-link { color: #0e7490; text-decoration: none; border-color: #a5f3fc
   cursor: default;
 }
 
+/* Search bar */
+.chats-search-wrap {
+  position: relative;
+  padding: 10px 12px 0;
+}
+
+.chats-search-input {
+  width: 100%;
+  height: 34px;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #0f172a;
+  font: 400 13px/1 system-ui, sans-serif;
+  padding: 0 30px 0 11px;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.chats-search-input:focus {
+  outline: none;
+  background: #fff;
+  border-color: #67e8f9;
+}
+
+.chats-search-clear {
+  position: absolute;
+  right: 18px;
+  top: 50%;
+  transform: translateY(-20%);
+  border: 0;
+  background: transparent;
+  color: #64748b;
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+  padding: 2px 4px;
+}
+
+/* Internal team notes */
+.chats-msg.note {
+  margin: 0 auto;
+  max-width: min(560px, 96%);
+  width: 100%;
+}
+
+.chats-msg.note .chats-who-line {
+  color: #92400e;
+  font-weight: 700;
+  text-align: center;
+}
+
+.chats-msg.note .chats-bubble {
+  background: #fffbeb;
+  border: 1px dashed #fcd34d;
+  border-radius: 14px;
+  color: #78350f;
+}
+
+.chats-msg.note .chats-stamp {
+  text-align: center;
+  color: #b45309;
+}
+
+.chats-composer-modes {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  margin-bottom: 8px;
+  border-radius: 10px;
+  background: #f1f5f9;
+}
+
+.chats-composer-mode {
+  border: 0;
+  background: transparent;
+  color: #64748b;
+  font: 600 12px/1 system-ui, sans-serif;
+  padding: 6px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.chats-composer-mode.is-on {
+  background: #fff;
+  color: #0f172a;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+.chats-composer-mode.is-note.is-on {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.chats-sheet.is-note {
+  background: #fffbeb;
+  border-color: #fcd34d;
+}
+
+.chats-send.is-note {
+  background: linear-gradient(180deg, #fcd34d, #f59e0b);
+  color: #451a03;
+  box-shadow: 0 8px 16px rgba(245, 158, 11, 0.25);
+}
+
 @media (max-width: 860px) {
   .chats-shell { grid-template-columns: 1fr; }
   .chats-shell.is-thread .chats-list { display: none; }
