@@ -27,6 +27,18 @@ describe('internal task dashboard service', () => {
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL
       );
+      CREATE TABLE user_inbox_notifications (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        type TEXT NOT NULL,
+        title TEXT NOT NULL,
+        message TEXT NOT NULL,
+        payload TEXT,
+        actor_user_id INTEGER,
+        is_read INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+        read_at TEXT
+      );
       INSERT INTO users (id, name, role) VALUES
         (1, 'Разработчик', 'user'),
         (2, 'Менеджер', 'manager'),
@@ -105,5 +117,84 @@ describe('internal task dashboard service', () => {
     await expect(TaskService.delete(created.id, colleague)).rejects.toMatchObject({ status: 403 })
     await expect(TaskService.delete(created.id, admin)).resolves.toBeUndefined()
     await expect(TaskService.list()).resolves.toEqual([])
+  })
+
+  it('notifies assignee when a task is created for another user and flags urgent tasks', async () => {
+    const normal = await TaskService.create(author, {
+      title: 'Проверить остатки бумаги',
+      priority: 'high',
+      dueDate: '2026-12-30',
+      assigneeId: colleague.id,
+    })
+    const urgent = await TaskService.create(author, {
+      title: 'Срочный ремонт резака',
+      priority: 'urgent',
+      assigneeId: colleague.id,
+    })
+
+    const rows = await db.all<Array<{
+      user_id: number
+      type: string
+      title: string
+      message: string
+      payload: string
+      actor_user_id: number
+    }>>('SELECT user_id, type, title, message, payload, actor_user_id FROM user_inbox_notifications ORDER BY id ASC')
+
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toMatchObject({
+      user_id: colleague.id,
+      type: 'task_assigned',
+      title: 'Новая задача',
+      actor_user_id: author.id,
+    })
+    expect(rows[0].message).toContain('Проверить остатки бумаги')
+    expect(rows[0].message).toContain('от Разработчик')
+    expect(rows[0].message).toContain('срок: 2026-12-30')
+    expect(JSON.parse(rows[0].payload)).toMatchObject({
+      taskId: normal.id,
+      path: `/tasks?taskId=${normal.id}`,
+      priority: 'high',
+      dueDate: '2026-12-30',
+    })
+
+    expect(rows[1]).toMatchObject({
+      user_id: colleague.id,
+      type: 'task_assigned',
+      title: 'Срочная задача',
+      actor_user_id: author.id,
+    })
+    expect(JSON.parse(rows[1].payload)).toMatchObject({
+      taskId: urgent.id,
+      path: `/tasks?taskId=${urgent.id}`,
+      priority: 'urgent',
+    })
+  })
+
+  it('does not notify when task is unassigned or assigned to self', async () => {
+    await TaskService.create(author, { title: 'Без исполнителя', assigneeId: null })
+    await TaskService.create(author, { title: 'Сам себе', assigneeId: author.id })
+
+    const count = await db.get<{ c: number }>('SELECT COUNT(*) as c FROM user_inbox_notifications')
+    expect(count?.c).toBe(0)
+  })
+
+  it('notifies only the new assignee on reassignment without duplicating on same assignee save', async () => {
+    const created = await TaskService.create(author, {
+      title: 'Подготовить макет',
+      assigneeId: colleague.id,
+    })
+    await TaskService.update(created.id, author, { title: 'Подготовить макет v2', assigneeId: colleague.id })
+    await TaskService.update(created.id, author, { assigneeId: admin.id })
+
+    const rows = await db.all<Array<{ user_id: number; type: string; message: string }>>(
+      'SELECT user_id, type, message FROM user_inbox_notifications ORDER BY id ASC',
+    )
+    expect(rows).toHaveLength(2)
+    expect(rows[0].user_id).toBe(colleague.id)
+    expect(rows[1].user_id).toBe(admin.id)
+    expect(rows[1].type).toBe('task_assigned')
+    expect(rows[1].message).toContain('Подготовить макет v2')
+    expect(rows[1].message).toContain('от Разработчик')
   })
 })

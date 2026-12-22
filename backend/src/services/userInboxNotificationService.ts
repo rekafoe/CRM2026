@@ -196,4 +196,51 @@ export class UserInboxNotificationService {
       },
     })
   }
+
+  /**
+   * Уведомление исполнителю о назначении или переназначении внутренней задачи.
+   */
+  static async notifyTaskAssigned(params: {
+    assigneeUserId: number | null | undefined
+    previousAssigneeUserId?: number | null
+    actorUserId?: number | null
+    actorName?: string | null
+    taskId: number
+    taskTitle: string
+    priority?: string | null
+    dueDate?: string | null
+  }): Promise<void> {
+    const assigneeId = Number(params.assigneeUserId)
+    if (!Number.isFinite(assigneeId) || assigneeId <= 0) return
+
+    const prev = params.previousAssigneeUserId != null ? Number(params.previousAssigneeUserId) : null
+    if (prev != null && prev === assigneeId) return
+
+    const actorId = params.actorUserId != null ? Number(params.actorUserId) : null
+    if (actorId != null && actorId === assigneeId) return
+
+    const title = params.priority === 'urgent' ? 'Срочная задача' : 'Новая задача'
+    const details: string[] = [params.taskTitle]
+    if (params.actorName && params.actorName.trim()) {
+      details.push(`от ${params.actorName.trim()}`)
+    }
+    if (params.dueDate && params.dueDate.trim()) {
+      details.push(`срок: ${params.dueDate.trim()}`)
+    }
+    const message = details.join(' · ')
+
+    await this.create({
+      userId: assigneeId,
+      type: 'task_assigned',
+      title,
+      message,
+      actorUserId: actorId,
+      payload: {
+        taskId: params.taskId,
+        path: `/tasks?taskId=${params.taskId}`,
+        priority: params.priority ?? null,
+        dueDate: params.dueDate ?? null,
+      },
+    })
+  }
 }
