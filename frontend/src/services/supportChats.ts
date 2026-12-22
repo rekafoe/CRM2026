@@ -102,6 +102,13 @@ export interface TelegramAccountOption {
   count: number;
 }
 
+export interface ChatPresenceEntry {
+  userId: number;
+  name: string;
+  typing: boolean;
+  updatedAt: number;
+}
+
 export const supportChatsApi = {
   me: () => get<CurrentStaff>('/auth/me'),
   attention: () => get<{ count: number }>('/chats/attention'),
@@ -132,11 +139,19 @@ export const supportChatsApi = {
   openStaff: (userId: number) =>
     send<{ conversation: OperatorConversation }>('/chats/staff', { userId }),
   detail: (id: string) =>
-    get<{ conversation: OperatorConversation; messages: OperatorMessage[] }>(
+    get<{ conversation: OperatorConversation; messages: OperatorMessage[]; presence?: ChatPresenceEntry[] }>(
       `/chats/conversations/${encodeURIComponent(id)}`,
     ),
-  claim: (id: string) =>
-    send<{ conversation: OperatorConversation }>(`/chats/conversations/${encodeURIComponent(id)}/claim`),
+  claim: (id: string, takeOver = false) =>
+    send<{ conversation: OperatorConversation }>(
+      `/chats/conversations/${encodeURIComponent(id)}/claim`,
+      takeOver ? { takeOver: true } : undefined,
+    ),
+  presence: (id: string, payload: { active?: boolean; typing?: boolean }) =>
+    send<{ ok: boolean; presence: ChatPresenceEntry[] }>(
+      `/chats/conversations/${encodeURIComponent(id)}/presence`,
+      payload,
+    ),
   transfer: (id: string, userId: number) =>
     send<{ conversation: OperatorConversation }>(`/chats/conversations/${encodeURIComponent(id)}/transfer`, { userId }),
   release: (id: string) =>

@@ -6,6 +6,7 @@ import {
   ChatAttachment,
   ChatFilter,
   ChatOperator,
+  ChatPresenceEntry,
   OperatorConversation,
   OperatorMessage,
   ReplyScript,
@@ -258,6 +259,8 @@ export const ChatsPage: React.FC = () => {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [mobileThread, setMobileThread] = useState(false);
   const [messages, setMessages] = useState<OperatorMessage[]>([]);
+  const [presence, setPresence] = useState<ChatPresenceEntry[]>([]);
+  const lastTypingPingRef = useRef(0);
   const [operators, setOperators] = useState<ChatOperator[]>([]);
   const [scripts, setScripts] = useState<ReplyScript[]>([]);
   const [me, setMe] = useState<{ id: number; name: string; role: string } | null>(null);
@@ -372,6 +375,9 @@ export const ChatsPage: React.FC = () => {
       const data = await supportChatsApi.detail(id);
       if (seq !== detailReqSeqRef.current) return;
       setMessages(data.messages);
+      if (Array.isArray(data.presence)) {
+        setPresence(data.presence.filter((entry) => entry.userId !== me?.id));
+      }
       setConversations((current) => {
         const exists = current.some((item) => item.id === data.conversation.id);
         if (!exists) return [data.conversation, ...current];
@@ -387,7 +393,7 @@ export const ChatsPage: React.FC = () => {
       inFlightDetailRef.current = false;
       if (seq === detailReqSeqRef.current) setDetailLoading(false);
     }
-  }, []);
+  }, [me?.id]);
 
   useEffect(() => {
     void supportChatsApi.me().then(setMe).catch(() => setMe(null));
@@ -547,9 +553,17 @@ export const ChatsPage: React.FC = () => {
           if (cancelled) return;
           try {
             const payload = JSON.parse((ev as MessageEvent<string>).data) as {
+              type?: string;
               conversationId?: string;
               channel?: string;
+              presence?: ChatPresenceEntry[];
             };
+            if (payload.type === 'presence_updated') {
+              if (payload.conversationId && payload.conversationId === selectedId && Array.isArray(payload.presence)) {
+                setPresence(payload.presence.filter((entry) => entry.userId !== me?.id));
+              }
+              return;
+            }
             const relevantChannel =
               (mode === 'telegram' && payload.channel === 'telegram')
               || (mode === 'site' && payload.channel === 'website')
@@ -599,6 +613,27 @@ export const ChatsPage: React.FC = () => {
       source?.close();
     };
   }, [isAdmin, loadDetail, loadList, loadTgAccounts, me, mode, selectedId]);
+
+  useEffect(() => {
+    setPresence([]);
+    if (!me || mode === 'instagram' || !selectedId) return;
+    const convId = selectedId;
+    const ping = (active: boolean) => {
+      void supportChatsApi.presence(convId, { active, typing: false }).then((res) => {
+        if (active && Array.isArray(res.presence)) {
+          setPresence(res.presence.filter((entry) => entry.userId !== me.id));
+        }
+      }).catch(() => {});
+    };
+    ping(true);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === 'visible') ping(true);
+    }, 15_000);
+    return () => {
+      window.clearInterval(interval);
+      ping(false);
+    };
+  }, [me, mode, selectedId]);
 
   const handleManualRefresh = () => {
     if (mode === 'instagram' || refreshing) return;
@@ -1125,10 +1160,14 @@ export const ChatsPage: React.FC = () => {
                         </button>
                       )}
                       {chat.assignedUserId && !chat.mine && (
-                        <button type="button" className="chats-btn go" disabled={busy} onClick={() => void run(async () => {
-                          const result = await supportChatsApi.claim(chat.id);
-                          setConversations((current) => current.map((item) => item.id === chat.id ? result.conversation : item));
-                        })}
+                        <button type="button" className="chats-btn go" disabled={busy} onClick={() => {
+                          const who = chat.assignedUserName || 'другой оператор';
+                          if (!window.confirm(`Чат сейчас ведёт ${who}. Перехватить диалог?`)) return;
+                          void run(async () => {
+                            const result = await supportChatsApi.claim(chat.id, true);
+                            setConversations((current) => current.map((item) => item.id === chat.id ? result.conversation : item));
+                          });
+                        }}
                         >
                           Перехватить
                         </button>
@@ -1242,6 +1281,21 @@ export const ChatsPage: React.FC = () => {
                         )}
                       </button>
                     )}
+                    {presence.length > 0 && (() => {
+                      const typingNow = presence.filter((entry) => entry.typing);
+                      const label = typingNow.length > 0
+                        ? `${typingNow.map((entry) => entry.name).join(', ')} печатает...`
+                        : `${presence.map((entry) => entry.name).join(', ')} смотрит`;
+                      return (
+                        <span
+                          className={`chats-presence-pill ${typingNow.length > 0 ? 'is-typing' : ''}`}
+                          title={label}
+                        >
+                          <span className="chats-presence-dot" />
+                          <span>{label}</span>
+                        </span>
+                      );
+                    })()}
                   </div>
                   <div className="chats-chips">
                     <span className="chats-chip"><span className="chats-dot" />{channelMark(selected)}</span>
@@ -1469,7 +1523,17 @@ export const ChatsPage: React.FC = () => {
                       ref={textareaRef}
                       rows={1}
                       value={draft}
-                      onChange={(event) => setDraft(event.target.value)}
+                      onChange={(event) => {
+                        const next = event.target.value;
+                        setDraft(next);
+                        if (composerMode !== 'note' && selectedId && next.trim()) {
+                          const now = Date.now();
+                          if (now - lastTypingPingRef.current > 3500) {
+                            lastTypingPingRef.current = now;
+                            void supportChatsApi.presence(selectedId, { active: true, typing: true }).catch(() => {});
+                          }
+                        }
+                      }}
                       onPaste={(event) => {
                         if (composerMode === 'note') return;
                         const item = Array.from(event.clipboardData?.items || []).find((i) => i.kind === 'file');

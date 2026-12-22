@@ -138,7 +138,24 @@ router.get('/conversations/:id', asyncHandler(async (req: AuthenticatedRequest, 
 }))
 
 router.post('/conversations/:id/claim', asyncHandler(async (req: AuthenticatedRequest, res) => {
-  res.json(await SupportService.claim(await staff(req), publicId(String(req.params.id))))
+  const body = record(req.body)
+  res.json(
+    await SupportService.claim(
+      await staff(req),
+      publicId(String(req.params.id)),
+      { takeOver: body.takeOver === true },
+    ),
+  )
+}))
+
+router.post('/conversations/:id/presence', asyncHandler(async (req: AuthenticatedRequest, res) => {
+  const body = record(req.body)
+  res.json(
+    await SupportService.updatePresence(await staff(req), publicId(String(req.params.id)), {
+      active: body.active !== false,
+      typing: body.typing === true,
+    }),
+  )
 }))
 
 router.post('/conversations/:id/transfer', asyncHandler(async (req: AuthenticatedRequest, res) => {

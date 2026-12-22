@@ -16,7 +16,22 @@ import {
   resolveChatAttachmentPath,
   SavedChatAttachment,
 } from './supportAttachments'
-import { publishSupportChatEvent } from './supportEvents'
+import { getChatPresence, publishSupportChatEvent, updateChatPresence } from './supportEvents'
+
+let conversationReadsTablePromise: Promise<boolean> | null = null
+async function hasConversationReadsTable(db: Database): Promise<boolean> {
+  if (!conversationReadsTablePromise) {
+    conversationReadsTablePromise = db
+      .get<{ name: string }>(
+        `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'support_conversation_reads' LIMIT 1`,
+      )
+      .then((row) => Boolean(row))
+      .catch(() => false)
+  }
+  const exists = await conversationReadsTablePromise
+  if (!exists) conversationReadsTablePromise = null
+  return exists
+}
 
 export const SUPPORT_TOPICS = [
   { id: 'print_quality', label: 'Качество печати' },
@@ -1082,8 +1097,38 @@ export class SupportService {
        WHERE ${countChannelSql}${countAccountSql} AND status != 'closed' AND assigned_user_id IS NULL`,
       ...countParams,
     )
+    const hasReads = await hasConversationReadsTable(db)
+    const unreadByConv = new Map<number, number>()
+    if (hasReads && rows.length > 0) {
+      const ids = rows.filter((r) => r.channel !== 'staff').map((r) => r.id)
+      if (ids.length > 0) {
+        const idPlaceholders = ids.map(() => '?').join(', ')
+        const unreadRows = await db.all<Array<{ conversation_id: number; unread_count: number }>>(
+          `SELECT sm.conversation_id, COUNT(1) AS unread_count
+           FROM support_messages sm
+           LEFT JOIN support_conversation_reads r
+             ON r.conversation_id = sm.conversation_id AND r.user_id = ?
+           WHERE sm.conversation_id IN (${idPlaceholders})
+             AND sm.direction = 'in'
+             AND sm.id > COALESCE(r.last_read_message_id, 0)
+           GROUP BY sm.conversation_id`,
+          staff.id,
+          ...ids,
+        )
+        for (const u of unreadRows) {
+          unreadByConv.set(u.conversation_id, Number(u.unread_count || 0))
+        }
+      }
+    }
     return {
-      conversations: rows.map((row) => presentOperator(row, staff.id)),
+      conversations: rows.map((row) =>
+        presentOperator(
+          hasReads && row.channel !== 'staff'
+            ? { ...row, operator_unread: unreadByConv.get(row.id) ?? 0 }
+            : row,
+          staff.id,
+        ),
+      ),
       unassignedCount: Number(count?.c || 0),
     }
   }
@@ -1128,15 +1173,40 @@ export class SupportService {
       }
     }
     const row = await rememberOrder(db, loaded)
-    await db.run('UPDATE support_conversations SET operator_unread = 0 WHERE id = ?', row.id)
     const messages = await db.all<MessageRow[]>(
       `SELECT id, direction, body, operator_name, operator_user_id, created_at,
               attachment_name, attachment_mime, attachment_size, attachment_file
        FROM support_messages WHERE conversation_id = ? ORDER BY id ASC LIMIT 500`,
       row.id,
     )
+    const hasReads = await hasConversationReadsTable(db)
+    if (hasReads) {
+      let maxInId = 0
+      for (const m of messages) {
+        if (m.direction === 'in' && m.id > maxInId) maxInId = m.id
+      }
+      if (maxInId > 0) {
+        await db.run(
+          `INSERT INTO support_conversation_reads (conversation_id, user_id, last_read_message_id, updated_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(conversation_id, user_id) DO UPDATE SET
+             last_read_message_id = CASE
+               WHEN excluded.last_read_message_id > support_conversation_reads.last_read_message_id
+               THEN excluded.last_read_message_id
+               ELSE support_conversation_reads.last_read_message_id
+             END,
+             updated_at = excluded.updated_at`,
+          row.id,
+          staff.id,
+          maxInId,
+          nowIso(),
+        )
+      }
+    }
+    await db.run('UPDATE support_conversations SET operator_unread = 0 WHERE id = ?', row.id)
     return {
       conversation: presentOperator({ ...row, operator_unread: 0 }, staff.id),
+      presence: getChatPresence(row.public_id, staff.id),
       messages: messages.map((message) => {
         const attachment = presentAttachment(message)
         return {
@@ -1199,21 +1269,40 @@ export class SupportService {
     }
   }
 
-  static async claim(staff: StaffActor, publicIdValue: string) {
+  static async claim(staff: StaffActor, publicIdValue: string, options?: { takeOver?: boolean }) {
+    const takeOver = Boolean(options?.takeOver)
     const row = await withTx(async (db) => {
       const current = await requireOperatorRow(db, publicIdValue, staff)
       assertWebsiteChat(current)
       if (current.status === 'closed') throw new SupportError(409, 'Чат закрыт')
       if (current.assigned_user_id === staff.id) return current
-      const updated = await db.run(
-        `UPDATE support_conversations
-         SET assigned_user_id = ?, updated_at = ?
-         WHERE id = ? AND status != 'closed'`,
-        staff.id,
-        nowIso(),
-        current.id,
-      )
-      if (!updated.changes) throw new SupportError(409, 'Чат закрыт')
+      if (current.assigned_user_id != null && !takeOver) {
+        const who = current.assigned_name || 'другой оператор'
+        throw new SupportError(409, `Чат уже ведёт ${who}`)
+      }
+      const updated = takeOver
+        ? await db.run(
+            `UPDATE support_conversations
+             SET assigned_user_id = ?, updated_at = ?
+             WHERE id = ? AND status != 'closed'`,
+            staff.id,
+            nowIso(),
+            current.id,
+          )
+        : await db.run(
+            `UPDATE support_conversations
+             SET assigned_user_id = ?, updated_at = ?
+             WHERE id = ? AND status != 'closed' AND assigned_user_id IS NULL`,
+            staff.id,
+            nowIso(),
+            current.id,
+          )
+      if (!updated.changes) {
+        const latest = await requireRow(db, publicIdValue)
+        if (latest.status === 'closed') throw new SupportError(409, 'Чат закрыт')
+        const who = latest.assigned_name || 'другой оператор'
+        throw new SupportError(409, `Чат уже ведёт ${who}`)
+      }
       if (current.assigned_user_id != null) {
         await insertEvent(db, current.id, 'taken_over', staff.id, {
           fromUserId: current.assigned_user_id,
@@ -1223,6 +1312,12 @@ export class SupportService {
         await insertEvent(db, current.id, 'claimed', staff.id)
       }
       return requireRow(db, publicIdValue)
+    })
+    publishSupportChatEvent({
+      type: 'conversation_updated',
+      conversationId: row.public_id,
+      channel: row.channel === 'telegram' ? 'telegram' : 'website',
+      telegramAccountKey: row.telegram_account_key,
     })
     return { conversation: presentOperator(row, staff.id) }
   }
@@ -1251,6 +1346,12 @@ export class SupportService {
       await insertEvent(db, current.id, 'transferred', staff.id, { toUserId: target.id, toName: target.name })
       return requireRow(db, publicIdValue)
     })
+    publishSupportChatEvent({
+      type: 'conversation_updated',
+      conversationId: row.public_id,
+      channel: row.channel === 'telegram' ? 'telegram' : 'website',
+      telegramAccountKey: row.telegram_account_key,
+    })
     return { conversation: presentOperator(row, staff.id) }
   }
 
@@ -1267,6 +1368,12 @@ export class SupportService {
       )
       await insertEvent(db, current.id, 'released', staff.id)
       return requireRow(db, publicIdValue)
+    })
+    publishSupportChatEvent({
+      type: 'conversation_updated',
+      conversationId: row.public_id,
+      channel: row.channel === 'telegram' ? 'telegram' : 'website',
+      telegramAccountKey: row.telegram_account_key,
     })
     return { conversation: presentOperator(row, staff.id) }
   }
@@ -1288,7 +1395,41 @@ export class SupportService {
       }
       return requireRow(db, publicIdValue)
     })
+    publishSupportChatEvent({
+      type: 'conversation_updated',
+      conversationId: row.public_id,
+      channel: row.channel === 'telegram' ? 'telegram' : 'website',
+      telegramAccountKey: row.telegram_account_key,
+    })
     return { conversation: presentOperator(row, staff.id) }
+  }
+
+  static async updatePresence(
+    staff: StaffActor,
+    publicIdValue: string,
+    payload: { active?: boolean; typing?: boolean },
+  ) {
+    const db = await getDb()
+    const current = await requireOperatorRow(db, publicIdValue, staff)
+    const active = payload.active !== false
+    const staffIds =
+      current.channel === 'staff'
+        ? [current.staff_low_id, current.staff_high_id].filter((id): id is number => id != null)
+        : undefined
+    const presence = updateChatPresence({
+      conversationId: current.public_id,
+      channel: current.channel === 'telegram' ? 'telegram' : current.channel === 'staff' ? 'staff' : 'website',
+      telegramAccountKey: current.telegram_account_key,
+      staffIds,
+      userId: staff.id,
+      name: staff.name,
+      active,
+      typing: Boolean(payload.typing),
+    })
+    return {
+      ok: true,
+      presence: presence.filter((entry) => entry.userId !== staff.id),
+    }
   }
 
   static async addOperatorMessage(

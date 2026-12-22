@@ -1,29 +1,135 @@
 import crypto from 'crypto'
 import { EventEmitter } from 'events'
 
+export interface ChatPresenceEntry {
+  userId: number
+  name: string
+  typing: boolean
+  updatedAt: number
+}
+
 export interface SupportChatRealtimeEvent {
-  type: 'conversation_updated' | 'message_created'
+  type: 'conversation_updated' | 'message_created' | 'presence_updated'
   conversationId: string
   channel: 'website' | 'telegram' | 'staff'
   telegramAccountKey?: string | null
   staffIds?: number[]
+  presence?: ChatPresenceEntry[]
   ts: string
 }
 
-const emitter = new EventEmitter()
-emitter.setMaxListeners(200)
+/**
+ * Pluggable realtime bus adapter.
+ * Defaults to in-process EventEmitter (ideal for single-replica SQLite Railway deploy).
+ * Swap in a Redis Pub/Sub implementation via setSupportEventBus() when scaling horizontally.
+ */
+export interface SupportEventBus {
+  publish(event: SupportChatRealtimeEvent): void
+  subscribe(listener: (event: SupportChatRealtimeEvent) => void): () => void
+}
+
+class InMemorySupportEventBus implements SupportEventBus {
+  private readonly emitter = new EventEmitter()
+
+  constructor() {
+    this.emitter.setMaxListeners(200)
+  }
+
+  publish(event: SupportChatRealtimeEvent): void {
+    this.emitter.emit('chat', event)
+  }
+
+  subscribe(listener: (event: SupportChatRealtimeEvent) => void): () => void {
+    this.emitter.on('chat', listener)
+    return () => {
+      this.emitter.off('chat', listener)
+    }
+  }
+}
+
+let activeBus: SupportEventBus = new InMemorySupportEventBus()
+
+export function setSupportEventBus(bus: SupportEventBus): void {
+  activeBus = bus
+}
 
 export function publishSupportChatEvent(event: Omit<SupportChatRealtimeEvent, 'ts'>): void {
-  emitter.emit('chat', { ...event, ts: new Date().toISOString() })
+  activeBus.publish({ ...event, ts: new Date().toISOString() })
 }
 
 export function subscribeSupportChatEvents(
   listener: (event: SupportChatRealtimeEvent) => void,
 ): () => void {
-  emitter.on('chat', listener)
-  return () => {
-    emitter.off('chat', listener)
+  return activeBus.subscribe(listener)
+}
+
+const PRESENCE_TTL_MS = 30_000
+const TYPING_TTL_MS = 6_000
+const presenceByConversation = new Map<string, Map<number, ChatPresenceEntry>>()
+
+function pruneConversationPresence(conversationId: string, now = Date.now()): ChatPresenceEntry[] {
+  const map = presenceByConversation.get(conversationId)
+  if (!map) return []
+  const alive: ChatPresenceEntry[] = []
+  for (const [userId, entry] of map.entries()) {
+    if (now - entry.updatedAt > PRESENCE_TTL_MS) {
+      map.delete(userId)
+      continue
+    }
+    const typing = entry.typing && now - entry.updatedAt <= TYPING_TTL_MS
+    alive.push({ ...entry, typing })
   }
+  if (map.size === 0) {
+    presenceByConversation.delete(conversationId)
+  }
+  return alive
+}
+
+export function getChatPresence(conversationId: string, excludeUserId?: number): ChatPresenceEntry[] {
+  const alive = pruneConversationPresence(conversationId)
+  if (excludeUserId == null) return alive
+  return alive.filter((entry) => entry.userId !== excludeUserId)
+}
+
+export function updateChatPresence(params: {
+  conversationId: string
+  channel: 'website' | 'telegram' | 'staff'
+  telegramAccountKey?: string | null
+  staffIds?: number[]
+  userId: number
+  name: string
+  active: boolean
+  typing?: boolean
+}): ChatPresenceEntry[] {
+  const { conversationId, channel, telegramAccountKey, staffIds, userId, name, active, typing } = params
+  let map = presenceByConversation.get(conversationId)
+  if (!active) {
+    if (map) {
+      map.delete(userId)
+      if (map.size === 0) presenceByConversation.delete(conversationId)
+    }
+  } else {
+    if (!map) {
+      map = new Map<number, ChatPresenceEntry>()
+      presenceByConversation.set(conversationId, map)
+    }
+    map.set(userId, {
+      userId,
+      name: name || 'Сотрудник',
+      typing: Boolean(typing),
+      updatedAt: Date.now(),
+    })
+  }
+  const presence = pruneConversationPresence(conversationId)
+  publishSupportChatEvent({
+    type: 'presence_updated',
+    conversationId,
+    channel,
+    telegramAccountKey,
+    staffIds,
+    presence,
+  })
+  return presence
 }
 
 export interface StreamTokenPayload {

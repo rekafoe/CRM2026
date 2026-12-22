@@ -569,6 +569,47 @@ a.chats-chip-link {
   flex: none;
 }
 
+.chats-presence-pill {
+  height: 24px;
+  max-width: 280px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 9px;
+  border-radius: var(--pc-r-stamp);
+  background: var(--pc-surface-2);
+  border: 1px solid var(--pc-border);
+  color: var(--pc-ink-soft);
+  font: 600 11.5px/1 var(--pc-font-sans);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chats-presence-pill.is-typing {
+  background: color-mix(in srgb, var(--pc-accent) 12%, var(--pc-surface));
+  border-color: color-mix(in srgb, var(--pc-accent) 35%, var(--pc-border));
+  color: var(--pc-accent);
+}
+
+.chats-presence-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--pc-success, #22c55e);
+  flex: none;
+}
+
+.chats-presence-pill.is-typing .chats-presence-dot {
+  background: var(--pc-accent);
+  animation: chats-presence-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes chats-presence-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.8); }
+}
+
 /* Модалка всех заметок по клиенту */
 .chats-notes-modal {
   max-width: 520px;
