@@ -514,61 +514,108 @@ a.chats-chip-link {
   margin-top: 2px;
 }
 
-/* Закреплённые внутренние заметки по клиенту (всегда видны под шапкой!) */
-.chats-pinned-notes {
-  margin-top: 8px;
-  padding: 9px 12px;
-  border-radius: var(--pc-r-card);
+.chats-head-main {
+  min-width: 0;
+  flex: 1;
+}
+
+.chats-head-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Компактная плашка заметки прямо рядом с именем клиента */
+.chats-note-pill {
+  max-width: 360px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 8px;
+  border-radius: var(--pc-r-stamp);
   background: var(--pc-warning-soft);
   border: 1px solid color-mix(in srgb, var(--pc-warning) 35%, var(--pc-border));
   color: var(--pc-warning-ink);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.chats-pinned-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 11.5px;
-  font-weight: 700;
-}
-
-.chats-pinned-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.chats-pinned-toggle {
-  border: 0;
-  background: transparent;
-  color: var(--pc-warning-ink);
   font: 600 11.5px/1 var(--pc-font-sans);
   cursor: pointer;
-  text-decoration: underline;
-  padding: 2px 4px;
+  transition: background-color var(--pc-motion), border-color var(--pc-motion);
 }
 
-.chats-pinned-item {
-  font-size: 13px;
-  line-height: 1.4;
+.chats-note-pill:hover {
+  border-color: var(--pc-warning);
+}
+
+.chats-note-pill-text {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chats-note-pill-count {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 99px;
+  background: var(--pc-warning);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+/* Модалка всех заметок по клиенту */
+.chats-notes-modal {
+  max-width: 520px;
+  width: 100%;
+  background: var(--pc-surface);
+  border: 1px solid var(--pc-border);
+  border-radius: var(--pc-r-card);
+  color: var(--pc-text);
+}
+
+.chats-notes-modal-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--pc-font-display);
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--pc-warning-ink);
+}
+
+.chats-notes-modal-body {
+  padding: 14px 16px 16px;
+  max-height: 60vh;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chats-notes-modal-item {
+  padding: 10px 12px;
+  border-radius: var(--pc-r-control);
+  background: var(--pc-warning-soft);
+  border: 1px solid color-mix(in srgb, var(--pc-warning) 30%, var(--pc-border));
+}
+
+.chats-notes-modal-text {
+  font-size: 13.5px;
+  line-height: 1.45;
   color: var(--pc-text);
   white-space: pre-wrap;
-  padding-top: 2px;
 }
 
-.chats-pinned-item + .chats-pinned-item {
-  border-top: 1px dashed color-mix(in srgb, var(--pc-warning) 30%, var(--pc-border));
-  padding-top: 6px;
-}
-
-.chats-pinned-meta {
+.chats-notes-modal-meta {
   font-size: 11px;
   color: var(--pc-warning-ink);
-  margin-top: 2px;
+  margin-top: 5px;
 }
 
 /* Лента сообщений */

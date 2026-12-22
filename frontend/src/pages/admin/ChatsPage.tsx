@@ -250,7 +250,7 @@ export const ChatsPage: React.FC = () => {
   const [searchInput, setSearchInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [composerMode, setComposerMode] = useState<'reply' | 'note'>('reply');
-  const [notesExpanded, setNotesExpanded] = useState(false);
+  const [notesModalOpen, setNotesModalOpen] = useState(false);
   const [liveConnected, setLiveConnected] = useState(false);
   const [writeTo, setWriteTo] = useState<number | ''>('');
   const [conversations, setConversations] = useState<OperatorConversation[]>([]);
@@ -489,7 +489,7 @@ export const ChatsPage: React.FC = () => {
       setDraft('');
       setInserted(null);
       setCloseArmed(false);
-      setNotesExpanded(false);
+      setNotesModalOpen(false);
     }
     void loadDetail(selectedId, !switched);
   }, [loadDetail, mode, selectedId]);
@@ -1215,10 +1215,34 @@ export const ChatsPage: React.FC = () => {
           ) : (
             <>
               <header className="chats-head">
-                <div>
-                  <h2>{selected.customerName}</h2>
+                <div className="chats-head-main">
+                  <div className="chats-head-title-row">
+                    <h2>{selected.customerName}</h2>
+                    {selected.channel !== 'staff' && pinnedNotes.length > 0 && (
+                      <button
+                        type="button"
+                        className="chats-note-pill"
+                        onClick={() => setNotesModalOpen(true)}
+                        title="Открыть все заметки по клиенту"
+                      >
+                        <AppIcon name="warning" size="xs" />
+                        <span className="chats-note-pill-text">
+                          {pinnedNotes[pinnedNotes.length - 1].text.replace(/\s+/g, ' ').trim()}
+                        </span>
+                        {pinnedNotes.length > 1 && (
+                          <span className="chats-note-pill-count">{pinnedNotes.length}</span>
+                        )}
+                      </button>
+                    )}
+                  </div>
                   <div className="chats-chips">
                     <span className="chats-chip"><span className="chats-dot" />{channelMark(selected)}</span>
+                    {selected.channel !== 'staff' && selected.customerPhone && (
+                      <span className="chats-chip">{selected.customerPhone}</span>
+                    )}
+                    {selected.channel !== 'staff' && selected.customerEmail && (
+                      <span className="chats-chip">{selected.customerEmail}</span>
+                    )}
                     {selected.channel !== 'staff' && selected.orderRef && <span className="chats-chip">Заказ {selected.orderRef}</span>}
                     {selected.crmOrderId && (
                       <Link className="chats-chip chats-chip-link" to={`/?orderId=${selected.crmOrderId}`}>
@@ -1230,35 +1254,6 @@ export const ChatsPage: React.FC = () => {
                 </div>
                 <div className="chats-owner">{selected.channel === 'staff' ? 'Пишете' : 'Ведёт'}<strong>{selected.channel === 'staff' ? selected.customerName : (selected.assignedUserId ? (selected.assignedUserName || 'вы') : 'ещё никто')}</strong></div>
               </header>
-              {selected.channel !== 'staff' && pinnedNotes.length > 0 && (
-                <aside className="chats-pinned-notes" aria-label="Заметки по клиенту">
-                  <div className="chats-pinned-head">
-                    <span className="chats-pinned-title">
-                      <AppIcon name="warning" size="xs" />
-                      {pinnedNotes.length > 1
-                        ? `Заметки по клиенту (${pinnedNotes.length})`
-                        : 'Заметка по клиенту'}
-                    </span>
-                    {pinnedNotes.length > 1 && (
-                      <button
-                        type="button"
-                        className="chats-pinned-toggle"
-                        onClick={() => setNotesExpanded((v) => !v)}
-                      >
-                        {notesExpanded ? 'Свернуть' : 'Показать все'}
-                      </button>
-                    )}
-                  </div>
-                  {(notesExpanded ? [...pinnedNotes].reverse() : [pinnedNotes[pinnedNotes.length - 1]]).map((note) => (
-                    <div key={`pin-${note.id}`} className="chats-pinned-item">
-                      <div>{note.text}</div>
-                      <div className="chats-pinned-meta">
-                        {note.operatorName || 'Команда'} · {formatStamp(note.createdAt)}
-                      </div>
-                    </div>
-                  ))}
-                </aside>
-              )}
               <div className="chats-log" ref={logRef}>
                 {detailLoading && messages.length === 0 ? (
                   <>
@@ -1553,6 +1548,41 @@ export const ChatsPage: React.FC = () => {
         </section>
       </div>
       )}
+
+      {selected && selected.channel !== 'staff' && notesModalOpen ? (
+        <div className="ig-modal-backdrop" onClick={() => setNotesModalOpen(false)}>
+          <div className="ig-modal chats-notes-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="ig-modal__header">
+              <div className="chats-notes-modal-title">
+                <AppIcon name="warning" size="sm" />
+                <span>Заметки по клиенту · {selected.customerName}</span>
+              </div>
+              <button
+                type="button"
+                className="chats-btn ghost"
+                onClick={() => setNotesModalOpen(false)}
+                aria-label="Закрыть"
+              >
+                <AppIcon name="x" size="xs" />
+              </button>
+            </div>
+            <div className="chats-notes-modal-body">
+              {pinnedNotes.length === 0 ? (
+                <p className="chats-empty">Заметок по этому клиенту пока нет.</p>
+              ) : (
+                [...pinnedNotes].reverse().map((note) => (
+                  <div key={`modal-note-${note.id}`} className="chats-notes-modal-item">
+                    <div className="chats-notes-modal-text">{note.text}</div>
+                    <div className="chats-notes-modal-meta">
+                      {note.operatorName || 'Команда'} · {formatStamp(note.createdAt)}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {isAdmin && isCustomerMode && examplesOpen ? (
         <div className="ig-modal-backdrop" onClick={() => setExamplesOpen(false)}>
