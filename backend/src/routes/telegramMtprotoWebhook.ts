@@ -1,5 +1,4 @@
 import { Router } from 'express'
-import multer from 'multer'
 import { asyncHandler } from '../middleware'
 import { SupportService } from '../modules/support/supportService'
 import {
@@ -7,17 +6,15 @@ import {
   isMtprotoSecretValid,
 } from '../modules/support/telegramMtprotoClient'
 import {
-  saveChatAttachmentBuffer,
-  SUPPORT_CHAT_MAX_ATTACHMENT_BYTES,
+  attachmentFromMulterFile,
+  createChatAttachmentMulter,
+  safeUnlinkChatAttachment,
 } from '../modules/support/supportAttachments'
 import { SupportError } from '../modules/support/supportErrors'
 
 const router = Router()
 
-const mediaUpload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: SUPPORT_CHAT_MAX_ATTACHMENT_BYTES },
-})
+const mediaUpload = createChatAttachmentMulter()
 
 interface MtprotoEventBody {
   accountKey?: unknown
@@ -30,7 +27,10 @@ interface MtprotoEventBody {
   operatorName?: unknown
 }
 
-function checkMtprotoSecret(req: { header: (name: string) => string | undefined }, res: { status: (code: number) => { json: (body: unknown) => void } }): boolean {
+function checkMtprotoSecret(
+  req: { header: (name: string) => string | undefined },
+  res: { status: (code: number) => { json: (body: unknown) => void } },
+): boolean {
   if (!getMtprotoInternalSecret()) {
     res.status(503).json({ message: 'TG_MTPROTO_INTERNAL_SECRET is not configured' })
     return false
@@ -88,7 +88,7 @@ router.post(
 
 /**
  * POST /api/webhooks/telegram-mtproto/events/media
- * Внутренний multipart webhook от tg-mtproto-worker для фото, документов и макетов.
+ * Внутренний multipart webhook от tg-mtproto-worker (пишет напрямую на диск через diskStorage).
  */
 router.post(
   '/events/media',
@@ -102,20 +102,17 @@ router.post(
     const accountKey = typeof body.accountKey === 'string' ? body.accountKey.trim() : ''
     const chatId = body.chatId != null ? String(body.chatId).trim() : ''
 
-    if (!accountKey || !chatId) {
-      res.status(400).json({ message: 'accountKey and chatId are required' })
-      return
-    }
     if (!req.file) {
       res.status(400).json({ message: 'file is required' })
       return
     }
+    if (!accountKey || !chatId) {
+      safeUnlinkChatAttachment(req.file.path)
+      res.status(400).json({ message: 'accountKey and chatId are required' })
+      return
+    }
 
-    const attachment = saveChatAttachmentBuffer(
-      req.file.buffer,
-      req.file.originalname,
-      req.file.mimetype,
-    )
+    const attachment = attachmentFromMulterFile(req.file)
 
     try {
       const result = await SupportService.ingestTelegramChat(chatId, body.text ?? '', {
@@ -130,6 +127,7 @@ router.post(
 
       res.json({ ok: true, ...result })
     } catch (error) {
+      safeUnlinkChatAttachment(req.file.path)
       if (error instanceof SupportError) {
         res.status(error.status).json({ message: error.message })
         return

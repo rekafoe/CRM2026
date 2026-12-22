@@ -1,5 +1,8 @@
 import 'dotenv/config'
 import crypto from 'crypto'
+import fs from 'fs'
+import os from 'os'
+import path from 'path'
 import express, { Request, Response } from 'express'
 import multer from 'multer'
 import { Api, TelegramClient } from 'telegram'
@@ -7,9 +10,43 @@ import { CustomFile } from 'telegram/client/uploads'
 import { StringSession } from 'telegram/sessions'
 import { NewMessage, NewMessageEvent } from 'telegram/events'
 
-const MAX_MEDIA_BYTES = 15 * 1024 * 1024 // 15 MB
+const defaultMaxMb = Number(process.env.MAX_MEDIA_MB || 250)
+const MAX_MEDIA_MB = Number.isFinite(defaultMaxMb) && defaultMaxMb > 0 ? defaultMaxMb : 250
+const MAX_MEDIA_BYTES = MAX_MEDIA_MB * 1024 * 1024
+const WORKER_TMP_DIR = path.join(os.tmpdir(), 'tg-mtproto-worker')
+
+function ensureWorkerTmpDir(): void {
+  if (!fs.existsSync(WORKER_TMP_DIR)) {
+    fs.mkdirSync(WORKER_TMP_DIR, { recursive: true })
+  }
+}
+
+function safeUnlink(filePath: string | undefined | null): void {
+  if (!filePath) return
+  try {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath)
+  } catch {
+    // ignore cleanup error
+  }
+}
+
+ensureWorkerTmpDir()
 const upload = multer({
-  storage: multer.memoryStorage(),
+  storage: multer.diskStorage({
+    destination: (_req, _file, cb) => {
+      try {
+        ensureWorkerTmpDir()
+        cb(null, WORKER_TMP_DIR)
+      } catch (err) {
+        cb(err as Error, WORKER_TMP_DIR)
+      }
+    },
+    filename: (_req, file, cb) => {
+      const ext = path.extname(file.originalname || '').toLowerCase()
+      const safeExt = /^\.[a-z0-9]{1,10}$/.test(ext) ? ext : ''
+      cb(null, `out-${Date.now()}-${crypto.randomBytes(6).toString('hex')}${safeExt}`)
+    },
+  }),
   limits: { fileSize: MAX_MEDIA_BYTES },
 })
 
@@ -200,7 +237,8 @@ async function forwardMediaToCrm(
     customerPhone?: string | null
     operatorName?: string | null
   },
-  fileBuffer: Buffer,
+  filePath: string,
+  fileSize: number,
   fileName: string,
   mimeType: string,
 ): Promise<void> {
@@ -220,14 +258,13 @@ async function forwardMediaToCrm(
     if (payload.customerName) form.append('customerName', payload.customerName)
     if (payload.customerPhone) form.append('customerPhone', payload.customerPhone)
     if (payload.operatorName) form.append('operatorName', payload.operatorName)
-    form.append(
-      'file',
-      new Blob([new Uint8Array(fileBuffer)], { type: mimeType || 'application/octet-stream' }),
-      fileName || 'file',
-    )
+    const blob = await fs.openAsBlob(filePath, {
+      type: mimeType || 'application/octet-stream',
+    })
+    form.append('file', blob, fileName || 'file')
 
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 30_000)
+    const timer = setTimeout(() => controller.abort(), 120_000)
 
     try {
       const response = await fetch(CRM_MEDIA_WEBHOOK_URL, {
@@ -243,7 +280,7 @@ async function forwardMediaToCrm(
         workerMetrics.forwarded += 1
         workerMetrics.lastEventAt = new Date().toISOString()
         console.log(
-          `[${payload.accountKey}] Forwarded ${payload.direction} media "${fileName}" (${fileBuffer.length}B) from chat ${payload.chatId} -> CRM ${response.status}`,
+          `[${payload.accountKey}] Forwarded ${payload.direction} media "${fileName}" (${fileSize}B) from chat ${payload.chatId} -> CRM ${response.status}`,
         )
         return
       }
@@ -350,27 +387,37 @@ function attachMessageListener(account: ActiveAccount): void {
         const fileName = msg.file?.name || fallbackName
 
         if (declaredSize > MAX_MEDIA_BYTES) {
-          console.warn(`[${config.accountKey}] Media "${fileName}" exceeds 15 MB (${declaredSize}B)`)
+          console.warn(`[${config.accountKey}] Media "${fileName}" exceeds ${MAX_MEDIA_MB} MB (${declaredSize}B)`)
           await forwardEventToCrm({
             ...basePayload,
             text: rawText
-              ? `${rawText}\n[Файл слишком большой (>15 МБ): ${fileName}]`
-              : `[Файл слишком большой (>15 МБ): ${fileName}]`,
+              ? `${rawText}\n[Файл слишком большой (>${MAX_MEDIA_MB} МБ): ${fileName}]`
+              : `[Файл слишком большой (>${MAX_MEDIA_MB} МБ): ${fileName}]`,
           })
           return
         }
 
-        console.log(`[${config.accountKey}] Downloading ${direction} media "${fileName}" from chat ${chatId}`)
-        const downloaded = await client.downloadMedia(msg, {})
-        if (Buffer.isBuffer(downloaded) && downloaded.length > 0 && downloaded.length <= MAX_MEDIA_BYTES) {
-          await forwardMediaToCrm(basePayload, downloaded, fileName, mimeType)
-          return
+        ensureWorkerTmpDir()
+        const tempPath = path.join(
+          WORKER_TMP_DIR,
+          `in-${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`,
+        )
+        console.log(`[${config.accountKey}] Downloading ${direction} media "${fileName}" to disk from chat ${chatId}`)
+        try {
+          await client.downloadMedia(msg, { outputFile: tempPath })
+          const stat = fs.existsSync(tempPath) ? fs.statSync(tempPath) : null
+          if (stat && stat.size > 0 && stat.size <= MAX_MEDIA_BYTES) {
+            await forwardMediaToCrm(basePayload, tempPath, stat.size, fileName, mimeType)
+            return
+          }
+          console.warn(`[${config.accountKey}] Could not download media "${fileName}" (empty or too large)`)
+          await forwardEventToCrm({
+            ...basePayload,
+            text: rawText || `[Вложение: ${fileName}]`,
+          })
+        } finally {
+          safeUnlink(tempPath)
         }
-        console.warn(`[${config.accountKey}] Could not download media "${fileName}" (empty or too large)`)
-        await forwardEventToCrm({
-          ...basePayload,
-          text: rawText || `[Вложение: ${fileName}]`,
-        })
         return
       }
 
@@ -529,18 +576,20 @@ async function main() {
       const file = req.file
 
       if (!accountKey || !peerId || !file) {
+        safeUnlink(file?.path)
         res.status(400).json({ message: 'accountKey, peerId, and file are required' })
         return
       }
 
       const account = registry.get(accountKey)
       if (!account) {
+        safeUnlink(file.path)
         res.status(404).json({ message: `Account "${accountKey}" is not connected` })
         return
       }
 
       const isImage = (file.mimetype || '').startsWith('image/')
-      const customFile = new CustomFile(file.originalname || 'file', file.size, '', file.buffer)
+      const customFile = new CustomFile(file.originalname || 'file', file.size, file.path)
 
       try {
         await account.client.sendFile(peerId, {
@@ -554,6 +603,8 @@ async function main() {
         const message = error instanceof Error ? error.message : 'Failed to send Telegram media'
         console.error(`[${accountKey}] Send media failed to ${peerId}:`, error)
         res.status(502).json({ message })
+      } finally {
+        safeUnlink(file.path)
       }
     },
   )

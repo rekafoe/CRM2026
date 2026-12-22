@@ -1,9 +1,13 @@
 import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
+import multer from 'multer'
 import { uploadsDir } from '../../config/upload'
 
-export const SUPPORT_CHAT_MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024 // 15 MB
+const defaultMaxMb = Number(process.env.SUPPORT_CHAT_MAX_ATTACHMENT_MB || 250)
+export const SUPPORT_CHAT_MAX_ATTACHMENT_BYTES =
+  (Number.isFinite(defaultMaxMb) && defaultMaxMb > 0 ? defaultMaxMb : 250) * 1024 * 1024
+
 export const supportChatAttachmentsDir = path.join(uploadsDir, 'support-chats')
 
 export interface SavedChatAttachment {
@@ -13,7 +17,7 @@ export interface SavedChatAttachment {
   size: number
 }
 
-function ensureAttachmentsDir(): void {
+export function ensureChatAttachmentsDir(): void {
   if (!fs.existsSync(supportChatAttachmentsDir)) {
     fs.mkdirSync(supportChatAttachmentsDir, { recursive: true })
   }
@@ -47,23 +51,45 @@ function safeExt(originalName: string, mimeType: string): string {
   return extFromMime(mimeType)
 }
 
-export function saveChatAttachmentBuffer(
-  buffer: Buffer,
-  originalNameRaw: string | undefined | null,
-  mimeTypeRaw: string | undefined | null,
-): SavedChatAttachment {
-  ensureAttachmentsDir()
-  const originalName = safeOriginalName(originalNameRaw)
-  const mimeType = (mimeTypeRaw || 'application/octet-stream').split(';')[0].trim().slice(0, 120)
-  const ext = safeExt(originalName, mimeType)
-  const storedName = `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${ext}`
-  const target = path.join(supportChatAttachmentsDir, storedName)
-  fs.writeFileSync(target, buffer)
+export function createChatAttachmentMulter() {
+  ensureChatAttachmentsDir()
+  const storage = multer.diskStorage({
+    destination: (_req, _file, cb) => {
+      try {
+        ensureChatAttachmentsDir()
+        cb(null, supportChatAttachmentsDir)
+      } catch (err) {
+        cb(err as Error, supportChatAttachmentsDir)
+      }
+    },
+    filename: (_req, file, cb) => {
+      const originalName = safeOriginalName(file.originalname)
+      const mimeType = (file.mimetype || 'application/octet-stream').split(';')[0].trim().slice(0, 120)
+      const ext = safeExt(originalName, mimeType)
+      cb(null, `${Date.now()}-${crypto.randomBytes(8).toString('hex')}${ext}`)
+    },
+  })
+  return multer({
+    storage,
+    limits: { fileSize: SUPPORT_CHAT_MAX_ATTACHMENT_BYTES },
+  })
+}
+
+export function attachmentFromMulterFile(file: Express.Multer.File): SavedChatAttachment {
   return {
-    storedName,
-    originalName,
-    mimeType,
-    size: buffer.length,
+    storedName: file.filename,
+    originalName: safeOriginalName(file.originalname),
+    mimeType: (file.mimetype || 'application/octet-stream').split(';')[0].trim().slice(0, 120),
+    size: file.size,
+  }
+}
+
+export function safeUnlinkChatAttachment(filePath: string | undefined | null): void {
+  if (!filePath) return
+  try {
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath)
+  } catch {
+    // ignore cleanup error
   }
 }
 

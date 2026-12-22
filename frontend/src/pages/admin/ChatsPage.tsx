@@ -1103,8 +1103,8 @@ export const ChatsPage: React.FC = () => {
                         const item = Array.from(event.clipboardData?.items || []).find((i) => i.kind === 'file');
                         const file = item?.getAsFile();
                         if (file) {
-                          if (file.size > 15 * 1024 * 1024) {
-                            setError('Файл слишком большой (максимум 15 МБ)');
+                          if (file.size > 250 * 1024 * 1024) {
+                            setError('Файл слишком большой (максимум 250 МБ)');
                             return;
                           }
                           setPendingFile(file);
@@ -1129,8 +1129,8 @@ export const ChatsPage: React.FC = () => {
                           style={{ display: 'none' }}
                           onChange={(event) => {
                             const file = event.target.files?.[0] || null;
-                            if (file && file.size > 15 * 1024 * 1024) {
-                              setError('Файл слишком большой (максимум 15 МБ)');
+                            if (file && file.size > 250 * 1024 * 1024) {
+                              setError('Файл слишком большой (максимум 250 МБ)');
                               event.target.value = '';
                               return;
                             }
@@ -1142,7 +1142,7 @@ export const ChatsPage: React.FC = () => {
                           className="chats-attach-btn"
                           onClick={() => fileInputRef.current?.click()}
                           disabled={busy || aiDraftLoading}
-                          title="Прикрепить фото или файл (до 15 МБ)"
+                          title="Прикрепить фото или файл (до 250 МБ)"
                           aria-label="Прикрепить файл"
                         >
                           📎

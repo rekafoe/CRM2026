@@ -1355,12 +1355,11 @@ export class SupportService {
           if (attachment) {
             const fullPath = resolveChatAttachmentPath(attachment.storedName)
             if (fullPath && fs.existsSync(fullPath)) {
-              const fileBuffer = fs.readFileSync(fullPath)
               await sendMediaViaMtprotoWorker({
                 accountKey: result.telegramAccountKey,
                 chatId: result.telegramChatId,
                 caption: outgoingText || undefined,
-                fileBuffer,
+                filePath: fullPath,
                 fileName: attachment.originalName,
                 mimeType: attachment.mimeType,
               })

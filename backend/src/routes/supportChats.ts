@@ -1,6 +1,5 @@
 import { Router } from 'express'
 import fs from 'fs'
-import multer from 'multer'
 import { asyncHandler, AuthenticatedRequest } from '../middleware'
 import { rateLimiter } from '../middleware/rateLimiter'
 import { getDb } from '../config/database'
@@ -10,17 +9,15 @@ import type { AiClientDraftMessage } from '../modules/ai-chat/types'
 import { SupportError } from '../modules/support/supportErrors'
 import { assertOperatorRole, StaffActor, SupportService } from '../modules/support/supportService'
 import {
+  attachmentFromMulterFile,
+  createChatAttachmentMulter,
   resolveChatAttachmentPath,
-  saveChatAttachmentBuffer,
-  SUPPORT_CHAT_MAX_ATTACHMENT_BYTES,
+  safeUnlinkChatAttachment,
 } from '../modules/support/supportAttachments'
 
 const router = Router()
 
-const attachmentUpload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: SUPPORT_CHAT_MAX_ATTACHMENT_BYTES },
-})
+const attachmentUpload = createChatAttachmentMulter()
 
 const supportAiDraftLimit = rateLimiter.middleware({
   windowMs: 60 * 1000,
@@ -127,19 +124,20 @@ router.post(
     if (!req.file) {
       throw new SupportError(400, 'Выберите файл для отправки')
     }
-    const attachment = saveChatAttachmentBuffer(
-      req.file.buffer,
-      req.file.originalname,
-      req.file.mimetype,
-    )
+    const attachment = attachmentFromMulterFile(req.file)
     const body = (req.body || {}) as Record<string, unknown>
-    const sent = await SupportService.addOperatorMessage(
-      actor,
-      conversationPublicId,
-      body.text ?? '',
-      attachment,
-    )
-    res.json(sent)
+    try {
+      const sent = await SupportService.addOperatorMessage(
+        actor,
+        conversationPublicId,
+        body.text ?? '',
+        attachment,
+      )
+      res.json(sent)
+    } catch (error) {
+      safeUnlinkChatAttachment(req.file.path)
+      throw error
+    }
   }),
 )
 

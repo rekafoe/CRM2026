@@ -1,4 +1,5 @@
 import crypto from 'crypto'
+import fs from 'fs'
 
 export function getMtprotoWorkerUrl(): string {
   return (process.env.TG_MTPROTO_WORKER_URL || '').trim().replace(/\/+$/, '')
@@ -31,7 +32,7 @@ export interface SendMtprotoMediaParams {
   accountKey: string
   chatId: string
   caption?: string
-  fileBuffer: Buffer
+  filePath: string
   fileName: string
   mimeType: string
 }
@@ -89,13 +90,13 @@ export async function sendMediaViaMtprotoWorker(params: SendMtprotoMediaParams):
   form.append('accountKey', params.accountKey)
   form.append('peerId', params.chatId)
   if (params.caption) form.append('caption', params.caption)
-  const blob = new Blob([new Uint8Array(params.fileBuffer)], {
+  const blob = await fs.openAsBlob(params.filePath, {
     type: params.mimeType || 'application/octet-stream',
   })
   form.append('file', blob, params.fileName || 'file')
 
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 30_000)
+  const timer = setTimeout(() => controller.abort(), 120_000)
 
   try {
     const response = await fetch(`${baseUrl}/send-media`, {
