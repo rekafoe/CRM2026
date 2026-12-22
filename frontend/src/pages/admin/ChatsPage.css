@@ -1315,6 +1315,65 @@ a.chats-chip-link {
   cursor: default;
 }
 
+.chats-att-audio-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 220px;
+  max-width: 340px;
+}
+
+.chats-att-audio {
+  width: 100%;
+  height: 36px;
+}
+
+.chats-att-dl-link {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--pc-ink-soft);
+  font: 500 11.5px/1.2 var(--pc-font-sans);
+  text-align: left;
+  cursor: pointer;
+}
+
+.chats-att-dl-link:hover {
+  color: var(--pc-accent);
+  text-decoration: underline;
+}
+
+.chats-att-file-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chats-att-preview-btn {
+  flex: none;
+  height: 32px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+.chats-pdf-modal {
+  width: min(960px, 92vw);
+  height: min(86vh, 820px);
+  display: flex;
+  flex-direction: column;
+  background: var(--pc-surface);
+  border: 1px solid var(--pc-border);
+  border-radius: var(--pc-r-card, 12px);
+  overflow: hidden;
+}
+
+.chats-pdf-frame {
+  flex: 1;
+  width: 100%;
+  border: none;
+  background: var(--pc-surface-2);
+}
+
 @media (max-width: 860px) {
   .chats-shell { grid-template-columns: 1fr; }
   .chats-shell.is-thread .chats-list { display: none; }

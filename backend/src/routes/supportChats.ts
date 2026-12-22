@@ -21,6 +21,7 @@ import {
   subscribeSupportChatEvents,
   verifySupportStreamToken,
 } from '../modules/support/supportEvents'
+import { canAccessTelegramChats, canUseAiDraft } from '../modules/support/chatPermissions'
 
 const router = Router()
 
@@ -96,7 +97,7 @@ router.get('/stream', (req, res) => {
   res.write(`event: ready\ndata: ${JSON.stringify({ ok: true })}\n\n`)
 
   const unsubscribe = subscribeSupportChatEvents((event) => {
-    if (event.channel === 'telegram' && payload.role !== 'admin') return
+    if (event.channel === 'telegram' && !canAccessTelegramChats(payload.role)) return
     if (event.channel === 'staff' && !event.staffIds?.includes(payload.userId)) return
     res.write(`event: chat\ndata: ${JSON.stringify(event)}\n\n`)
   })
@@ -215,8 +216,8 @@ router.get('/attachments/:filename/link', asyncHandler(async (req: Authenticated
     return
   }
   const meta = await loadAttachmentMeta(storedName)
-  if (meta?.channel === 'telegram' && actor.role !== 'admin') {
-    res.status(403).json({ message: 'Файлы Telegram доступны только администраторам' })
+  if (meta?.channel === 'telegram' && !canAccessTelegramChats(actor.role)) {
+    res.status(403).json({ message: 'Файлы Telegram недоступны для вашей роли' })
     return
   }
   const token = signChatAttachmentToken(storedName)
@@ -238,7 +239,8 @@ router.get('/attachments/:filename/download', asyncHandler(async (req, res) => {
     return
   }
   const meta = await loadAttachmentMeta(storedName)
-  sendAttachmentFile(res, filePath, meta, storedName, true)
+  const inline = req.query.inline === '1'
+  sendAttachmentFile(res, filePath, meta, storedName, !inline)
 }))
 
 router.get('/attachments/:filename', asyncHandler(async (req: AuthenticatedRequest, res) => {
@@ -250,8 +252,8 @@ router.get('/attachments/:filename', asyncHandler(async (req: AuthenticatedReque
     return
   }
   const meta = await loadAttachmentMeta(storedName)
-  if (meta?.channel === 'telegram' && actor.role !== 'admin') {
-    res.status(403).json({ message: 'Файлы Telegram доступны только администраторам' })
+  if (meta?.channel === 'telegram' && !canAccessTelegramChats(actor.role)) {
+    res.status(403).json({ message: 'Файлы Telegram недоступны для вашей роли' })
     return
   }
   sendAttachmentFile(res, filePath, meta, storedName, false)
@@ -329,8 +331,8 @@ router.post('/conversations/:id/messages', asyncHandler(async (req: Authenticate
 
 router.post('/conversations/:id/ai-draft', supportAiDraftLimit, asyncHandler(async (req: AuthenticatedRequest, res) => {
   const actor = await staff(req)
-  if (actor.role !== 'admin') {
-    throw new SupportError(403, 'AI-помощник доступен только администраторам')
+  if (!canUseAiDraft(actor.role)) {
+    throw new SupportError(403, 'AI-помощник недоступен для вашей роли')
   }
   const detail = await SupportService.getForOperator(actor, publicId(String(req.params.id)))
   if (detail.conversation.channel === 'staff') {

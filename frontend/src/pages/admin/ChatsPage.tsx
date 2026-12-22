@@ -169,7 +169,12 @@ function groupMessages(messages: OperatorMessage[]): MessageGroup[] {
 
 const ChatAttachmentView: React.FC<{ attachment: ChatAttachment }> = ({ attachment }) => {
   const isImage = attachment.mimeType.startsWith('image/');
+  const isAudio = attachment.mimeType.startsWith('audio/') || /\.(ogg|oga|opus|mp3|wav|m4a)$/i.test(attachment.name || '');
+  const isPdf = attachment.mimeType === 'application/pdf' || /\.pdf$/i.test(attachment.name || '');
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
+  const [audioUrl, setAudioUrl] = useState<string | null>(null);
+  const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
+  const [pdfLoading, setPdfLoading] = useState(false);
   const [downloading, setDownloading] = useState(false);
 
   useEffect(() => {
@@ -191,6 +196,29 @@ const ChatAttachmentView: React.FC<{ attachment: ChatAttachment }> = ({ attachme
     };
   }, [attachment.url, isImage]);
 
+  useEffect(() => {
+    if (!isAudio) return;
+    let active = true;
+    supportChatsApi.getAttachmentDownloadUrl(attachment.fileName)
+      .then((url) => {
+        if (!active) return;
+        setAudioUrl(`${url}${url.includes('?') ? '&' : '?'}inline=1`);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [attachment.fileName, isAudio]);
+
+  useEffect(() => {
+    if (!pdfPreviewUrl) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setPdfPreviewUrl(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [pdfPreviewUrl]);
+
   const handleDownload = async () => {
     if (downloading) return;
     setDownloading(true);
@@ -208,6 +236,17 @@ const ChatAttachmentView: React.FC<{ attachment: ChatAttachment }> = ({ attachme
     }
   };
 
+  const handleOpenPdfPreview = async () => {
+    if (pdfLoading) return;
+    setPdfLoading(true);
+    try {
+      const url = await supportChatsApi.getAttachmentDownloadUrl(attachment.fileName);
+      setPdfPreviewUrl(`${url}${url.includes('?') ? '&' : '?'}inline=1`);
+    } finally {
+      setPdfLoading(false);
+    }
+  };
+
   if (isImage && blobUrl) {
     return (
       <div className="chats-att">
@@ -218,19 +257,71 @@ const ChatAttachmentView: React.FC<{ attachment: ChatAttachment }> = ({ attachme
     );
   }
 
+  if (isAudio) {
+    return (
+      <div className="chats-att chats-att-audio-wrap">
+        {audioUrl ? (
+          <audio className="chats-att-audio" controls preload="metadata" src={audioUrl} />
+        ) : (
+          <span className="chats-att-size">Загрузка аудио...</span>
+        )}
+        <button type="button" className="chats-att-dl-link" onClick={() => void handleDownload()} disabled={downloading}>
+          {attachment.name || 'Голосовое'} {attachment.size ? `(${formatFileSize(attachment.size)})` : ''}
+        </button>
+      </div>
+    );
+  }
+
   return (
     <div className="chats-att">
-      <button type="button" className="chats-att-file" onClick={() => void handleDownload()} disabled={downloading}>
-        <span className="chats-att-icon" aria-hidden="true">
-          <AppIcon name={isImage ? 'image' : 'document'} size="xs" />
-        </span>
-        <span className="chats-att-meta">
-          <span className="chats-att-name">{attachment.name}</span>
-          <span className="chats-att-size">
-            {downloading ? 'Загрузка...' : (formatFileSize(attachment.size) || 'Скачать файл')}
+      <div className="chats-att-file-row">
+        <button type="button" className="chats-att-file" onClick={() => void handleDownload()} disabled={downloading}>
+          <span className="chats-att-icon" aria-hidden="true">
+            <AppIcon name={isImage ? 'image' : 'document'} size="xs" />
           </span>
-        </span>
-      </button>
+          <span className="chats-att-meta">
+            <span className="chats-att-name">{attachment.name}</span>
+            <span className="chats-att-size">
+              {downloading ? 'Загрузка...' : (formatFileSize(attachment.size) || 'Скачать файл')}
+            </span>
+          </span>
+        </button>
+        {isPdf && (
+          <button
+            type="button"
+            className="chats-btn chats-att-preview-btn"
+            onClick={() => void handleOpenPdfPreview()}
+            disabled={pdfLoading}
+            title="Открыть PDF в окне предпросмотра"
+          >
+            {pdfLoading ? '...' : 'Открыть'}
+          </button>
+        )}
+      </div>
+      {pdfPreviewUrl && (
+        <div
+          className="chats-modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Предпросмотр ${attachment.name}`}
+          onClick={() => setPdfPreviewUrl(null)}
+        >
+          <div className="chats-pdf-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="chats-notes-modal-head">
+              <strong>{attachment.name}</strong>
+              <button
+                type="button"
+                className="chats-btn"
+                onClick={() => setPdfPreviewUrl(null)}
+                aria-label="Закрыть предпросмотр"
+              >
+                <AppIcon name="x" size="xs" />
+              </button>
+            </div>
+            <iframe className="chats-pdf-frame" src={pdfPreviewUrl} title={attachment.name} />
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -253,6 +344,14 @@ export const ChatsPage: React.FC = () => {
   const [composerMode, setComposerMode] = useState<'reply' | 'note'>('reply');
   const [notesModalOpen, setNotesModalOpen] = useState(false);
   const [liveConnected, setLiveConnected] = useState(false);
+  const [soundMuted, setSoundMuted] = useState<boolean>(() => {
+    try { return localStorage.getItem('chats_sound_muted') === '1'; } catch { return false; }
+  });
+  const soundMutedRef = useRef(soundMuted);
+  useEffect(() => {
+    soundMutedRef.current = soundMuted;
+    try { localStorage.setItem('chats_sound_muted', soundMuted ? '1' : '0'); } catch {}
+  }, [soundMuted]);
   const [writeTo, setWriteTo] = useState<number | ''>('');
   const [conversations, setConversations] = useState<OperatorConversation[]>([]);
   const [unassignedCount, setUnassignedCount] = useState(0);
@@ -575,6 +674,43 @@ export const ChatsPage: React.FC = () => {
             if (payload.conversationId && payload.conversationId === selectedId) {
               void loadDetail(selectedId, true);
             }
+            if (
+              payload.type === 'message_created'
+              && (document.visibilityState !== 'visible' || payload.conversationId !== selectedId)
+            ) {
+              if (!soundMutedRef.current) {
+                try {
+                  const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+                  if (AudioCtx) {
+                    const ctx = new AudioCtx();
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(880, ctx.currentTime);
+                    osc.frequency.exponentialRampToValueAtTime(660, ctx.currentTime + 0.12);
+                    gain.gain.setValueAtTime(0.06, ctx.currentTime);
+                    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.18);
+                    osc.connect(gain);
+                    gain.connect(ctx.destination);
+                    osc.start();
+                    osc.stop(ctx.currentTime + 0.19);
+                  }
+                } catch {}
+              }
+              if (
+                document.visibilityState !== 'visible'
+                && typeof Notification !== 'undefined'
+                && Notification.permission === 'granted'
+              ) {
+                try {
+                  const channelTitle = payload.channel === 'telegram' ? 'Telegram' : payload.channel === 'staff' ? 'Команда' : 'Чат сайта';
+                  new Notification(`Новое сообщение · ${channelTitle}`, {
+                    body: 'Откройте PrintCore CRM для ответа.',
+                    tag: `chat-${payload.conversationId || 'msg'}`,
+                  });
+                } catch {}
+              }
+            }
           } catch {
             refreshActive();
           }
@@ -634,6 +770,55 @@ export const ChatsPage: React.FC = () => {
       ping(false);
     };
   }, [me, mode, selectedId]);
+
+  useEffect(() => {
+    const baseTitle = 'Чаты — PrintCore CRM';
+    const unreadTotal = conversations.reduce((sum, item) => sum + (item.operatorUnread || 0), 0);
+    document.title = unreadTotal > 0 ? `(${unreadTotal}) ${baseTitle}` : baseTitle;
+    return () => {
+      document.title = 'PrintCore CRM';
+    };
+  }, [conversations]);
+
+  useEffect(() => {
+    const onGlobalKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        if (notesModalOpen) {
+          setNotesModalOpen(false);
+          return;
+        }
+        if (scriptsOpen) {
+          setScriptsOpen(false);
+          return;
+        }
+        if (examplesOpen) {
+          setExamplesOpen(false);
+          return;
+        }
+        if (searchInput || searchQuery) {
+          setSearchInput('');
+          setSearchQuery('');
+        }
+        return;
+      }
+      if (event.altKey && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+        if (conversations.length === 0) return;
+        event.preventDefault();
+        const idx = conversations.findIndex((item) => item.id === selectedId);
+        const delta = event.key === 'ArrowDown' ? 1 : -1;
+        const nextIdx = idx < 0
+          ? 0
+          : (idx + delta + conversations.length) % conversations.length;
+        const target = conversations[nextIdx];
+        if (target) {
+          setSelectedId(target.id);
+          setMobileThread(true);
+        }
+      }
+    };
+    window.addEventListener('keydown', onGlobalKeyDown);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown);
+  }, [conversations, examplesOpen, notesModalOpen, scriptsOpen, searchInput, searchQuery, selectedId]);
 
   const handleManualRefresh = () => {
     if (mode === 'instagram' || refreshing) return;
@@ -950,17 +1135,34 @@ export const ChatsPage: React.FC = () => {
             </button>
           )}
           {mode !== 'instagram' && (
-            <button
-              type="button"
-              className="ig-btn"
-              onClick={handleManualRefresh}
-              disabled={refreshing}
-              title={liveConnected ? 'Режим реального времени подключён (SSE). Нажмите для ручного обновления' : 'Обновить список и текущую переписку'}
-            >
-              <span className={`chats-live-dot${liveConnected ? '' : ' is-off'}`} aria-hidden="true" />
-              <AppIcon name="refresh" size="xs" />
-              {refreshing ? 'Обновление...' : 'Обновить'}
-            </button>
+            <>
+              <button
+                type="button"
+                className="ig-btn"
+                onClick={() => {
+                  const next = !soundMuted;
+                  setSoundMuted(next);
+                  if (!next && typeof Notification !== 'undefined' && Notification.permission === 'default') {
+                    void Notification.requestPermission().catch(() => {});
+                  }
+                }}
+                title={soundMuted ? 'Включить звук и уведомления о новых сообщениях' : 'Выключить звук уведомлений'}
+                aria-label={soundMuted ? 'Включить уведомления' : 'Выключить уведомления'}
+              >
+                {soundMuted ? 'Звук выкл.' : 'Звук вкл.'}
+              </button>
+              <button
+                type="button"
+                className="ig-btn"
+                onClick={handleManualRefresh}
+                disabled={refreshing}
+                title={liveConnected ? 'Режим реального времени подключён (SSE). Нажмите для ручного обновления' : 'Обновить список и текущую переписку'}
+              >
+                <span className={`chats-live-dot${liveConnected ? '' : ' is-off'}`} aria-hidden="true" />
+                <AppIcon name="refresh" size="xs" />
+                {refreshing ? 'Обновление...' : 'Обновить'}
+              </button>
+            </>
           )}
           {mode === 'instagram' && isAdmin && igControls ? (
             <div className="ig-header-actions">
@@ -1548,7 +1750,7 @@ export const ChatsPage: React.FC = () => {
                         }
                       }}
                       onKeyDown={(event) => {
-                        if (event.key === 'Enter' && !event.shiftKey) {
+                        if (event.key === 'Enter' && (!event.shiftKey || event.ctrlKey || event.metaKey)) {
                           event.preventDefault();
                           onSend();
                         }

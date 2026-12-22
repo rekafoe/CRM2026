@@ -17,6 +17,7 @@ import {
   SavedChatAttachment,
 } from './supportAttachments'
 import { getChatPresence, publishSupportChatEvent, updateChatPresence } from './supportEvents'
+import { canAccessTelegramChats } from './chatPermissions'
 
 let conversationReadsTablePromise: Promise<boolean> | null = null
 async function hasConversationReadsTable(db: Database): Promise<boolean> {
@@ -31,6 +32,31 @@ async function hasConversationReadsTable(db: Database): Promise<boolean> {
   const exists = await conversationReadsTablePromise
   if (!exists) conversationReadsTablePromise = null
   return exists
+}
+
+let messagesFtsTablePromise: Promise<boolean> | null = null
+async function hasMessagesFtsTable(db: Database): Promise<boolean> {
+  if (!messagesFtsTablePromise) {
+    messagesFtsTablePromise = db
+      .get<{ name: string }>(
+        `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'support_messages_fts' LIMIT 1`,
+      )
+      .then((row) => Boolean(row))
+      .catch(() => false)
+  }
+  const exists = await messagesFtsTablePromise
+  if (!exists) messagesFtsTablePromise = null
+  return exists
+}
+
+function buildFtsPrefixQuery(raw: string): string {
+  const tokens = raw
+    .replace(/["'*():^]/g, ' ')
+    .split(/\s+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length > 0)
+    .slice(0, 6)
+  return tokens.map((t) => `"${t}"*`).join(' AND ')
 }
 
 export const SUPPORT_TOPICS = [
@@ -451,8 +477,8 @@ async function requireOperatorRow(db: Database, publicIdValue: string, staff: St
     return row
   }
   assertWebsiteChat(row)
-  if (row.channel === 'telegram' && staff.role !== 'admin') {
-    throw new SupportError(403, 'Чаты Telegram доступны только администраторам')
+  if (row.channel === 'telegram' && !canAccessTelegramChats(staff.role)) {
+    throw new SupportError(403, 'Чаты Telegram недоступны для вашей роли')
   }
   return row
 }
@@ -986,8 +1012,8 @@ export class SupportService {
   }
 
   static async listTelegramAccounts(staff: StaffActor) {
-    if (staff.role !== 'admin') {
-      throw new SupportError(403, 'Чаты Telegram доступны только администраторам')
+    if (!canAccessTelegramChats(staff.role)) {
+      throw new SupportError(403, 'Чаты Telegram недоступны для вашей роли')
     }
     const db = await getDb()
     const map = new Map<string, { key: string; label: string; count: number }>()
@@ -1040,10 +1066,11 @@ export class SupportService {
       : null
     if (!filter) throw new SupportError(400, 'Неизвестный фильтр')
     const requestedChannel = channelValue === 'website' || channelValue === 'telegram' ? channelValue : null
-    if (requestedChannel === 'telegram' && staff.role !== 'admin') {
-      throw new SupportError(403, 'Чаты Telegram доступны только администраторам')
+    const canTelegram = canAccessTelegramChats(staff.role)
+    if (requestedChannel === 'telegram' && !canTelegram) {
+      throw new SupportError(403, 'Чаты Telegram недоступны для вашей роли')
     }
-    const channel = staff.role === 'admin' ? requestedChannel : 'website'
+    const channel = canTelegram ? requestedChannel : 'website'
     const accountKey = channel === 'telegram' ? cleanTelegramAccountKey(accountKeyValue) : null
     const rawSearch = typeof searchValue === 'string' ? searchValue.trim().slice(0, 100) : ''
     const channelSql = channel ? `c.channel = '${channel}'` : CUSTOMER_CHANNEL_SQL
@@ -1058,20 +1085,35 @@ export class SupportService {
         ? ` AND (telegram_account_key = 'bot' OR telegram_account_key IS NULL)`
         : ` AND telegram_account_key = ?`
       : ''
-    const searchSql = rawSearch
-      ? ` AND (
-           c.customer_name LIKE ?
-           OR c.customer_phone LIKE ?
-           OR c.customer_email LIKE ?
-           OR c.order_ref LIKE ?
-           OR c.last_message_preview LIKE ?
-           OR EXISTS (
-             SELECT 1 FROM support_messages sm
-             WHERE sm.conversation_id = c.id AND sm.body LIKE ?
-           )
-         )`
-      : ''
     const db = await getDb()
+    const ftsQuery = rawSearch ? buildFtsPrefixQuery(rawSearch) : ''
+    const useFts = Boolean(rawSearch && ftsQuery && (await hasMessagesFtsTable(db)))
+    const searchSql = rawSearch
+      ? useFts
+        ? ` AND (
+             c.customer_name LIKE ?
+             OR c.customer_phone LIKE ?
+             OR c.customer_email LIKE ?
+             OR c.order_ref LIKE ?
+             OR c.last_message_preview LIKE ?
+             OR EXISTS (
+               SELECT 1 FROM support_messages_fts fts
+               JOIN support_messages sm ON sm.id = fts.rowid
+               WHERE sm.conversation_id = c.id AND support_messages_fts MATCH ?
+             )
+           )`
+        : ` AND (
+             c.customer_name LIKE ?
+             OR c.customer_phone LIKE ?
+             OR c.customer_email LIKE ?
+             OR c.order_ref LIKE ?
+             OR c.last_message_preview LIKE ?
+             OR EXISTS (
+               SELECT 1 FROM support_messages sm
+               WHERE sm.conversation_id = c.id AND sm.body LIKE ?
+             )
+           )`
+      : ''
     const where = filter === 'unassigned'
       ? `${channelSql}${accountSql}${searchSql} AND c.status != 'closed' AND c.assigned_user_id IS NULL`
       : filter === 'mine'
@@ -1083,7 +1125,7 @@ export class SupportService {
     if (accountKey && accountKey !== 'bot') params.push(accountKey)
     if (rawSearch) {
       const pattern = `%${rawSearch}%`
-      params.push(pattern, pattern, pattern, pattern, pattern, pattern)
+      params.push(pattern, pattern, pattern, pattern, pattern, useFts ? ftsQuery : pattern)
     }
     if (filter === 'mine') params.push(staff.id)
     const rows = await db.all<ConversationRow[]>(
@@ -1969,7 +2011,7 @@ export class SupportService {
 
   static async countAttention(staff: StaffActor) {
     const db = await getDb()
-    const channelFilter = staff.role === 'admin'
+    const channelFilter = canAccessTelegramChats(staff.role)
       ? `c.channel IN ('website', 'telegram')`
       : `c.channel = 'website'`
     const row = await db.get<{ c: number }>(
