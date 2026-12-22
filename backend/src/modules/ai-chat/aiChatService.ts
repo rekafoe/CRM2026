@@ -275,7 +275,13 @@ async function callGeminiGenerateContent(
   cfg: { apiKey: string; model: string; thinkingLevel: string; baseUrl: string },
   parentSignal?: AbortSignal,
   systemInstruction: string = SYSTEM_INSTRUCTION,
-  options?: { timeoutMs?: number; lastTimeoutMs?: number; fallbackModels?: string[]; thinkingLevel?: string },
+  options?: {
+    timeoutMs?: number
+    lastTimeoutMs?: number
+    fallbackModels?: string[]
+    thinkingLevel?: string
+    disableTools?: boolean
+  },
 ): Promise<{ parts: GeminiPart[]; usedModel: string }> {
   const rawCandidates = options?.fallbackModels
     ? [...new Set(options.fallbackModels)]
@@ -315,12 +321,14 @@ async function callGeminiGenerateContent(
         parts: [{ text: systemInstruction }],
       },
       contents,
-      tools: [
+      generationConfig,
+    }
+    if (!options?.disableTools) {
+      body.tools = [
         {
           functionDeclarations: CRM_TOOL_DECLARATIONS,
         },
-      ],
-      generationConfig,
+      ]
     }
 
     const timeoutController = new AbortController()
@@ -883,6 +891,9 @@ export class AiChatService {
 
     const draftThinkingLevel = String(process.env.GEMINI_DRAFT_THINKING_LEVEL || 'low').trim().toLowerCase() || 'low'
 
+    let hitMaxRounds = true
+    let lastPartsSummary = 'none'
+
     for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
       const { parts, usedModel: roundModel } = await callGeminiGenerateContent(
         contents,
@@ -903,7 +914,17 @@ export class AiChatService {
         .filter((p) => typeof p.text === 'string' && !p.thought)
         .map((p) => p.text as string)
 
+      lastPartsSummary = parts
+        .map((p) => {
+          if (p.functionCall?.name) return `call:${p.functionCall.name}`
+          if (p.thought) return 'thought'
+          if (typeof p.text === 'string') return `text:${p.text.length}`
+          return 'other'
+        })
+        .join(',') || 'empty'
+
       if (functionCalls.length === 0) {
+        hitMaxRounds = false
         finalText = visibleTextParts.join('\n').trim()
         break
       }
@@ -937,13 +958,64 @@ export class AiChatService {
     }
 
     if (!finalText) {
-      finalText = 'Здравствуйте! Уточните, пожалуйста, формат, тираж и желаемые сроки — и мы сразу подготовим точный расчёт.'
+      logger.warn('AI client draft produced empty text after tool loop; forcing final synthesis without tools', {
+        hitMaxRounds,
+        roundsLimit: MAX_TOOL_ROUNDS,
+        usedModel,
+        lastPartsSummary,
+        toolCalls: toolTraces.map((t) => `${t.name}(${t.ok ? 'ok' : 'err'})`),
+      })
+
+      const synthesisContents: GeminiContent[] = [
+        ...contents,
+        {
+          role: 'user',
+          parts: [
+            {
+              text: 'Инструменты больше не вызывай. На основе истории переписки и уже полученных данных сразу напиши краткий, вежливый ответ клиенту. Не переспрашивай параметры, которые клиент уже сообщил.',
+            },
+          ],
+        },
+      ]
+
+      const { parts: synthParts, usedModel: synthModel } = await callGeminiGenerateContent(
+        synthesisContents,
+        cfg,
+        undefined,
+        systemPrompt,
+        {
+          timeoutMs: GEMINI_DRAFT_FETCH_TIMEOUT_MS,
+          lastTimeoutMs: GEMINI_DRAFT_LAST_TIMEOUT_MS,
+          fallbackModels: draftModels,
+          thinkingLevel: draftThinkingLevel,
+          disableTools: true,
+        },
+      )
+      usedModel = synthModel
+      finalText = synthParts
+        .filter((p) => typeof p.text === 'string' && !p.thought)
+        .map((p) => p.text as string)
+        .join('\n')
+        .trim()
+    }
+
+    if (!finalText) {
+      logger.warn('AI client draft remained empty even after tool-less synthesis', {
+        hitMaxRounds,
+        usedModel,
+        lastPartsSummary,
+        toolCount: toolTraces.length,
+      })
+      throw new AiChatError(
+        502,
+        'AI не смог сформировать черновик ответа (пустой ответ модели). Попробуйте повторить генерацию.',
+      )
     }
 
     return {
       reply: finalText,
       toolCalls: toolTraces,
-      model: supportsThinkingLevel(usedModel) ? `${usedModel} (${cfg.thinkingLevel})` : usedModel,
+      model: supportsThinkingLevel(usedModel) ? `${usedModel} (${draftThinkingLevel})` : usedModel,
     }
   }
 }
