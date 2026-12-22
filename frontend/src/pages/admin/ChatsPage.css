@@ -1381,24 +1381,32 @@ a.chats-chip-link {
 }
 
 .chats-stamp {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 8px;
+}
+
+.chats-msg.out .chats-stamp {
+  justify-content: flex-end;
+}
+
+.chats-msg.note .chats-stamp {
+  justify-content: center;
 }
 
 .chats-msg-del {
   border: none;
   background: transparent;
   padding: 0;
-  color: var(--pc-ink-muted);
-  font: 500 11px/1 var(--pc-font-sans);
+  color: var(--pc-muted);
+  font: 600 11px/1 var(--pc-font-sans);
   cursor: pointer;
-  opacity: 0.72;
+  opacity: 0.85;
   transition: color var(--pc-motion), opacity var(--pc-motion);
 }
 
 .chats-msg-del:hover:not(:disabled) {
-  color: var(--pc-danger, #dc2626);
+  color: var(--pc-danger-ink);
   opacity: 1;
   text-decoration: underline;
 }
