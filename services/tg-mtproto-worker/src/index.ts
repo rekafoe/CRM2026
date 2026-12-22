@@ -56,12 +56,58 @@ function isSecretValid(provided: string | undefined): boolean {
   return crypto.timingSafeEqual(a, b)
 }
 
-function formatUserName(user: Api.User | null | undefined, fallbackId: string): string {
-  if (!user) return `Telegram ${fallbackId}`
+function formatUserName(user: Api.User | null | undefined): string | null {
+  if (!user) return null
   const parts = [user.firstName, user.lastName].filter(Boolean).join(' ').trim()
   if (parts) return parts
   if (user.username) return `@${user.username}`
-  return `Telegram ${fallbackId}`
+  if (user.phone) return `+${user.phone.replace(/^\+/, '')}`
+  return null
+}
+
+const resolvedUserCache = new Map<string, { name: string; phone: string | null; isBot: boolean }>()
+
+async function resolveTelegramUser(
+  client: TelegramClient,
+  event: NewMessageEvent,
+  msg: Api.Message,
+  chatId: string,
+): Promise<{ name: string; phone: string | null; isBot: boolean }> {
+  const cached = resolvedUserCache.get(chatId)
+  if (cached) return cached
+
+  const candidates: Array<() => Promise<unknown>> = [
+    () => msg.getChat(),
+    () => (!msg.out ? msg.getSender() : Promise.resolve(null)),
+    () => event.getChat(),
+    () => (msg.peerId ? client.getEntity(msg.peerId) : Promise.resolve(null)),
+    () => client.getEntity(chatId),
+  ]
+
+  let userEntity: Api.User | null = null
+  for (const load of candidates) {
+    try {
+      const entity = await load()
+      if (entity instanceof Api.User) {
+        userEntity = entity
+        if (formatUserName(entity)) break
+      }
+    } catch {
+      // try next resolution strategy
+    }
+  }
+
+  const name = formatUserName(userEntity)
+  const phone = userEntity?.phone ? `+${userEntity.phone.replace(/^\+/, '')}` : null
+  const isBot = Boolean(userEntity?.bot)
+
+  if (name) {
+    const resolved = { name, phone, isBot }
+    resolvedUserCache.set(chatId, resolved)
+    return resolved
+  }
+
+  return { name: 'Клиент Telegram', phone, isBot }
 }
 
 const workerMetrics = {
@@ -259,14 +305,13 @@ function attachMessageListener(account: ActiveAccount): void {
         return
       }
 
-      const chatEntity = await msg.getChat().catch(() => null)
-      if (chatEntity instanceof Api.User && chatEntity.bot) {
+      const user = await resolveTelegramUser(client, event, msg, chatId)
+      if (user.isBot) {
         console.log(`[${config.accountKey}] Ignored bot message (chat=${chatId})`)
         return
       }
 
       const direction: 'in' | 'out' = msg.out ? 'out' : 'in'
-      const userEntity = chatEntity instanceof Api.User ? chatEntity : null
       const rawText = (msg.message || '').trim()
       const basePayload = {
         accountKey: config.accountKey,
@@ -274,8 +319,8 @@ function attachMessageListener(account: ActiveAccount): void {
         chatId,
         text: rawText,
         direction,
-        customerName: formatUserName(userEntity, chatId),
-        customerPhone: userEntity?.phone ? `+${userEntity.phone.replace(/^\+/, '')}` : null,
+        customerName: user.name,
+        customerPhone: user.phone,
         operatorName: direction === 'out' ? config.label : null,
       }
 
@@ -351,6 +396,10 @@ async function startAccount(config: AccountConfig): Promise<ActiveAccount> {
   }
 
   const me = await client.getMe()
+  // Warm up GramJS entity cache so incoming messages immediately resolve real names
+  await client.getDialogs({ limit: 50 }).catch((err) => {
+    console.warn(`[${config.accountKey}] Could not warm dialog cache:`, err)
+  })
   const active: ActiveAccount = {
     config,
     client,
