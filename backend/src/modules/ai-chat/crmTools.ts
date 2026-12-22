@@ -19,6 +19,7 @@ import {
   parseParameterOptions,
 } from '../products/routes/helpers'
 import { logger } from '../../utils/logger'
+import { parseOrderLookupId } from '../orders/utils/orderSearchQuery'
 import { findReplyExamples } from './replyExamples'
 import { AiReplyExamplesService } from './replyExamplesService'
 
@@ -168,7 +169,7 @@ export const CRM_TOOL_DECLARATIONS: GeminiFunctionDeclaration[] = [
       properties: {
         topic: {
           type: 'STRING',
-          description: 'Тема или категория запроса (например: "визитки", "наклейки", "кружки", "футболки", "журнал", "предоплата", "уточнение")',
+          description: 'Тема или категория запроса (например: "визитки", "наклейки", "кружки", "футболки", "журнал", "предоплата", "уточнение", "статус заказа")',
         },
         limit: {
           type: 'INTEGER',
@@ -176,6 +177,21 @@ export const CRM_TOOL_DECLARATIONS: GeminiFunctionDeclaration[] = [
         },
       },
       required: ['topic'],
+    },
+  },
+  {
+    name: 'get_order_status',
+    description:
+      'Найти заказ в CRM по номеру (например: "WEB-16843", "ORD-1234", "16843", "site-ord-16843"), проверить его текущий статус и получить последнюю предполагаемую дату готовности (в формате DD.MM) из позиций заказа.',
+    parameters: {
+      type: 'OBJECT',
+      properties: {
+        orderNumber: {
+          type: 'STRING',
+          description: 'Номер заказа, который назвал клиент (например "WEB-16843")',
+        },
+      },
+      required: ['orderNumber'],
     },
   },
 ]
@@ -887,6 +903,83 @@ async function execSearchKnowledgeBase(args: Record<string, unknown>) {
   }
 }
 
+async function execGetOrderStatus(args: Record<string, unknown>) {
+  const rawQuery = String(args.orderNumber ?? '').trim()
+  if (!rawQuery) {
+    return { found: false, message: 'Не передан номер заказа' }
+  }
+  const lookup = parseOrderLookupId(rawQuery)
+  if (!lookup) {
+    return { found: false, orderNumber: rawQuery, message: `Не удалось распознать номер заказа: ${rawQuery}` }
+  }
+
+  const db = await getDb()
+  const placeholders = lookup.candidates.map(() => '?').join(', ')
+  const order = await db.get<any>(
+    `SELECT o.id, o.number, o.status, o.source, o.created_at, o.updated_at,
+            os.name AS status_name
+     FROM orders o
+     LEFT JOIN order_statuses os ON os.id = o.status
+     WHERE o.id = ? OR o.number IN (${placeholders})
+     ORDER BY CASE WHEN o.number IN (${placeholders}) THEN 0 ELSE 1 END, o.id DESC
+     LIMIT 1`,
+    [lookup.numericId, ...lookup.candidates, ...lookup.candidates],
+  )
+
+  if (!order) {
+    return { found: false, orderNumber: rawQuery, message: `Заказ ${rawQuery} не найден в CRM` }
+  }
+
+  const items = await db.all<Array<{ id: number; type: string; params: string | null }>>(
+    `SELECT id, type, params FROM items WHERE orderId = ?`,
+    [order.id],
+  )
+
+  const readyDates: Array<{ iso: string; ts: number }> = []
+  for (const item of items) {
+    const parsed = parseJsonSafe(item.params)
+    const rawDate = parsed?.readyDate ?? parsed?.ready_date ?? parsed?.estimatedDelivery ?? null
+    if (typeof rawDate === 'string' && rawDate.trim()) {
+      const iso = rawDate.trim()
+      const ts = Date.parse(iso)
+      if (Number.isFinite(ts)) {
+        readyDates.push({ iso, ts })
+      }
+    }
+  }
+
+  readyDates.sort((a, b) => b.ts - a.ts)
+  const latest = readyDates[0] ?? null
+
+  let latestReadyDateFormatted: string | null = null
+  if (latest) {
+    const d = new Date(latest.ts)
+    const dd = String(d.getDate()).padStart(2, '0')
+    const mm = String(d.getMonth() + 1).padStart(2, '0')
+    latestReadyDateFormatted = `${dd}.${mm}`
+  }
+
+  const statusName = String(order.status_name || `Статус #${order.status}`)
+  const isReady = /готов|выдан|завершен|завершён|выполнен|доставлен|отменен|отменён/i.test(statusName)
+
+  return {
+    found: true,
+    orderId: Number(order.id),
+    orderNumber: String(order.number || rawQuery),
+    statusId: Number(order.status),
+    statusName,
+    isReady,
+    latestReadyDateIso: latest?.iso ?? null,
+    latestReadyDateFormatted,
+    itemsCount: items.length,
+    replyHint: isReady
+      ? `Заказ уже имеет статус "${statusName}". Сообщи клиенту, что заказ готов (или уже выполнен/выдан).`
+      : latestReadyDateFormatted
+        ? `Заказ ещё не готов. Используй последний день предполагаемой даты готовности (${latestReadyDateFormatted}) в коротком формате: "Здравствуйте!\\n\\nПримерная дата готовности это ${latestReadyDateFormatted}\\nЖдите пожалуйста уведомление о готовности на почту."`
+        : 'Заказ ещё не готов, но дата готовности в карточке не указана — вежливо напиши, что уточнишь срок на производстве.',
+  }
+}
+
 export async function executeCrmTool(
   name: string,
   rawArgs: unknown,
@@ -949,6 +1042,17 @@ export async function executeCrmTool(
             examples,
           },
           summary: `Эталонных примеров: ${examples.length}${dbExamples.length > 0 ? ` (из БД: ${dbExamples.length})` : ''}`,
+        }
+      }
+      case 'get_order_status': {
+        const res = await execGetOrderStatus(args)
+        const ok = (res as any).found === true
+        return {
+          ok,
+          result: res,
+          summary: ok
+            ? `Заказ ${(res as any).orderNumber}: ${(res as any).statusName}${(res as any).latestReadyDateFormatted ? ` (до ${(res as any).latestReadyDateFormatted})` : ''}`
+            : String((res as any).message || 'Заказ не найден'),
         }
       }
       default:
