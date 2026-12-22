@@ -164,7 +164,9 @@ const ChatAttachmentView: React.FC<{ attachment: ChatAttachment }> = ({ attachme
   return (
     <div className="chats-att">
       <button type="button" className="chats-att-file" onClick={() => void handleDownload()} disabled={downloading}>
-        <span className="chats-att-icon" aria-hidden="true">{isImage ? '🖼' : '📄'}</span>
+        <span className="chats-att-icon" aria-hidden="true">
+          <AppIcon name={isImage ? 'image' : 'document'} size="xs" />
+        </span>
         <span className="chats-att-meta">
           <span className="chats-att-name">{attachment.name}</span>
           <span className="chats-att-size">
@@ -192,6 +194,7 @@ export const ChatsPage: React.FC = () => {
   const [searchInput, setSearchInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [composerMode, setComposerMode] = useState<'reply' | 'note'>('reply');
+  const [notesExpanded, setNotesExpanded] = useState(false);
   const [liveConnected, setLiveConnected] = useState(false);
   const [writeTo, setWriteTo] = useState<number | ''>('');
   const [conversations, setConversations] = useState<OperatorConversation[]>([]);
@@ -246,6 +249,10 @@ export const ChatsPage: React.FC = () => {
   const isAdmin = me?.role === 'admin';
   const isCustomerMode = mode === 'site' || mode === 'telegram';
   const selected = conversations.find((item) => item.id === selectedId) || null;
+  const pinnedNotes = useMemo(
+    () => messages.filter((message) => message.direction === 'note'),
+    [messages],
+  );
 
   const loadTgAccounts = useCallback(async () => {
     if (!isAdmin) return;
@@ -422,6 +429,7 @@ export const ChatsPage: React.FC = () => {
       setDraft('');
       setInserted(null);
       setCloseArmed(false);
+      setNotesExpanded(false);
     }
     void loadDetail(selectedId, !switched);
   }, [loadDetail, mode, selectedId]);
@@ -1162,6 +1170,35 @@ export const ChatsPage: React.FC = () => {
                 </div>
                 <div className="chats-owner">{selected.channel === 'staff' ? 'Пишете' : 'Ведёт'}<strong>{selected.channel === 'staff' ? selected.customerName : (selected.assignedUserId ? (selected.assignedUserName || 'вы') : 'ещё никто')}</strong></div>
               </header>
+              {selected.channel !== 'staff' && pinnedNotes.length > 0 && (
+                <aside className="chats-pinned-notes" aria-label="Заметки по клиенту">
+                  <div className="chats-pinned-head">
+                    <span className="chats-pinned-title">
+                      <AppIcon name="warning" size="xs" />
+                      {pinnedNotes.length > 1
+                        ? `Заметки по клиенту (${pinnedNotes.length})`
+                        : 'Заметка по клиенту'}
+                    </span>
+                    {pinnedNotes.length > 1 && (
+                      <button
+                        type="button"
+                        className="chats-pinned-toggle"
+                        onClick={() => setNotesExpanded((v) => !v)}
+                      >
+                        {notesExpanded ? 'Свернуть' : 'Показать все'}
+                      </button>
+                    )}
+                  </div>
+                  {(notesExpanded ? [...pinnedNotes].reverse() : [pinnedNotes[pinnedNotes.length - 1]]).map((note) => (
+                    <div key={`pin-${note.id}`} className="chats-pinned-item">
+                      <div>{note.text}</div>
+                      <div className="chats-pinned-meta">
+                        {note.operatorName || 'Команда'} · {formatStamp(note.createdAt)}
+                      </div>
+                    </div>
+                  ))}
+                </aside>
+              )}
               <div className="chats-log" ref={logRef}>
                 {detailLoading && messages.length === 0 ? (
                   <>
@@ -1184,7 +1221,12 @@ export const ChatsPage: React.FC = () => {
                       >
                         <p className="chats-who-line">{
                           message.direction === 'note'
-                            ? `🔒 Внутренняя заметка · ${message.operatorName || 'Команда'}`
+                            ? (
+                              <>
+                                <AppIcon name="warning" size="xs" />
+                                Внутренняя заметка · {message.operatorName || 'Команда'}
+                              </>
+                            )
                             : selected.channel === 'staff'
                               ? (message.direction === 'out' ? (me?.name || 'Вы') : (message.operatorName || selected.customerName))
                               : (message.direction === 'out' ? (message.operatorName || 'Сотрудник') : 'Клиент')
@@ -1211,8 +1253,6 @@ export const ChatsPage: React.FC = () => {
                 <div className="chats-closed">Чат закрыт. Если клиент напишет снова, он вернётся в открытые.</div>
               ) : (
                 <form className="chats-dock" onSubmit={onSend}>
-                  <span className="chats-crop tl" /><span className="chats-crop tr" />
-                  <span className="chats-crop bl" /><span className="chats-crop br" />
                   {selected.channel !== 'staff' && composerMode === 'reply' && <div className="chats-scripts">
                     {scripts.map((script) => (
                       <button
@@ -1245,14 +1285,16 @@ export const ChatsPage: React.FC = () => {
                           className={`chats-composer-mode is-note${composerMode === 'note' ? ' is-on' : ''}`}
                           onClick={() => setComposerMode('note')}
                         >
-                          🔒 Заметка для команды
+                          <AppIcon name="warning" size="xs" />
+                          Заметка для команды
                         </button>
                       </div>
                     )}
                     {inserted && composerMode === 'reply' && <div className="chats-inserted">Вставлено из скрипта «{inserted}»</div>}
                     {pendingFile && composerMode === 'reply' && (
                       <div className="chats-pending-file">
-                        <span>📎 {pendingFile.name} ({formatFileSize(pendingFile.size)})</span>
+                        <AppIcon name="link" size="xs" />
+                        <span>{pendingFile.name} ({formatFileSize(pendingFile.size)})</span>
                         <button
                           type="button"
                           aria-label="Убрать файл"
@@ -1261,7 +1303,7 @@ export const ChatsPage: React.FC = () => {
                             if (fileInputRef.current) fileInputRef.current.value = '';
                           }}
                         >
-                          ×
+                          <AppIcon name="x" size="xs" />
                         </button>
                       </div>
                     )}
@@ -1334,7 +1376,7 @@ export const ChatsPage: React.FC = () => {
                               title="Прикрепить фото или файл (до 250 МБ)"
                               aria-label="Прикрепить файл"
                             >
-                              📎
+                              <AppIcon name="link" size="xs" />
                             </button>
                           </>
                         )}
