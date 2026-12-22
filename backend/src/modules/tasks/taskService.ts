@@ -1,4 +1,5 @@
 import { getDb } from '../../config/database'
+import { UserInboxNotificationService } from '../../services/userInboxNotificationService'
 import {
   InternalTask,
   TASK_PRIORITIES,
@@ -146,10 +147,20 @@ export class TaskService {
       actor.id,
       status,
     )
-    return this.getById(Number(result.lastID))
+    const created = await this.getById(Number(result.lastID))
+    await UserInboxNotificationService.notifyTaskAssigned({
+      assigneeUserId: created.assigneeId,
+      actorUserId: actor.id,
+      actorName: created.createdByName,
+      taskId: created.id,
+      taskTitle: created.title,
+      priority: created.priority,
+      dueDate: created.dueDate,
+    })
+    return created
   }
 
-  static async update(id: number, _actor: TaskActor, input: TaskWriteInput): Promise<InternalTask> {
+  static async update(id: number, actor: TaskActor, input: TaskWriteInput): Promise<InternalTask> {
     const existing = await this.getById(id)
     const title = input.title === undefined ? existing.title : cleanTitle(input.title)
     const description = input.description === undefined ? existing.description : cleanDescription(input.description)
@@ -188,7 +199,21 @@ export class TaskService {
       status,
       id,
     )
-    return this.getById(id)
+    const updated = await this.getById(id)
+    if (updated.assigneeId !== existing.assigneeId && updated.assigneeId != null) {
+      const actorRow = await db.get<{ name?: string | null }>('SELECT name FROM users WHERE id = ?', actor.id)
+      await UserInboxNotificationService.notifyTaskAssigned({
+        assigneeUserId: updated.assigneeId,
+        previousAssigneeUserId: existing.assigneeId,
+        actorUserId: actor.id,
+        actorName: actorRow?.name ?? null,
+        taskId: updated.id,
+        taskTitle: updated.title,
+        priority: updated.priority,
+        dueDate: updated.dueDate,
+      })
+    }
+    return updated
   }
 
   static async delete(id: number, actor: TaskActor): Promise<void> {

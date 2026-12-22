@@ -30,6 +30,7 @@ interface TopBarProps {
   /** Новый заказ с сайта/TG в пуле — статичный штамп «new» */
   hasNewPoolOrder?: boolean;
   supportAttentionCount?: number;
+  unreadTasksCount?: number;
   inboxUnreadCount?: number;
   inboxOpen?: boolean;
   inboxItems?: InboxNotification[];
@@ -51,6 +52,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onLogout,
   hasNewPoolOrder = false,
   supportAttentionCount = 0,
+  unreadTasksCount = 0,
   inboxUnreadCount = 0,
   inboxOpen = false,
   inboxItems = [],
@@ -185,12 +187,17 @@ export const TopBar: React.FC<TopBarProps> = ({
           type="button"
           className={navClass(sectionActive('/tasks'))}
           onClick={() => navigate('/tasks')}
-          title="Внутренние задачи команды"
-          aria-label="Внутренние задачи команды"
+          title={unreadTasksCount > 0 ? `Задачи: ${unreadTasksCount} новых` : 'Внутренние задачи команды'}
+          aria-label={unreadTasksCount > 0 ? `Внутренние задачи команды, новых: ${unreadTasksCount}` : 'Внутренние задачи команды'}
           aria-current={sectionActive('/tasks') ? 'page' : undefined}
         >
           <AppIcon name="check" size="sm" />
           <span>Задачи</span>
+          {unreadTasksCount > 0 ? (
+            <span className="pc-count-stamp">
+              {unreadTasksCount > 99 ? '99+' : unreadTasksCount}
+            </span>
+          ) : null}
         </button>
         <button
           type="button"

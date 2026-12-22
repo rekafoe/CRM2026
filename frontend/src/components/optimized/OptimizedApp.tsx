@@ -413,6 +413,7 @@ export const OptimizedApp: React.FC<OptimizedAppProps> = ({ onClose }) => {
             onLogout={handleLogout}
             hasNewPoolOrder={hasNewPoolOrder}
             supportAttentionCount={supportAttentionCount}
+            unreadTasksCount={inbox.unreadTasksCount}
             inboxUnreadCount={inbox.unreadCount}
             inboxOpen={inbox.open}
             inboxItems={inbox.items}

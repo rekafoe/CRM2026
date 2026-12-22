@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   getAssignableUsers,
   getCurrentUser,
@@ -42,6 +42,7 @@ function initials(name: string | null): string {
 
 export const TasksPage: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [tasks, setTasks] = useState<InternalTask[]>([]);
   const [users, setUsers] = useState<AssignableUser[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
@@ -87,6 +88,21 @@ export const TasksPage: React.FC = () => {
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    const rawId = searchParams.get('taskId');
+    if (!rawId || loading) return;
+    const taskId = Number(rawId);
+    if (Number.isInteger(taskId) && taskId > 0) {
+      const found = tasks.find((task) => task.id === taskId);
+      if (found) {
+        setEditingTask(found);
+      }
+    }
+    const next = new URLSearchParams(searchParams);
+    next.delete('taskId');
+    setSearchParams(next, { replace: true });
+  }, [loading, searchParams, setSearchParams, tasks]);
 
   const matchingTasks = useMemo(() => {
     const query = search.trim().toLocaleLowerCase('ru');
