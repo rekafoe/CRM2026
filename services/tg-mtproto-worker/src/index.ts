@@ -604,16 +604,26 @@ async function main() {
         return
       }
 
-      const isImage = (file.mimetype || '').startsWith('image/')
-      const customFile = new CustomFile(file.originalname || 'file', file.size, file.path)
+      const asPhoto = String(req.body?.asPhoto || '').toLowerCase() === 'true'
+      const rawOriginal = file.originalname || 'file'
+      const fixedName = (() => {
+        try {
+          const decoded = Buffer.from(rawOriginal, 'latin1').toString('utf8')
+          return /[А-Яа-яЁё]/.test(decoded) && !/[А-Яа-яЁё]/.test(rawOriginal) ? decoded : rawOriginal
+        } catch {
+          return rawOriginal
+        }
+      })()
+      const customFile = new CustomFile(fixedName, file.size, file.path)
 
       try {
         await account.client.sendFile(peerId, {
           file: customFile,
           caption: caption || undefined,
-          forceDocument: !isImage,
+          forceDocument: !asPhoto,
+          attributes: !asPhoto ? [new Api.DocumentAttributeFilename({ fileName: fixedName })] : undefined,
         })
-        console.log(`[${accountKey}] Sent media "${file.originalname}" (${file.size}B) to ${peerId}`)
+        console.log(`[${accountKey}] Sent ${asPhoto ? 'photo' : 'document'} "${fixedName}" (${file.size}B) to ${peerId}`)
         res.json({ ok: true })
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Failed to send Telegram media'

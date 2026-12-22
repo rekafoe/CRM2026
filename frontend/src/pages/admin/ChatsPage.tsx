@@ -397,6 +397,7 @@ export const ChatsPage: React.FC = () => {
   const [transferTo, setTransferTo] = useState<number | ''>('');
   const [loading, setLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [detailScrollTick, setDetailScrollTick] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -533,6 +534,7 @@ export const ChatsPage: React.FC = () => {
       const data = await supportChatsApi.detail(id, { limit: 100 });
       if (seq !== detailReqSeqRef.current) return;
       setMessages(data.messages);
+      if (!silent) setDetailScrollTick((n) => n + 1);
       setHasMoreMessages(Boolean(data.hasMoreMessages));
       setOldestMessageId(data.oldestMessageId ?? null);
       if (Array.isArray(data.presence)) {
@@ -697,29 +699,28 @@ export const ChatsPage: React.FC = () => {
     void loadDetail(selectedId, !switched);
   }, [loadDetail, mode, selectedId]);
 
-  const pendingScrollToBottomRef = useRef(false);
-
   useEffect(() => {
-    if (selectedId) pendingScrollToBottomRef.current = true;
-  }, [selectedId]);
+    if (detailScrollTick === 0) return;
+    const scrollDown = () => {
+      if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
+    };
+    scrollDown();
+    const rafId = requestAnimationFrame(scrollDown);
+    const tId = window.setTimeout(scrollDown, 150);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.clearTimeout(tId);
+    };
+  }, [detailScrollTick]);
 
   useEffect(() => {
     const node = logRef.current;
     if (!node || detailLoading) return;
-    if (pendingScrollToBottomRef.current) {
-      pendingScrollToBottomRef.current = false;
-      const scrollDown = () => {
-        if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
-      };
-      scrollDown();
-      requestAnimationFrame(scrollDown);
-      return;
-    }
     const distanceFromBottom = node.scrollHeight - node.scrollTop - node.clientHeight;
     if (distanceFromBottom < 140) {
       node.scrollTop = node.scrollHeight;
     }
-  }, [detailLoading, messages.length, selectedId]);
+  }, [detailLoading, messages.length]);
 
   useEffect(() => {
     const el = textareaRef.current;
