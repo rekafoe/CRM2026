@@ -8,7 +8,8 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/index.js",
     "dev": "tsx src/index.ts",
-    "login": "tsx src/login.ts"
+    "login": "tsx src/login.ts",
+    "login:prod": "node dist/login.js"
   },
   "dependencies": {
     "dotenv": "^16.4.5",
