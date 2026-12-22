@@ -331,7 +331,19 @@ function attachMessageListener(account: ActiveAccount): void {
       if (hasDownloadableMedia) {
         const declaredSize = Number(msg.file?.size || 0)
         const mimeType = msg.file?.mimeType || (msg.media instanceof Api.MessageMediaPhoto ? 'image/jpeg' : 'application/octet-stream')
-        const ext = msg.file?.ext || (mimeType.startsWith('image/') ? '.jpg' : '')
+        const extMap: Record<string, string> = {
+          'image/jpeg': '.jpg',
+          'image/png': '.png',
+          'image/webp': '.webp',
+          'image/gif': '.gif',
+          'application/pdf': '.pdf',
+          'application/zip': '.zip',
+          'text/plain': '.txt',
+          'audio/ogg': '.ogg',
+          'audio/mpeg': '.mp3',
+          'video/mp4': '.mp4',
+        }
+        const ext = extMap[mimeType.toLowerCase().split(';')[0].trim()] || (mimeType.startsWith('image/') ? '.jpg' : '')
         const fallbackName = msg.media instanceof Api.MessageMediaPhoto
           ? `photo-${msg.id}${ext || '.jpg'}`
           : `file-${msg.id}${ext}`
