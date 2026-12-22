@@ -13,9 +13,9 @@ import type {
   AiClientDraftResult,
 } from './types'
 
-const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite'
+const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash'
 const DEFAULT_THINKING_LEVEL = 'low'
-const FREE_TIER_FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen']
+const FREE_TIER_FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen']
 const MAX_TOOL_ROUNDS = 8
 const MAX_HISTORY_MESSAGES = 30
 const MESSAGE_MAX_LEN = 8000
@@ -24,7 +24,7 @@ const GEMINI_FALLBACK_FAST_TIMEOUT_MS = 25_000
 const MODEL_COOLDOWN_MS = 5 * 60 * 1000
 const GEMINI_DRAFT_FETCH_TIMEOUT_MS = 30_000
 const GEMINI_DRAFT_LAST_TIMEOUT_MS = 45_000
-const DRAFT_FALLBACK_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-4-hydrogen']
+const DRAFT_FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen']
 
 function supportsThinkingLevel(modelName: string): boolean {
   return (
