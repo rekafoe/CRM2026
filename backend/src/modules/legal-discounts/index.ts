@@ -5,6 +5,7 @@ export {
   calculateOrderLegalDiscounts,
   combineDiscountCandidates,
   extractItemPriceTypeKey,
+  findMatchingContractRule,
   findMatchingTier,
   findNextTier,
   resolvePeriodDateRanges,

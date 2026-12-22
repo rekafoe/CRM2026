@@ -5,13 +5,21 @@ import {
   sortTiers,
 } from './legalDiscountEngine';
 import {
+  ContractRuleKind,
+  ContractRuleScopeType,
+  LegalContractPriceRule,
   LegalCustomerGroup,
+  LegalDiscountAuditEntry,
   LegalDiscountGlobalSettings,
   LegalDiscountProfile,
   LegalDiscountProfileStatus,
   LegalDiscountScale,
   LegalDiscountScaleTier,
+  LegalPromoConditions,
+  LegalPromoRule,
   MarginGuardMode,
+  PromoRuleType,
+  PromoStackingMode,
   ScaleType,
   StackingMode,
   TurnoverBasis,
@@ -42,6 +50,30 @@ const VALID_PROFILE_STATUSES = new Set<LegalDiscountProfileStatus>([
   'active',
   'suspended',
   'expired',
+]);
+const VALID_SCOPE_TYPES = new Set<ContractRuleScopeType>([
+  'category',
+  'product',
+  'product_subtype',
+  'service',
+]);
+const VALID_RULE_KINDS = new Set<ContractRuleKind>([
+  'percent_discount',
+  'fixed_unit_price',
+  'price_type_override',
+  'exclude',
+]);
+const VALID_PROMO_RULE_TYPES = new Set<PromoRuleType>([
+  'prepayment',
+  'promo_period',
+  'item_volume',
+  'first_legal_order',
+]);
+const VALID_PROMO_STACKING_MODES = new Set<PromoStackingMode>([
+  'max',
+  'cascade',
+  'additive_on_top',
+  'exclusive',
 ]);
 
 export const DEFAULT_GLOBAL_SETTINGS: LegalDiscountGlobalSettings = {
@@ -208,6 +240,80 @@ function mapProfileRow(row: Record<string, unknown>): LegalDiscountProfile {
     createdBy: toNumOrNull(row.created_by),
     createdAt: String(row.created_at ?? ''),
     updatedAt: String(row.updated_at ?? ''),
+  };
+}
+
+function mapContractRuleRow(row: Record<string, unknown>): LegalContractPriceRule {
+  return {
+    id: Number(row.id),
+    profileId: Number(row.profile_id),
+    scopeType: String(row.scope_type) as ContractRuleScopeType,
+    scopeId: Number(row.scope_id),
+    subtypeKey: toStrOrNull(row.subtype_key),
+    ruleKind: String(row.rule_kind) as ContractRuleKind,
+    value: toNumOrNull(row.value),
+    priceTypeKey: toStrOrNull(row.price_type_key),
+    minQuantity: toNumOrNull(row.min_quantity),
+    maxQuantity: toNumOrNull(row.max_quantity),
+    stackable: toBool(row.stackable, false),
+    priority: Number(row.priority ?? 0),
+    isActive: toBool(row.is_active, true),
+    notes: toStrOrNull(row.notes),
+    createdAt: String(row.created_at ?? ''),
+    updatedAt: String(row.updated_at ?? ''),
+  };
+}
+
+function parsePromoConditions(raw: unknown): LegalPromoConditions {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    return raw as LegalPromoConditions;
+  }
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw || '{}');
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? (parsed as LegalPromoConditions)
+        : {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+function mapPromoRuleRow(row: Record<string, unknown>): LegalPromoRule {
+  return {
+    id: Number(row.id),
+    name: String(row.name ?? ''),
+    code: toStrOrNull(row.code),
+    ruleType: String(row.rule_type) as PromoRuleType,
+    discountPercent: Number(row.discount_percent ?? 0),
+    priority: Number(row.priority ?? 0),
+    stackingMode: String(row.stacking_mode ?? 'max') as PromoStackingMode,
+    conditions: parsePromoConditions(row.conditions_json),
+    validFrom: toStrOrNull(row.valid_from),
+    validTo: toStrOrNull(row.valid_to),
+    maxUses: toNumOrNull(row.max_uses),
+    usesCount: Number(row.uses_count ?? 0),
+    isActive: toBool(row.is_active, false),
+    notes: toStrOrNull(row.notes),
+    createdAt: String(row.created_at ?? ''),
+    updatedAt: String(row.updated_at ?? ''),
+  };
+}
+
+function mapAuditRow(row: Record<string, unknown>): LegalDiscountAuditEntry {
+  return {
+    id: Number(row.id),
+    entityType: String(row.entity_type ?? ''),
+    entityId: toNumOrNull(row.entity_id),
+    action: String(row.action ?? ''),
+    oldJson: toStrOrNull(row.old_json),
+    newJson: toStrOrNull(row.new_json),
+    userId: toNumOrNull(row.user_id),
+    userName: toStrOrNull(row.user_name),
+    reason: toStrOrNull(row.reason),
+    createdAt: String(row.created_at ?? ''),
   };
 }
 
@@ -1029,5 +1135,369 @@ export const LegalDiscountRepository = {
       currentRange,
       previousRange: shouldCheckPrev ? previousRange : null,
     };
+  },
+
+  // ===== Contract Price Rules (Phase 2) =====
+  async listContractRules(db: Database, profileId: number): Promise<LegalContractPriceRule[]> {
+    if (!(await dbTableExists(db, 'legal_contract_price_rules'))) return [];
+    const rows = await db.all<Array<Record<string, unknown>>>(
+      `SELECT * FROM legal_contract_price_rules
+       WHERE profile_id = ?
+       ORDER BY priority DESC, id DESC`,
+      profileId,
+    );
+    return (rows || []).map(mapContractRuleRow);
+  },
+
+  async getContractRuleById(db: Database, id: number): Promise<LegalContractPriceRule | null> {
+    if (!(await dbTableExists(db, 'legal_contract_price_rules'))) return null;
+    const row = await db.get<Record<string, unknown>>(
+      'SELECT * FROM legal_contract_price_rules WHERE id = ?',
+      id,
+    );
+    return row ? mapContractRuleRow(row) : null;
+  },
+
+  async createContractRule(
+    db: Database,
+    input: {
+      profileId: number;
+      scopeType: ContractRuleScopeType;
+      scopeId: number;
+      subtypeKey?: string | null;
+      ruleKind: ContractRuleKind;
+      value?: number | null;
+      priceTypeKey?: string | null;
+      minQuantity?: number | null;
+      maxQuantity?: number | null;
+      stackable?: boolean;
+      priority?: number;
+      isActive?: boolean;
+      notes?: string | null;
+    },
+  ): Promise<LegalContractPriceRule> {
+    if (!VALID_SCOPE_TYPES.has(input.scopeType)) throw new Error('Некорректный scopeType');
+    if (!VALID_RULE_KINDS.has(input.ruleKind)) throw new Error('Некорректный ruleKind');
+    const scopeId = Number(input.scopeId);
+    if (!Number.isInteger(scopeId) || scopeId <= 0) throw new Error('Некорректный scopeId');
+    const val = toNumOrNull(input.value);
+    if (input.ruleKind === 'percent_discount' && (val == null || val < 0 || val > 100)) {
+      throw new Error('Для percent_discount укажите value от 0 до 100');
+    }
+    if (input.ruleKind === 'fixed_unit_price' && (val == null || val < 0)) {
+      throw new Error('Для fixed_unit_price укажите value >= 0');
+    }
+    if (input.ruleKind === 'price_type_override' && !toStrOrNull(input.priceTypeKey)) {
+      throw new Error('Для price_type_override укажите priceTypeKey');
+    }
+
+    const res = await db.run(
+      `INSERT INTO legal_contract_price_rules (
+        profile_id, scope_type, scope_id, subtype_key, rule_kind, value, price_type_key,
+        min_quantity, max_quantity, stackable, priority, is_active, notes, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`,
+      input.profileId,
+      input.scopeType,
+      scopeId,
+      toStrOrNull(input.subtypeKey),
+      input.ruleKind,
+      val,
+      toStrOrNull(input.priceTypeKey),
+      toNumOrNull(input.minQuantity),
+      toNumOrNull(input.maxQuantity),
+      input.stackable ? 1 : 0,
+      Number(input.priority ?? 0) || 0,
+      input.isActive === false ? 0 : 1,
+      toStrOrNull(input.notes),
+    );
+    const created = await this.getContractRuleById(db, Number(res.lastID));
+    if (!created) throw new Error('Не удалось создать правило договора');
+    return created;
+  },
+
+  async updateContractRule(
+    db: Database,
+    id: number,
+    input: Partial<{
+      scopeType: ContractRuleScopeType;
+      scopeId: number;
+      subtypeKey: string | null;
+      ruleKind: ContractRuleKind;
+      value: number | null;
+      priceTypeKey: string | null;
+      minQuantity: number | null;
+      maxQuantity: number | null;
+      stackable: boolean;
+      priority: number;
+      isActive: boolean;
+      notes: string | null;
+    }>,
+  ): Promise<LegalContractPriceRule | null> {
+    const existing = await this.getContractRuleById(db, id);
+    if (!existing) return null;
+    const scopeType = input.scopeType ?? existing.scopeType;
+    const ruleKind = input.ruleKind ?? existing.ruleKind;
+    if (!VALID_SCOPE_TYPES.has(scopeType)) throw new Error('Некорректный scopeType');
+    if (!VALID_RULE_KINDS.has(ruleKind)) throw new Error('Некорректный ruleKind');
+    const value = input.value !== undefined ? toNumOrNull(input.value) : existing.value;
+    const priceTypeKey =
+      input.priceTypeKey !== undefined ? toStrOrNull(input.priceTypeKey) : existing.priceTypeKey;
+
+    await db.run(
+      `UPDATE legal_contract_price_rules
+       SET scope_type = ?, scope_id = ?, subtype_key = ?, rule_kind = ?, value = ?, price_type_key = ?,
+           min_quantity = ?, max_quantity = ?, stackable = ?, priority = ?, is_active = ?, notes = ?,
+           updated_at = datetime('now')
+       WHERE id = ?`,
+      scopeType,
+      input.scopeId !== undefined ? Number(input.scopeId) : existing.scopeId,
+      input.subtypeKey !== undefined ? toStrOrNull(input.subtypeKey) : existing.subtypeKey,
+      ruleKind,
+      value,
+      priceTypeKey,
+      input.minQuantity !== undefined ? toNumOrNull(input.minQuantity) : existing.minQuantity,
+      input.maxQuantity !== undefined ? toNumOrNull(input.maxQuantity) : existing.maxQuantity,
+      input.stackable !== undefined ? (input.stackable ? 1 : 0) : existing.stackable ? 1 : 0,
+      input.priority !== undefined ? Number(input.priority) || 0 : existing.priority,
+      input.isActive !== undefined ? (input.isActive ? 1 : 0) : existing.isActive ? 1 : 0,
+      input.notes !== undefined ? toStrOrNull(input.notes) : existing.notes,
+      id,
+    );
+    return this.getContractRuleById(db, id);
+  },
+
+  async deleteContractRule(db: Database, id: number): Promise<boolean> {
+    if (!(await dbTableExists(db, 'legal_contract_price_rules'))) return false;
+    const res = await db.run('DELETE FROM legal_contract_price_rules WHERE id = ?', id);
+    return Number(res.changes || 0) > 0;
+  },
+
+  // ===== Promo Rules (Phase 2) =====
+  async listPromoRules(
+    db: Database,
+    filter?: { activeOnly?: boolean; ruleType?: PromoRuleType },
+  ): Promise<LegalPromoRule[]> {
+    if (!(await dbTableExists(db, 'legal_promo_rules'))) return [];
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (filter?.activeOnly) where.push('is_active = 1');
+    if (filter?.ruleType) {
+      where.push('rule_type = ?');
+      params.push(filter.ruleType);
+    }
+    const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+    const rows = await db.all<Array<Record<string, unknown>>>(
+      `SELECT * FROM legal_promo_rules ${whereSql} ORDER BY priority DESC, id DESC`,
+      params,
+    );
+    return (rows || []).map(mapPromoRuleRow);
+  },
+
+  async getPromoRuleById(db: Database, id: number): Promise<LegalPromoRule | null> {
+    if (!(await dbTableExists(db, 'legal_promo_rules'))) return null;
+    const row = await db.get<Record<string, unknown>>(
+      'SELECT * FROM legal_promo_rules WHERE id = ?',
+      id,
+    );
+    return row ? mapPromoRuleRow(row) : null;
+  },
+
+  async createPromoRule(
+    db: Database,
+    input: {
+      name: string;
+      code?: string | null;
+      ruleType: PromoRuleType;
+      discountPercent: number;
+      priority?: number;
+      stackingMode?: PromoStackingMode;
+      conditions?: LegalPromoConditions;
+      validFrom?: string | null;
+      validTo?: string | null;
+      maxUses?: number | null;
+      isActive?: boolean;
+      notes?: string | null;
+    },
+  ): Promise<LegalPromoRule> {
+    const name = String(input.name ?? '').trim();
+    if (!name) throw new Error('Название акции обязательно');
+    if (!VALID_PROMO_RULE_TYPES.has(input.ruleType)) throw new Error('Некорректный ruleType');
+    const stackingMode = input.stackingMode ?? 'max';
+    if (!VALID_PROMO_STACKING_MODES.has(stackingMode)) throw new Error('Некорректный stackingMode');
+    const pct = Number(input.discountPercent);
+    if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+      throw new Error('discountPercent должен быть от 0 до 100');
+    }
+
+    const res = await db.run(
+      `INSERT INTO legal_promo_rules (
+        name, code, rule_type, discount_percent, priority, stacking_mode,
+        conditions_json, valid_from, valid_to, max_uses, uses_count, is_active, notes,
+        created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, datetime('now'), datetime('now'))`,
+      name,
+      toStrOrNull(input.code),
+      input.ruleType,
+      round2(pct),
+      Number(input.priority ?? 0) || 0,
+      stackingMode,
+      JSON.stringify(input.conditions ?? {}),
+      toStrOrNull(input.validFrom),
+      toStrOrNull(input.validTo),
+      toNumOrNull(input.maxUses),
+      input.isActive ? 1 : 0,
+      toStrOrNull(input.notes),
+    );
+    const created = await this.getPromoRuleById(db, Number(res.lastID));
+    if (!created) throw new Error('Не удалось создать акционное правило');
+    return created;
+  },
+
+  async updatePromoRule(
+    db: Database,
+    id: number,
+    input: Partial<{
+      name: string;
+      code: string | null;
+      ruleType: PromoRuleType;
+      discountPercent: number;
+      priority: number;
+      stackingMode: PromoStackingMode;
+      conditions: LegalPromoConditions;
+      validFrom: string | null;
+      validTo: string | null;
+      maxUses: number | null;
+      isActive: boolean;
+      notes: string | null;
+    }>,
+  ): Promise<LegalPromoRule | null> {
+    const existing = await this.getPromoRuleById(db, id);
+    if (!existing) return null;
+    const ruleType = input.ruleType ?? existing.ruleType;
+    const stackingMode = input.stackingMode ?? existing.stackingMode;
+    if (!VALID_PROMO_RULE_TYPES.has(ruleType)) throw new Error('Некорректный ruleType');
+    if (!VALID_PROMO_STACKING_MODES.has(stackingMode)) throw new Error('Некорректный stackingMode');
+    const name = input.name !== undefined ? String(input.name).trim() : existing.name;
+    if (!name) throw new Error('Название акции обязательно');
+    const pct = input.discountPercent !== undefined ? Number(input.discountPercent) : existing.discountPercent;
+    if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+      throw new Error('discountPercent должен быть от 0 до 100');
+    }
+
+    await db.run(
+      `UPDATE legal_promo_rules
+       SET name = ?, code = ?, rule_type = ?, discount_percent = ?, priority = ?, stacking_mode = ?,
+           conditions_json = ?, valid_from = ?, valid_to = ?, max_uses = ?, is_active = ?, notes = ?,
+           updated_at = datetime('now')
+       WHERE id = ?`,
+      name,
+      input.code !== undefined ? toStrOrNull(input.code) : existing.code,
+      ruleType,
+      round2(pct),
+      input.priority !== undefined ? Number(input.priority) || 0 : existing.priority,
+      stackingMode,
+      JSON.stringify(input.conditions !== undefined ? input.conditions : existing.conditions),
+      input.validFrom !== undefined ? toStrOrNull(input.validFrom) : existing.validFrom,
+      input.validTo !== undefined ? toStrOrNull(input.validTo) : existing.validTo,
+      input.maxUses !== undefined ? toNumOrNull(input.maxUses) : existing.maxUses,
+      input.isActive !== undefined ? (input.isActive ? 1 : 0) : existing.isActive ? 1 : 0,
+      input.notes !== undefined ? toStrOrNull(input.notes) : existing.notes,
+      id,
+    );
+    return this.getPromoRuleById(db, id);
+  },
+
+  async deletePromoRule(db: Database, id: number): Promise<boolean> {
+    if (!(await dbTableExists(db, 'legal_promo_rules'))) return false;
+    const res = await db.run('DELETE FROM legal_promo_rules WHERE id = ?', id);
+    return Number(res.changes || 0) > 0;
+  },
+
+  // ===== First Legal Order Helper =====
+  async isFirstLegalOrderForCustomer(
+    db: Database,
+    customerId: number,
+    excludeOrderId?: number | null,
+  ): Promise<boolean> {
+    const orderCols = await dbTableColumns(db, 'orders');
+    const where: string[] = ['customer_id = ?'];
+    const params: unknown[] = [customerId];
+    if (excludeOrderId != null && excludeOrderId > 0) {
+      where.push('id != ?');
+      params.push(excludeOrderId);
+    }
+    if (orderCols.has('is_cancelled')) where.push('COALESCE(is_cancelled, 0) = 0');
+    if (orderCols.has('is_internal')) where.push('COALESCE(is_internal, 0) = 0');
+    if (orderCols.has('status')) where.push('status != 0');
+
+    const row = await db.get<{ cnt: number }>(
+      `SELECT COUNT(*) AS cnt FROM orders WHERE ${where.join(' AND ')}`,
+      params,
+    );
+    return Number(row?.cnt || 0) === 0;
+  },
+
+  // ===== Audit Log (Phase 2) =====
+  async logAudit(
+    db: Database,
+    entry: {
+      entityType: string;
+      entityId?: number | null;
+      action: string;
+      oldValue?: unknown;
+      newValue?: unknown;
+      userId?: number | null;
+      reason?: string | null;
+    },
+  ): Promise<void> {
+    if (!(await dbTableExists(db, 'legal_discount_audit_log'))) return;
+    await db.run(
+      `INSERT INTO legal_discount_audit_log (
+        entity_type, entity_id, action, old_json, new_json, user_id, reason, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))`,
+      entry.entityType,
+      entry.entityId ?? null,
+      entry.action,
+      entry.oldValue !== undefined ? JSON.stringify(entry.oldValue) : null,
+      entry.newValue !== undefined ? JSON.stringify(entry.newValue) : null,
+      entry.userId ?? null,
+      toStrOrNull(entry.reason),
+    );
+  },
+
+  async listAuditLog(
+    db: Database,
+    filter?: { entityType?: string; entityId?: number; limit?: number },
+  ): Promise<LegalDiscountAuditEntry[]> {
+    if (!(await dbTableExists(db, 'legal_discount_audit_log'))) return [];
+    const where: string[] = [];
+    const params: unknown[] = [];
+    if (filter?.entityType) {
+      where.push('a.entity_type = ?');
+      params.push(filter.entityType);
+    }
+    if (filter?.entityId != null) {
+      where.push('a.entity_id = ?');
+      params.push(filter.entityId);
+    }
+    const whereSql = where.length > 0 ? `WHERE ${where.join(' AND ')}` : '';
+    const limit = Math.max(1, Math.min(500, Number(filter?.limit ?? 100) || 100));
+    const hasUsers = await dbTableExists(db, 'users');
+    const rows = await db.all<Array<Record<string, unknown>>>(
+      hasUsers
+        ? `SELECT a.*, u.name AS user_name
+           FROM legal_discount_audit_log a
+           LEFT JOIN users u ON u.id = a.user_id
+           ${whereSql}
+           ORDER BY a.id DESC
+           LIMIT ?`
+        : `SELECT a.*, NULL AS user_name
+           FROM legal_discount_audit_log a
+           ${whereSql}
+           ORDER BY a.id DESC
+           LIMIT ?`,
+      [...params, limit],
+    );
+    return (rows || []).map(mapAuditRow);
   },
 };

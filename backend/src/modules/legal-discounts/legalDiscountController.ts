@@ -3,7 +3,7 @@ import { getDb } from '../../config/database';
 import { AuthenticatedRequest } from '../../middleware/auth';
 import { LegalDiscountRepository } from './legalDiscountRepository';
 import { LegalDiscountOrderService } from './legalDiscountOrderService';
-import { LegalDiscountProfileStatus, ScaleType } from './types';
+import { LegalDiscountProfileStatus, PromoRuleType, ScaleType } from './types';
 
 function requireAdmin(req: Request, res: Response): boolean {
   const user = (req as AuthenticatedRequest).user;
@@ -40,7 +40,17 @@ export class LegalDiscountController {
     if (!requireAdmin(req, res)) return;
     try {
       const db = await getDb();
+      const authUser = (req as AuthenticatedRequest).user;
+      const prev = await LegalDiscountRepository.getGlobalSettings(db);
       const updated = await LegalDiscountRepository.updateGlobalSettings(db, req.body || {});
+      await LegalDiscountRepository.logAudit(db, {
+        entityType: 'settings',
+        entityId: null,
+        action: 'update',
+        oldValue: prev,
+        newValue: updated,
+        userId: authUser?.id ?? null,
+      });
       res.json(updated);
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
@@ -58,7 +68,15 @@ export class LegalDiscountController {
     if (!requireAdminOrManager(req, res)) return;
     try {
       const db = await getDb();
+      const authUser = (req as AuthenticatedRequest).user;
       const created = await LegalDiscountRepository.createGroup(db, req.body || {});
+      await LegalDiscountRepository.logAudit(db, {
+        entityType: 'group',
+        entityId: created.id,
+        action: 'create',
+        newValue: created,
+        userId: authUser?.id ?? null,
+      });
       res.status(201).json(created);
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
@@ -74,11 +92,21 @@ export class LegalDiscountController {
     }
     try {
       const db = await getDb();
+      const authUser = (req as AuthenticatedRequest).user;
+      const prev = await LegalDiscountRepository.getGroupById(db, id);
       const updated = await LegalDiscountRepository.updateGroup(db, id, req.body || {});
       if (!updated) {
         res.status(404).json({ error: 'Группа не найдена' });
         return;
       }
+      await LegalDiscountRepository.logAudit(db, {
+        entityType: 'group',
+        entityId: id,
+        action: 'update',
+        oldValue: prev,
+        newValue: updated,
+        userId: authUser?.id ?? null,
+      });
       res.json(updated);
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
@@ -93,11 +121,20 @@ export class LegalDiscountController {
       return;
     }
     const db = await getDb();
+    const authUser = (req as AuthenticatedRequest).user;
+    const prev = await LegalDiscountRepository.getGroupById(db, id);
     const deleted = await LegalDiscountRepository.deleteGroup(db, id);
     if (!deleted) {
       res.status(404).json({ error: 'Группа не найдена' });
       return;
     }
+    await LegalDiscountRepository.logAudit(db, {
+      entityType: 'group',
+      entityId: id,
+      action: 'delete',
+      oldValue: prev,
+      userId: authUser?.id ?? null,
+    });
     res.status(204).end();
   }
 
@@ -116,7 +153,15 @@ export class LegalDiscountController {
     if (!requireAdmin(req, res)) return;
     try {
       const db = await getDb();
+      const authUser = (req as AuthenticatedRequest).user;
       const created = await LegalDiscountRepository.createScale(db, req.body || {});
+      await LegalDiscountRepository.logAudit(db, {
+        entityType: 'scale',
+        entityId: created.id,
+        action: 'create',
+        newValue: created,
+        userId: authUser?.id ?? null,
+      });
       res.status(201).json(created);
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
@@ -132,11 +177,21 @@ export class LegalDiscountController {
     }
     try {
       const db = await getDb();
+      const authUser = (req as AuthenticatedRequest).user;
+      const prev = await LegalDiscountRepository.getScaleById(db, id);
       const updated = await LegalDiscountRepository.updateScale(db, id, req.body || {});
       if (!updated) {
         res.status(404).json({ error: 'Шкала не найдена' });
         return;
       }
+      await LegalDiscountRepository.logAudit(db, {
+        entityType: 'scale',
+        entityId: id,
+        action: 'update',
+        oldValue: prev,
+        newValue: updated,
+        userId: authUser?.id ?? null,
+      });
       res.json(updated);
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
@@ -151,11 +206,20 @@ export class LegalDiscountController {
       return;
     }
     const db = await getDb();
+    const authUser = (req as AuthenticatedRequest).user;
+    const prev = await LegalDiscountRepository.getScaleById(db, id);
     const deleted = await LegalDiscountRepository.deleteScale(db, id);
     if (!deleted) {
       res.status(404).json({ error: 'Шкала не найдена' });
       return;
     }
+    await LegalDiscountRepository.logAudit(db, {
+      entityType: 'scale',
+      entityId: id,
+      action: 'delete',
+      oldValue: prev,
+      userId: authUser?.id ?? null,
+    });
     res.status(204).end();
   }
 
@@ -184,6 +248,13 @@ export class LegalDiscountController {
         ...(req.body || {}),
         createdBy: authUser?.id ?? null,
       });
+      await LegalDiscountRepository.logAudit(db, {
+        entityType: 'profile',
+        entityId: created.id,
+        action: 'create',
+        newValue: created,
+        userId: authUser?.id ?? null,
+      });
       res.status(201).json(created);
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
@@ -199,11 +270,21 @@ export class LegalDiscountController {
     }
     try {
       const db = await getDb();
+      const authUser = (req as AuthenticatedRequest).user;
+      const prev = await LegalDiscountRepository.getProfileById(db, id);
       const updated = await LegalDiscountRepository.updateProfile(db, id, req.body || {});
       if (!updated) {
         res.status(404).json({ error: 'Профиль не найден' });
         return;
       }
+      await LegalDiscountRepository.logAudit(db, {
+        entityType: 'profile',
+        entityId: id,
+        action: 'update',
+        oldValue: prev,
+        newValue: updated,
+        userId: authUser?.id ?? null,
+      });
       res.json(updated);
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
@@ -218,12 +299,214 @@ export class LegalDiscountController {
       return;
     }
     const db = await getDb();
+    const authUser = (req as AuthenticatedRequest).user;
+    const prev = await LegalDiscountRepository.getProfileById(db, id);
     const deleted = await LegalDiscountRepository.deleteProfile(db, id);
     if (!deleted) {
       res.status(404).json({ error: 'Профиль не найден' });
       return;
     }
+    await LegalDiscountRepository.logAudit(db, {
+      entityType: 'profile',
+      entityId: id,
+      action: 'delete',
+      oldValue: prev,
+      userId: authUser?.id ?? null,
+    });
     res.status(204).end();
+  }
+
+  // ===== Contract Price Rules (Phase 2) =====
+  static async listContractRules(req: Request, res: Response) {
+    const profileId = parseId(req.params.profileId);
+    if (!profileId) {
+      res.status(400).json({ error: 'Некорректный ID профиля' });
+      return;
+    }
+    const db = await getDb();
+    const rules = await LegalDiscountRepository.listContractRules(db, profileId);
+    res.json(rules);
+  }
+
+  static async createContractRule(req: Request, res: Response) {
+    if (!requireAdminOrManager(req, res)) return;
+    const profileId = parseId(req.params.profileId);
+    if (!profileId) {
+      res.status(400).json({ error: 'Некорректный ID профиля' });
+      return;
+    }
+    try {
+      const db = await getDb();
+      const authUser = (req as AuthenticatedRequest).user;
+      const created = await LegalDiscountRepository.createContractRule(db, {
+        ...(req.body || {}),
+        profileId,
+      });
+      await LegalDiscountRepository.logAudit(db, {
+        entityType: 'contract_rule',
+        entityId: created.id,
+        action: 'create',
+        newValue: created,
+        userId: authUser?.id ?? null,
+      });
+      res.status(201).json(created);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  }
+
+  static async updateContractRule(req: Request, res: Response) {
+    if (!requireAdminOrManager(req, res)) return;
+    const id = parseId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Некорректный ID правила' });
+      return;
+    }
+    try {
+      const db = await getDb();
+      const authUser = (req as AuthenticatedRequest).user;
+      const prev = await LegalDiscountRepository.getContractRuleById(db, id);
+      const updated = await LegalDiscountRepository.updateContractRule(db, id, req.body || {});
+      if (!updated) {
+        res.status(404).json({ error: 'Правило не найдено' });
+        return;
+      }
+      await LegalDiscountRepository.logAudit(db, {
+        entityType: 'contract_rule',
+        entityId: id,
+        action: 'update',
+        oldValue: prev,
+        newValue: updated,
+        userId: authUser?.id ?? null,
+      });
+      res.json(updated);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  }
+
+  static async deleteContractRule(req: Request, res: Response) {
+    if (!requireAdminOrManager(req, res)) return;
+    const id = parseId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Некорректный ID правила' });
+      return;
+    }
+    const db = await getDb();
+    const authUser = (req as AuthenticatedRequest).user;
+    const prev = await LegalDiscountRepository.getContractRuleById(db, id);
+    const deleted = await LegalDiscountRepository.deleteContractRule(db, id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Правило не найдено' });
+      return;
+    }
+    await LegalDiscountRepository.logAudit(db, {
+      entityType: 'contract_rule',
+      entityId: id,
+      action: 'delete',
+      oldValue: prev,
+      userId: authUser?.id ?? null,
+    });
+    res.status(204).end();
+  }
+
+  // ===== Promo Rules (Phase 2) =====
+  static async listPromoRules(req: Request, res: Response) {
+    const db = await getDb();
+    const activeOnly = req.query.activeOnly === 'true' || req.query.activeOnly === '1';
+    const ruleType =
+      typeof req.query.ruleType === 'string' && req.query.ruleType.trim()
+        ? (req.query.ruleType.trim() as PromoRuleType)
+        : undefined;
+    const rules = await LegalDiscountRepository.listPromoRules(db, { activeOnly, ruleType });
+    res.json(rules);
+  }
+
+  static async createPromoRule(req: Request, res: Response) {
+    if (!requireAdmin(req, res)) return;
+    try {
+      const db = await getDb();
+      const authUser = (req as AuthenticatedRequest).user;
+      const created = await LegalDiscountRepository.createPromoRule(db, req.body || {});
+      await LegalDiscountRepository.logAudit(db, {
+        entityType: 'promo_rule',
+        entityId: created.id,
+        action: 'create',
+        newValue: created,
+        userId: authUser?.id ?? null,
+      });
+      res.status(201).json(created);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  }
+
+  static async updatePromoRule(req: Request, res: Response) {
+    if (!requireAdmin(req, res)) return;
+    const id = parseId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Некорректный ID акции' });
+      return;
+    }
+    try {
+      const db = await getDb();
+      const authUser = (req as AuthenticatedRequest).user;
+      const prev = await LegalDiscountRepository.getPromoRuleById(db, id);
+      const updated = await LegalDiscountRepository.updatePromoRule(db, id, req.body || {});
+      if (!updated) {
+        res.status(404).json({ error: 'Акция не найдена' });
+        return;
+      }
+      await LegalDiscountRepository.logAudit(db, {
+        entityType: 'promo_rule',
+        entityId: id,
+        action: 'update',
+        oldValue: prev,
+        newValue: updated,
+        userId: authUser?.id ?? null,
+      });
+      res.json(updated);
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  }
+
+  static async deletePromoRule(req: Request, res: Response) {
+    if (!requireAdmin(req, res)) return;
+    const id = parseId(req.params.id);
+    if (!id) {
+      res.status(400).json({ error: 'Некорректный ID акции' });
+      return;
+    }
+    const db = await getDb();
+    const authUser = (req as AuthenticatedRequest).user;
+    const prev = await LegalDiscountRepository.getPromoRuleById(db, id);
+    const deleted = await LegalDiscountRepository.deletePromoRule(db, id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Акция не найдена' });
+      return;
+    }
+    await LegalDiscountRepository.logAudit(db, {
+      entityType: 'promo_rule',
+      entityId: id,
+      action: 'delete',
+      oldValue: prev,
+      userId: authUser?.id ?? null,
+    });
+    res.status(204).end();
+  }
+
+  // ===== Audit Log (Phase 2) =====
+  static async listAuditLog(req: Request, res: Response) {
+    const db = await getDb();
+    const entityType =
+      typeof req.query.entityType === 'string' && req.query.entityType.trim()
+        ? req.query.entityType.trim()
+        : undefined;
+    const entityId = req.query.entityId ? parseId(String(req.query.entityId)) ?? undefined : undefined;
+    const limit = req.query.limit ? Number(req.query.limit) : 100;
+    const entries = await LegalDiscountRepository.listAuditLog(db, { entityType, entityId, limit });
+    res.json(entries);
   }
 
   // ===== Order Preview =====

@@ -18,6 +18,73 @@ export type TurnoverBasis =
 export type LegalDiscountProfileStatus = 'draft' | 'active' | 'suspended' | 'expired';
 export type OrderDiscountSource = 'none' | 'auto_legal' | 'manual' | 'approved_override';
 
+export type ContractRuleScopeType = 'category' | 'product' | 'product_subtype' | 'service';
+export type ContractRuleKind = 'percent_discount' | 'fixed_unit_price' | 'price_type_override' | 'exclude';
+export type PromoRuleType = 'prepayment' | 'promo_period' | 'item_volume' | 'first_legal_order';
+export type PromoStackingMode = 'max' | 'cascade' | 'additive_on_top' | 'exclusive';
+
+export interface LegalContractPriceRule {
+  id: number;
+  profileId: number;
+  scopeType: ContractRuleScopeType;
+  scopeId: number;
+  subtypeKey: string | null;
+  ruleKind: ContractRuleKind;
+  value: number | null;
+  priceTypeKey: string | null;
+  minQuantity: number | null;
+  maxQuantity: number | null;
+  stackable: boolean;
+  priority: number;
+  isActive: boolean;
+  notes: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LegalPromoConditions {
+  minPrepaymentPercent?: number;
+  minOrderSubtotal?: number;
+  minQuantity?: number;
+  minItemSubtotal?: number;
+  productIds?: number[];
+  categoryIds?: number[];
+  customerIds?: number[];
+  legalGroupIds?: number[];
+}
+
+export interface LegalPromoRule {
+  id: number;
+  name: string;
+  code: string | null;
+  ruleType: PromoRuleType;
+  discountPercent: number;
+  priority: number;
+  stackingMode: PromoStackingMode;
+  conditions: LegalPromoConditions;
+  validFrom: string | null;
+  validTo: string | null;
+  maxUses: number | null;
+  usesCount: number;
+  isActive: boolean;
+  notes: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LegalDiscountAuditEntry {
+  id: number;
+  entityType: string;
+  entityId: number | null;
+  action: string;
+  oldJson: string | null;
+  newJson: string | null;
+  userId: number | null;
+  userName?: string | null;
+  reason: string | null;
+  createdAt: string;
+}
+
 export interface LegalCustomerGroup {
   id: number;
   name: string;
@@ -113,7 +180,12 @@ export type ItemDiscountReason =
   | 'excluded_urgent'
   | 'policy_forbidden'
   | 'best_of_kept_price_type'
-  | 'best_of_legal_discount_won';
+  | 'best_of_legal_discount_won'
+  | 'contract_rule_excluded'
+  | 'contract_fixed_price'
+  | 'contract_price_type_override'
+  | 'contract_rule_percent'
+  | 'item_volume_promo';
 
 export interface ItemLegalDiscountMeta {
   applied: boolean;
@@ -130,10 +202,12 @@ export interface ItemLegalDiscountMeta {
   marginClamped: boolean;
   marginWarning: boolean;
   requiresApproval: boolean;
+  contractRuleId?: number | null;
+  promoRuleIds?: number[];
 }
 
 export interface DiscountCandidate {
-  kind: 'profile_base' | 'order_amount_scale' | 'cumulative_turnover_scale';
+  kind: 'profile_base' | 'order_amount_scale' | 'cumulative_turnover_scale' | 'promo_rule';
   label: string;
   percent: number;
   applied: boolean;
@@ -186,6 +260,16 @@ export interface EngineOrderItemInput {
   baseUnitPrice: number;
   params: Record<string, unknown>;
   directCost: number | null;
+  productId?: number | null;
+  categoryId?: number | null;
+  subtypeKey?: string | null;
+  serviceId?: number | null;
+}
+
+export interface OrderDiscountContext {
+  isPaid?: boolean;
+  prepaymentPercent?: number;
+  isFirstLegalOrder?: boolean;
 }
 
 export interface CalculateOrderDiscountsInput {
@@ -199,6 +283,9 @@ export interface CalculateOrderDiscountsInput {
   priceTypesByKey: Map<string, EnginePriceTypeInfo>;
   settings: LegalDiscountGlobalSettings;
   referenceDate?: Date;
+  contractRules?: LegalContractPriceRule[];
+  promoRules?: LegalPromoRule[];
+  orderContext?: OrderDiscountContext;
 }
 
 export interface RecalculateOrderDiscountResult {
@@ -219,4 +306,5 @@ export interface CustomerLegalDiscountSummary {
   currentTurnoverTier: LegalDiscountScaleTier | null;
   nextTurnoverTier: LegalDiscountScaleTier | null;
   amountToNextTier: number | null;
+  contractRules?: LegalContractPriceRule[];
 }

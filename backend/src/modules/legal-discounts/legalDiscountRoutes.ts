@@ -23,6 +23,18 @@ router.post('/profiles', asyncHandler(LegalDiscountController.createProfile));
 router.put('/profiles/:id', asyncHandler(LegalDiscountController.updateProfile));
 router.delete('/profiles/:id', asyncHandler(LegalDiscountController.deleteProfile));
 
+router.get('/profiles/:profileId/rules', asyncHandler(LegalDiscountController.listContractRules));
+router.post('/profiles/:profileId/rules', asyncHandler(LegalDiscountController.createContractRule));
+router.put('/rules/:id', asyncHandler(LegalDiscountController.updateContractRule));
+router.delete('/rules/:id', asyncHandler(LegalDiscountController.deleteContractRule));
+
+router.get('/promo-rules', asyncHandler(LegalDiscountController.listPromoRules));
+router.post('/promo-rules', asyncHandler(LegalDiscountController.createPromoRule));
+router.put('/promo-rules/:id', asyncHandler(LegalDiscountController.updatePromoRule));
+router.delete('/promo-rules/:id', asyncHandler(LegalDiscountController.deletePromoRule));
+
+router.get('/audit', asyncHandler(LegalDiscountController.listAuditLog));
+
 router.get('/orders/:orderId/preview', asyncHandler(LegalDiscountController.previewOrderDiscount));
 
 export default router;

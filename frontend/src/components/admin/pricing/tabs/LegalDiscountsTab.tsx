@@ -5,25 +5,35 @@ import {
   createLegalCustomerGroup,
   createLegalDiscountProfile,
   createLegalDiscountScale,
+  createLegalPromoRule,
   deleteLegalCustomerGroup,
   deleteLegalDiscountProfile,
   deleteLegalDiscountScale,
+  deleteLegalPromoRule,
   getLegalCustomerGroups,
+  getLegalDiscountAuditLog,
   getLegalDiscountProfiles,
   getLegalDiscountScales,
   getLegalDiscountSettings,
+  getLegalPromoRules,
   updateLegalCustomerGroup,
   updateLegalDiscountProfile,
   updateLegalDiscountScale,
   updateLegalDiscountSettings,
+  updateLegalPromoRule,
   type LegalDiscountScalePayload,
+  type LegalPromoRulePayload,
 } from '../../../../services/legalDiscountsApi';
 import type {
   LegalCustomerGroup,
+  LegalDiscountAuditEntry,
   LegalDiscountGlobalSettings,
   LegalDiscountProfile,
   LegalDiscountScale,
+  LegalPromoRule,
   MarginGuardMode,
+  PromoRuleType,
+  PromoStackingMode,
   ScaleType,
   StackingMode,
   TurnoverBasis,
@@ -38,7 +48,95 @@ interface LegalDiscountsTabProps {
   onSuccess: (msg: string) => void;
 }
 
-type SubTab = 'settings' | 'scales' | 'groups';
+type SubTab = 'settings' | 'scales' | 'groups' | 'promos' | 'audit';
+
+const PROMO_TYPE_LABELS: Record<PromoRuleType, string> = {
+  prepayment: 'Предоплата',
+  promo_period: 'Акционный период',
+  item_volume: 'Объём позиции',
+  first_legal_order: 'Первый заказ юрлица',
+};
+
+const PROMO_STACK_LABELS: Record<PromoStackingMode, string> = {
+  max: 'Максимальная',
+  cascade: 'Каскадная',
+  additive_on_top: 'Плюс поверх (+)',
+  exclusive: 'Эксклюзив',
+};
+
+const AUDIT_ENTITY_LABELS: Record<string, string> = {
+  settings: 'Настройки',
+  group: 'Группа',
+  scale: 'Шкала',
+  profile: 'Договор',
+  contract_rule: 'Спецправило',
+  promo_rule: 'Акция',
+  order_discount_lock: 'Замок заказа',
+};
+
+interface PromoFormState {
+  id: number | null;
+  name: string;
+  code: string;
+  ruleType: PromoRuleType;
+  discountPercent: string;
+  stackingMode: PromoStackingMode;
+  minPrepaymentPercent: string;
+  minOrderSubtotal: string;
+  minQuantity: string;
+  minItemSubtotal: string;
+  validFrom: string;
+  validTo: string;
+  maxUses: string;
+  priority: string;
+  isActive: boolean;
+  notes: string;
+}
+
+function emptyPromoForm(): PromoFormState {
+  return {
+    id: null,
+    name: '',
+    code: '',
+    ruleType: 'prepayment',
+    discountPercent: '5',
+    stackingMode: 'additive_on_top',
+    minPrepaymentPercent: '100',
+    minOrderSubtotal: '',
+    minQuantity: '',
+    minItemSubtotal: '',
+    validFrom: '',
+    validTo: '',
+    maxUses: '',
+    priority: '0',
+    isActive: true,
+    notes: '',
+  };
+}
+
+function promoToForm(p: LegalPromoRule): PromoFormState {
+  return {
+    id: p.id,
+    name: p.name,
+    code: p.code ?? '',
+    ruleType: p.ruleType,
+    discountPercent: String(p.discountPercent),
+    stackingMode: p.stackingMode,
+    minPrepaymentPercent:
+      p.conditions?.minPrepaymentPercent != null ? String(p.conditions.minPrepaymentPercent) : '',
+    minOrderSubtotal:
+      p.conditions?.minOrderSubtotal != null ? String(p.conditions.minOrderSubtotal) : '',
+    minQuantity: p.conditions?.minQuantity != null ? String(p.conditions.minQuantity) : '',
+    minItemSubtotal:
+      p.conditions?.minItemSubtotal != null ? String(p.conditions.minItemSubtotal) : '',
+    validFrom: p.validFrom ? p.validFrom.slice(0, 10) : '',
+    validTo: p.validTo ? p.validTo.slice(0, 10) : '',
+    maxUses: p.maxUses != null ? String(p.maxUses) : '',
+    priority: String(p.priority ?? 0),
+    isActive: p.isActive,
+    notes: p.notes ?? '',
+  };
+}
 
 const STACKING_LABELS: Record<StackingMode, string> = {
   max: 'Максимальная (по умолчанию)',
@@ -149,6 +247,10 @@ export const LegalDiscountsTab: React.FC<LegalDiscountsTabProps> = ({
   const [scales, setScales] = useState<LegalDiscountScale[]>([]);
   const [groups, setGroups] = useState<LegalCustomerGroup[]>([]);
   const [groupProfiles, setGroupProfiles] = useState<LegalDiscountProfile[]>([]);
+  const [promos, setPromos] = useState<LegalPromoRule[]>([]);
+  const [auditEntries, setAuditEntries] = useState<LegalDiscountAuditEntry[]>([]);
+  const [auditFilter, setAuditFilter] = useState('');
+  const [promoForm, setPromoForm] = useState<PromoFormState | null>(null);
 
   const [scaleForm, setScaleForm] = useState<ScaleFormState | null>(null);
   const [groupForm, setGroupForm] = useState<{
@@ -170,16 +272,20 @@ export const LegalDiscountsTab: React.FC<LegalDiscountsTabProps> = ({
     try {
       setLoading(true);
       onError(null);
-      const [settingsRes, scalesRes, groupsRes, profilesRes] = await Promise.all([
+      const [settingsRes, scalesRes, groupsRes, profilesRes, promosRes, auditRes] = await Promise.all([
         getLegalDiscountSettings(),
         getLegalDiscountScales(),
         getLegalCustomerGroups(),
         getLegalDiscountProfiles(),
+        getLegalPromoRules(),
+        getLegalDiscountAuditLog({ limit: 100 }),
       ]);
       setSettings(settingsRes.data);
       setScales(scalesRes.data);
       setGroups(groupsRes.data);
       setGroupProfiles(profilesRes.data.filter((p) => p.legalGroupId != null && p.customerId == null));
+      setPromos(promosRes.data);
+      setAuditEntries(auditRes.data);
     } catch (err) {
       onError(await getApiErrorMessage(err, 'Не удалось загрузить настройки скидок юрлиц'));
     } finally {
@@ -426,6 +532,88 @@ export const LegalDiscountsTab: React.FC<LegalDiscountsTabProps> = ({
     }
   };
 
+  const handleSavePromo = async () => {
+    if (!promoForm) return;
+    try {
+      setBusy(true);
+      onError(null);
+      const conditions: LegalPromoRulePayload['conditions'] = {};
+      if (promoForm.minPrepaymentPercent.trim() !== '') {
+        conditions.minPrepaymentPercent = Number(promoForm.minPrepaymentPercent.replace(',', '.'));
+      }
+      if (promoForm.minOrderSubtotal.trim() !== '') {
+        conditions.minOrderSubtotal = Number(promoForm.minOrderSubtotal.replace(',', '.'));
+      }
+      if (promoForm.minQuantity.trim() !== '') {
+        conditions.minQuantity = Number(promoForm.minQuantity);
+      }
+      if (promoForm.minItemSubtotal.trim() !== '') {
+        conditions.minItemSubtotal = Number(promoForm.minItemSubtotal.replace(',', '.'));
+      }
+      const payload: LegalPromoRulePayload = {
+        name: promoForm.name.trim(),
+        code: promoForm.code.trim() || null,
+        ruleType: promoForm.ruleType,
+        discountPercent: Number(promoForm.discountPercent.replace(',', '.')) || 0,
+        stackingMode: promoForm.stackingMode,
+        priority: Number(promoForm.priority) || 0,
+        conditions,
+        validFrom: promoForm.validFrom || null,
+        validTo: promoForm.validTo || null,
+        maxUses: promoForm.maxUses.trim() === '' ? null : Number(promoForm.maxUses),
+        isActive: promoForm.isActive,
+        notes: promoForm.notes.trim() || null,
+      };
+      if (promoForm.id == null) {
+        await createLegalPromoRule(payload);
+        onSuccess('Акционное правило создано');
+      } else {
+        await updateLegalPromoRule(promoForm.id, payload);
+        onSuccess('Акционное правило обновлено');
+      }
+      setPromoForm(null);
+      await loadAll();
+    } catch (err) {
+      onError(await getApiErrorMessage(err, 'Не удалось сохранить акционное правило'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTogglePromo = async (promo: LegalPromoRule) => {
+    try {
+      setBusy(true);
+      onError(null);
+      await updateLegalPromoRule(promo.id, { isActive: !promo.isActive });
+      await loadAll();
+      onSuccess(promo.isActive ? 'Акция выключена' : 'Акция активирована');
+    } catch (err) {
+      onError(await getApiErrorMessage(err, 'Не удалось изменить статус акции'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeletePromo = async (promo: LegalPromoRule) => {
+    if (!window.confirm(`Удалить акцию «${promo.name}»?`)) return;
+    try {
+      setBusy(true);
+      onError(null);
+      await deleteLegalPromoRule(promo.id);
+      await loadAll();
+      onSuccess('Акция удалена');
+    } catch (err) {
+      onError(await getApiErrorMessage(err, 'Не удалось удалить акцию'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const filteredAudit = useMemo(
+    () => (auditFilter ? auditEntries.filter((a) => a.entityType === auditFilter) : auditEntries),
+    [auditEntries, auditFilter],
+  );
+
   if (loading) {
     return <LoadingState message="Загрузка системы скидок юрлиц..." />;
   }
@@ -454,10 +642,24 @@ export const LegalDiscountsTab: React.FC<LegalDiscountsTabProps> = ({
         </button>
         <button
           type="button"
+          className={`legal-discounts-tab__chip ${subTab === 'promos' ? 'legal-discounts-tab__chip--active' : ''}`}
+          onClick={() => setSubTab('promos')}
+        >
+          Акции ({promos.length})
+        </button>
+        <button
+          type="button"
           className={`legal-discounts-tab__chip ${subTab === 'settings' ? 'legal-discounts-tab__chip--active' : ''}`}
           onClick={() => setSubTab('settings')}
         >
           Настройки и Margin Guard
+        </button>
+        <button
+          type="button"
+          className={`legal-discounts-tab__chip ${subTab === 'audit' ? 'legal-discounts-tab__chip--active' : ''}`}
+          onClick={() => setSubTab('audit')}
+        >
+          Аудит ({auditEntries.length})
         </button>
       </div>
 
@@ -1180,6 +1382,295 @@ export const LegalDiscountsTab: React.FC<LegalDiscountsTabProps> = ({
                 </div>
               );
             })
+          )}
+        </div>
+      )}
+
+      {subTab === 'promos' && (
+        <div className="legal-discounts-tab__list">
+          {isAdmin && !promoForm && (
+            <div className="legal-discounts-tab__actions">
+              <Button variant="primary" size="sm" onClick={() => setPromoForm(emptyPromoForm())}>
+                + Новое акционное правило
+              </Button>
+            </div>
+          )}
+
+          {promoForm && (
+            <div className="legal-discounts-tab__card">
+              <div className="legal-discounts-tab__card-header">
+                <h4 className="legal-discounts-tab__card-title">
+                  {promoForm.id == null ? 'Новая акция' : 'Редактирование акции'}
+                </h4>
+                <div className="legal-discounts-tab__actions">
+                  <Button variant="success" size="sm" loading={busy} onClick={handleSavePromo}>
+                    Сохранить
+                  </Button>
+                  <Button variant="secondary" size="sm" onClick={() => setPromoForm(null)}>
+                    Отмена
+                  </Button>
+                </div>
+              </div>
+              <div className="legal-discounts-tab__grid">
+                <FormField label="Название">
+                  <input
+                    className="form-control"
+                    value={promoForm.name}
+                    onChange={(e) => setPromoForm((p) => (p ? { ...p, name: e.target.value } : p))}
+                  />
+                </FormField>
+                <FormField label="Код (опционально)">
+                  <input
+                    className="form-control"
+                    value={promoForm.code}
+                    onChange={(e) => setPromoForm((p) => (p ? { ...p, code: e.target.value } : p))}
+                  />
+                </FormField>
+                <FormField label="Тип правила">
+                  <select
+                    className="form-control"
+                    value={promoForm.ruleType}
+                    onChange={(e) =>
+                      setPromoForm((p) => (p ? { ...p, ruleType: e.target.value as PromoRuleType } : p))
+                    }
+                  >
+                    {Object.entries(PROMO_TYPE_LABELS).map(([k, label]) => (
+                      <option key={k} value={k}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </FormField>
+                <FormField label="Скидка, %">
+                  <input
+                    type="number"
+                    className="form-control"
+                    min={0}
+                    max={100}
+                    step={0.5}
+                    value={promoForm.discountPercent}
+                    onChange={(e) =>
+                      setPromoForm((p) => (p ? { ...p, discountPercent: e.target.value } : p))
+                    }
+                  />
+                </FormField>
+                <FormField label="Совмещение">
+                  <select
+                    className="form-control"
+                    value={promoForm.stackingMode}
+                    onChange={(e) =>
+                      setPromoForm((p) =>
+                        p ? { ...p, stackingMode: e.target.value as PromoStackingMode } : p,
+                      )
+                    }
+                  >
+                    {Object.entries(PROMO_STACK_LABELS).map(([k, label]) => (
+                      <option key={k} value={k}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </FormField>
+                {promoForm.ruleType === 'prepayment' && (
+                  <FormField label="Мин. предоплата, %">
+                    <input
+                      type="number"
+                      className="form-control"
+                      min={0}
+                      max={100}
+                      value={promoForm.minPrepaymentPercent}
+                      onChange={(e) =>
+                        setPromoForm((p) =>
+                          p ? { ...p, minPrepaymentPercent: e.target.value } : p,
+                        )
+                      }
+                    />
+                  </FormField>
+                )}
+                {(promoForm.ruleType === 'promo_period' || promoForm.ruleType === 'first_legal_order') && (
+                  <FormField label="Мин. сумма заказа, BYN">
+                    <input
+                      type="number"
+                      className="form-control"
+                      min={0}
+                      value={promoForm.minOrderSubtotal}
+                      onChange={(e) =>
+                        setPromoForm((p) => (p ? { ...p, minOrderSubtotal: e.target.value } : p))
+                      }
+                    />
+                  </FormField>
+                )}
+                {promoForm.ruleType === 'item_volume' && (
+                  <>
+                    <FormField label="Мин. тираж позиции, шт.">
+                      <input
+                        type="number"
+                        className="form-control"
+                        min={1}
+                        value={promoForm.minQuantity}
+                        onChange={(e) =>
+                          setPromoForm((p) => (p ? { ...p, minQuantity: e.target.value } : p))
+                        }
+                      />
+                    </FormField>
+                    <FormField label="Мин. сумма позиции, BYN">
+                      <input
+                        type="number"
+                        className="form-control"
+                        min={0}
+                        value={promoForm.minItemSubtotal}
+                        onChange={(e) =>
+                          setPromoForm((p) => (p ? { ...p, minItemSubtotal: e.target.value } : p))
+                        }
+                      />
+                    </FormField>
+                  </>
+                )}
+                <FormField label="Действует с">
+                  <input
+                    type="date"
+                    className="form-control"
+                    value={promoForm.validFrom}
+                    onChange={(e) => setPromoForm((p) => (p ? { ...p, validFrom: e.target.value } : p))}
+                  />
+                </FormField>
+                <FormField label="Действует по">
+                  <input
+                    type="date"
+                    className="form-control"
+                    value={promoForm.validTo}
+                    onChange={(e) => setPromoForm((p) => (p ? { ...p, validTo: e.target.value } : p))}
+                  />
+                </FormField>
+              </div>
+              <label className="legal-discounts-tab__checkbox">
+                <input
+                  type="checkbox"
+                  checked={promoForm.isActive}
+                  onChange={(e) => setPromoForm((p) => (p ? { ...p, isActive: e.target.checked } : p))}
+                />
+                Активна
+              </label>
+            </div>
+          )}
+
+          {promos.length === 0 ? (
+            <EmptyState
+              icon=""
+              title="Акционных правил нет"
+              description="Добавьте скидки за предоплату, первый заказ, объём позиции или акционный период"
+            />
+          ) : (
+            promos.map((promo) => (
+              <div key={promo.id} className="legal-discounts-tab__card">
+                <div className="legal-discounts-tab__card-header">
+                  <div className="legal-discounts-tab__card-title">
+                    <span>{promo.name}</span>
+                    <span className="legal-discounts-tab__badge legal-discounts-tab__badge--default">
+                      {PROMO_TYPE_LABELS[promo.ruleType]} · {promo.discountPercent}%
+                    </span>
+                    <span
+                      className={`legal-discounts-tab__badge ${
+                        promo.isActive
+                          ? 'legal-discounts-tab__badge--active'
+                          : 'legal-discounts-tab__badge--inactive'
+                      }`}
+                    >
+                      {promo.isActive ? 'Активна' : 'Выключена'}
+                    </span>
+                  </div>
+                  {isAdmin && (
+                    <div className="legal-discounts-tab__actions">
+                      <Button
+                        variant={promo.isActive ? 'secondary' : 'success'}
+                        size="sm"
+                        loading={busy}
+                        onClick={() => handleTogglePromo(promo)}
+                      >
+                        {promo.isActive ? 'Выключить' : 'Активировать'}
+                      </Button>
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={() => setPromoForm(promoToForm(promo))}
+                      >
+                        Изменить
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        loading={busy}
+                        onClick={() => handleDeletePromo(promo)}
+                      >
+                        Удалить
+                      </Button>
+                    </div>
+                  )}
+                </div>
+                <p className="legal-discounts-tab__hint">
+                  Совмещение: <strong>{PROMO_STACK_LABELS[promo.stackingMode]}</strong>
+                  {promo.code ? ` · Код: ${promo.code}` : ''}
+                  {promo.validFrom || promo.validTo
+                    ? ` · Период: ${promo.validFrom?.slice(0, 10) || '∞'} — ${promo.validTo?.slice(0, 10) || '∞'}`
+                    : ''}
+                </p>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {subTab === 'audit' && (
+        <div className="legal-discounts-tab__card">
+          <div className="legal-discounts-tab__card-header">
+            <h4 className="legal-discounts-tab__card-title">Журнал изменений</h4>
+            <div className="legal-discounts-tab__actions">
+              <select
+                className="form-control"
+                style={{ width: 200 }}
+                value={auditFilter}
+                onChange={(e) => setAuditFilter(e.target.value)}
+              >
+                <option value="">Все сущности</option>
+                {Object.entries(AUDIT_ENTITY_LABELS).map(([k, label]) => (
+                  <option key={k} value={k}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+              <Button variant="secondary" size="sm" onClick={() => void loadAll()}>
+                Обновить
+              </Button>
+            </div>
+          </div>
+          {filteredAudit.length === 0 ? (
+            <p className="legal-discounts-tab__hint">Записей аудита пока нет.</p>
+          ) : (
+            <table className="legal-discounts-tab__tiers-table">
+              <thead>
+                <tr>
+                  <th>Дата</th>
+                  <th>Пользователь</th>
+                  <th>Сущность</th>
+                  <th>Действие</th>
+                  <th>Причина</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredAudit.map((entry) => (
+                  <tr key={entry.id}>
+                    <td>{entry.createdAt}</td>
+                    <td>{entry.userName || (entry.userId ? `#${entry.userId}` : '—')}</td>
+                    <td>
+                      {AUDIT_ENTITY_LABELS[entry.entityType] ?? entry.entityType}
+                      {entry.entityId != null ? ` #${entry.entityId}` : ''}
+                    </td>
+                    <td>{entry.action}</td>
+                    <td>{entry.reason || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           )}
         </div>
       )}

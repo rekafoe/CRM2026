@@ -1,14 +1,22 @@
 import { api } from '../api';
 import type {
+  ContractRuleKind,
+  ContractRuleScopeType,
   CustomerLegalDiscountSummary,
+  LegalContractPriceRule,
   LegalCustomerGroup,
+  LegalDiscountAuditEntry,
   LegalDiscountGlobalSettings,
   LegalDiscountProfile,
   LegalDiscountProfileStatus,
   LegalDiscountScale,
   LegalDiscountScaleTier,
+  LegalPromoConditions,
+  LegalPromoRule,
   MarginGuardMode,
   OrderDiscountBreakdown,
+  PromoRuleType,
+  PromoStackingMode,
   RecalculateOrderDiscountResponse,
   ScaleType,
   StackingMode,
@@ -117,3 +125,66 @@ export const setOrderDiscountLock = (
   orderId: number,
   payload: { locked: boolean; reason?: string },
 ) => api.post<{ orderId: number; locked: boolean }>(`/orders/${orderId}/discount-lock`, payload);
+
+// ===== Contract Price Rules (Phase 2) =====
+export interface LegalContractRulePayload {
+  scopeType: ContractRuleScopeType;
+  scopeId: number;
+  subtypeKey?: string | null;
+  ruleKind: ContractRuleKind;
+  value?: number | null;
+  priceTypeKey?: string | null;
+  minQuantity?: number | null;
+  maxQuantity?: number | null;
+  stackable?: boolean;
+  priority?: number;
+  isActive?: boolean;
+  notes?: string | null;
+}
+
+export const getContractPriceRules = (profileId: number) =>
+  api.get<LegalContractPriceRule[]>(`/legal-discounts/profiles/${profileId}/rules`);
+
+export const createContractPriceRule = (profileId: number, data: LegalContractRulePayload) =>
+  api.post<LegalContractPriceRule>(`/legal-discounts/profiles/${profileId}/rules`, data);
+
+export const updateContractPriceRule = (id: number, data: Partial<LegalContractRulePayload>) =>
+  api.put<LegalContractPriceRule>(`/legal-discounts/rules/${id}`, data);
+
+export const deleteContractPriceRule = (id: number) =>
+  api.delete(`/legal-discounts/rules/${id}`);
+
+// ===== Promo Rules (Phase 2) =====
+export interface LegalPromoRulePayload {
+  name: string;
+  code?: string | null;
+  ruleType: PromoRuleType;
+  discountPercent: number;
+  priority?: number;
+  stackingMode?: PromoStackingMode;
+  conditions?: LegalPromoConditions;
+  validFrom?: string | null;
+  validTo?: string | null;
+  maxUses?: number | null;
+  isActive?: boolean;
+  notes?: string | null;
+}
+
+export const getLegalPromoRules = (params?: { activeOnly?: boolean; ruleType?: PromoRuleType }) =>
+  api.get<LegalPromoRule[]>('/legal-discounts/promo-rules', { params });
+
+export const createLegalPromoRule = (data: LegalPromoRulePayload) =>
+  api.post<LegalPromoRule>('/legal-discounts/promo-rules', data);
+
+export const updateLegalPromoRule = (id: number, data: Partial<LegalPromoRulePayload>) =>
+  api.put<LegalPromoRule>(`/legal-discounts/promo-rules/${id}`, data);
+
+export const deleteLegalPromoRule = (id: number) =>
+  api.delete(`/legal-discounts/promo-rules/${id}`);
+
+// ===== Audit Log (Phase 2) =====
+export const getLegalDiscountAuditLog = (params?: {
+  entityType?: string;
+  entityId?: number;
+  limit?: number;
+}) => api.get<LegalDiscountAuditEntry[]>('/legal-discounts/audit', { params });

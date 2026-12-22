@@ -266,6 +266,8 @@ async function buildOrderCalculationContext(
     orderCols.has('bonus_spent') ? 'COALESCE(bonus_spent, 0) AS bonus_spent' : '0 AS bonus_spent',
     orderCols.has('discount_source') ? "COALESCE(discount_source, 'none') AS discount_source" : "'none' AS discount_source",
     orderCols.has('discount_locked') ? 'COALESCE(discount_locked, 0) AS discount_locked' : '0 AS discount_locked',
+    orderCols.has('prepaymentAmount') ? 'COALESCE(prepaymentAmount, 0) AS prepaymentAmount' : '0 AS prepaymentAmount',
+    orderCols.has('prepaymentStatus') ? 'prepaymentStatus' : 'NULL AS prepaymentStatus',
   ];
   const order = await db.get<Record<string, unknown>>(
     `SELECT ${selectFields.join(', ')} FROM orders WHERE id = ?`,
@@ -312,11 +314,41 @@ async function buildOrderCalculationContext(
     });
   }
 
+  const [contractRules, promoRules, isFirstLegalOrder] = await Promise.all([
+    profile ? LegalDiscountRepository.listContractRules(db, profile.id) : Promise.resolve([]),
+    LegalDiscountRepository.listPromoRules(db, { activeOnly: true }),
+    LegalDiscountRepository.isFirstLegalOrderForCustomer(db, customerId, orderId),
+  ]);
+
   const rawItems = (await db.all<RawOrderItemRow[]>(
     'SELECT id, type, params, price, quantity, sheets, sides FROM items WHERE orderId = ? ORDER BY id ASC',
     orderId,
   )) || [];
   const parsedItems = rawItems.map((row) => ({ ...row, parsedParams: parseParams(row.params) }));
+
+  // Батч-загрузка productId -> categoryId из products для матчинга правил договора/акций
+  const productIds = new Set<number>();
+  for (const item of parsedItems) {
+    const specs = parseParams(item.parsedParams.specifications);
+    const pid = numberOrNull(item.parsedParams.productId ?? specs.productId);
+    if (pid != null && pid > 0) productIds.add(pid);
+    else {
+      const fromType = numberOrNull(item.type);
+      if (fromType != null && fromType > 0) productIds.add(fromType);
+    }
+  }
+  const categoryByProductId = new Map<number, number>();
+  if (productIds.size > 0 && (await dbTableExists(db, 'products'))) {
+    const ids = [...productIds];
+    const prodRows = await db.all<Array<{ id: number; category_id?: number | null }>>(
+      `SELECT id, category_id FROM products WHERE id IN (${ids.map(() => '?').join(',')})`,
+      ids,
+    );
+    for (const pr of prodRows || []) {
+      const cid = numberOrNull(pr.category_id);
+      if (cid != null && cid > 0) categoryByProductId.set(Number(pr.id), cid);
+    }
+  }
 
   const directCosts = await loadItemDirectCosts(
     db,
@@ -331,6 +363,7 @@ async function buildOrderCalculationContext(
 
   const engineItems: EngineOrderItemInput[] = parsedItems.map((item) => {
     const qty = Math.max(1, Number(item.quantity) || 1);
+    const specs = parseParams(item.parsedParams.specifications);
     const storedBaseTotal = numberOrNull(item.parsedParams.baseTotalCost);
     const storedBaseUnit = numberOrNull(item.parsedParams.baseUnitPrice);
     const baseTotalCost =
@@ -342,6 +375,21 @@ async function buildOrderCalculationContext(
             params: item.parsedParams,
           });
     const baseUnitPrice = storedBaseUnit !== null ? storedBaseUnit : Number(item.price) || 0;
+    const rawPid =
+      numberOrNull(item.parsedParams.productId ?? specs.productId) ??
+      (numberOrNull(item.type) && numberOrNull(item.type)! > 0 ? numberOrNull(item.type) : null);
+    const rawCid =
+      numberOrNull(item.parsedParams.categoryId ?? specs.categoryId) ??
+      (rawPid != null ? categoryByProductId.get(rawPid) ?? null : null);
+    const subtypeRaw =
+      item.parsedParams.subtypeKey ??
+      item.parsedParams.subtype_key ??
+      item.parsedParams.typeId ??
+      specs.subtypeKey ??
+      specs.typeId ??
+      null;
+    const serviceId = numberOrNull(item.parsedParams.serviceId ?? item.parsedParams.operationId ?? specs.serviceId);
+
     return {
       id: item.id,
       type: item.type,
@@ -350,8 +398,23 @@ async function buildOrderCalculationContext(
       baseUnitPrice,
       params: item.parsedParams,
       directCost: directCosts.get(item.id) ?? null,
+      productId: rawPid,
+      categoryId: rawCid,
+      subtypeKey: subtypeRaw != null && String(subtypeRaw).trim() ? String(subtypeRaw).trim() : null,
+      serviceId,
     };
   });
+
+  const totalBaseForCtx = engineItems.reduce((sum, item) => sum + Math.max(0, item.baseTotalCost), 0);
+  const prepaymentAmount = Math.max(0, Number(order.prepaymentAmount || 0));
+  const prepayStatus = String(order.prepaymentStatus || '').trim().toLowerCase();
+  const isPaid =
+    prepayStatus === 'paid' ||
+    prepayStatus === 'bank' ||
+    prepayStatus === 'successful' ||
+    (totalBaseForCtx > 0 && prepaymentAmount >= totalBaseForCtx);
+  const prepaymentPercent =
+    totalBaseForCtx > 0 ? round2(Math.min(100, (prepaymentAmount / totalBaseForCtx) * 100)) : 0;
 
   const breakdown = calculateOrderLegalDiscounts({
     customerId,
@@ -364,6 +427,13 @@ async function buildOrderCalculationContext(
     priceTypesByKey,
     settings: globalSettings,
     referenceDate,
+    contractRules,
+    promoRules,
+    orderContext: {
+      isPaid,
+      prepaymentPercent,
+      isFirstLegalOrder,
+    },
   });
 
   return {
@@ -639,6 +709,15 @@ export const LegalDiscountOrderService = {
         userId: args.actor.id,
         meta: { reason: cleanReason, locked: false },
       });
+      await LegalDiscountRepository.logAudit(db, {
+        entityType: 'order_discount_lock',
+        entityId: orderId,
+        action: 'unlock',
+        oldValue: { locked: true },
+        newValue: { locked: false },
+        userId: args.actor.id,
+        reason: cleanReason,
+      });
       return { orderId, locked: false };
     }
 
@@ -650,6 +729,15 @@ export const LegalDiscountOrderService = {
       message: `Скидка заказа зафиксирована: ${cleanReason}`,
       userId: args.actor.id,
       meta: { reason: cleanReason, locked: true },
+    });
+    await LegalDiscountRepository.logAudit(db, {
+      entityType: 'order_discount_lock',
+      entityId: orderId,
+      action: 'lock',
+      oldValue: { locked: false },
+      newValue: { locked: true },
+      userId: args.actor.id,
+      reason: cleanReason,
     });
     return { orderId, locked: true };
   },
@@ -723,6 +811,10 @@ export const LegalDiscountOrderService = {
       }
     }
 
+    const contractRules = activeProfile
+      ? await LegalDiscountRepository.listContractRules(db, activeProfile.id)
+      : [];
+
     return {
       customerId,
       isLegal,
@@ -735,6 +827,7 @@ export const LegalDiscountOrderService = {
       currentTurnoverTier,
       nextTurnoverTier,
       amountToNextTier,
+      contractRules,
     };
   },
 };

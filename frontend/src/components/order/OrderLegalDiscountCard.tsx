@@ -32,6 +32,11 @@ const REASON_LABELS: Record<ItemDiscountReason, string> = {
   policy_forbidden: 'Запрещено политикой тарифа',
   best_of_kept_price_type: 'Оставлен тариф (выгоднее скидки)',
   best_of_legal_discount_won: 'Скидка юрлица выгоднее тарифа',
+  contract_rule_excluded: 'Исключено условием договора',
+  contract_fixed_price: 'Фиксированная спеццена по договору',
+  contract_price_type_override: 'Спецтариф по договору',
+  contract_rule_percent: 'Спецскидка по договору',
+  item_volume_promo: 'Акция за объём позиции',
 };
 
 function parseBreakdown(raw: string | null | undefined): OrderDiscountBreakdown | null {

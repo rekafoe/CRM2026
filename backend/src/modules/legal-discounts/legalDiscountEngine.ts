@@ -7,11 +7,14 @@ import {
   EngineOrderItemInput,
   EnginePriceTypeInfo,
   ItemDiscountReason,
+  LegalContractPriceRule,
   LegalDiscountProfile,
   LegalDiscountScale,
   LegalDiscountScaleTier,
+  LegalPromoRule,
   OrderDiscountBreakdown,
   OrderDiscountBreakdownItem,
+  PromoStackingMode,
   StackingMode,
   TurnoverPeriodKind,
 } from './types';
@@ -272,11 +275,142 @@ function estimateStandardTotalCost(
   return baseTotal;
 }
 
+const SCOPE_SPECIFICITY: Record<LegalContractPriceRule['scopeType'], number> = {
+  product_subtype: 4,
+  product: 3,
+  service: 2,
+  category: 1,
+};
+
+export function findMatchingContractRule(
+  rules: LegalContractPriceRule[] | undefined,
+  item: EngineOrderItemInput,
+): LegalContractPriceRule | null {
+  if (!rules || rules.length === 0) return null;
+  const qty = Math.max(1, Number(item.quantity) || 1);
+  const subtype = item.subtypeKey ? String(item.subtypeKey).trim().toLowerCase() : null;
+
+  const matched = rules.filter((rule) => {
+    if (!rule.isActive) return false;
+    if (rule.minQuantity != null && qty < rule.minQuantity) return false;
+    if (rule.maxQuantity != null && qty > rule.maxQuantity) return false;
+    if (rule.scopeType === 'product_subtype') {
+      if (item.productId == null || Number(item.productId) !== rule.scopeId) return false;
+      const ruleSub = rule.subtypeKey ? String(rule.subtypeKey).trim().toLowerCase() : null;
+      return Boolean(ruleSub && subtype && ruleSub === subtype);
+    }
+    if (rule.scopeType === 'product') {
+      return item.productId != null && Number(item.productId) === rule.scopeId;
+    }
+    if (rule.scopeType === 'service') {
+      return item.serviceId != null && Number(item.serviceId) === rule.scopeId;
+    }
+    if (rule.scopeType === 'category') {
+      return item.categoryId != null && Number(item.categoryId) === rule.scopeId;
+    }
+    return false;
+  });
+
+  if (matched.length === 0) return null;
+  matched.sort((a, b) => {
+    const specDiff = SCOPE_SPECIFICITY[b.scopeType] - SCOPE_SPECIFICITY[a.scopeType];
+    if (specDiff !== 0) return specDiff;
+    if (b.priority !== a.priority) return b.priority - a.priority;
+    return b.id - a.id;
+  });
+  return matched[0];
+}
+
+function isPromoEffective(promo: LegalPromoRule, referenceDate: Date): boolean {
+  if (!promo.isActive) return false;
+  if (promo.maxUses != null && promo.usesCount >= promo.maxUses) return false;
+  return isDateWithinWindow(referenceDate, promo.validFrom, promo.validTo);
+}
+
+function matchesCustomerFilter(
+  promo: LegalPromoRule,
+  customerId: number | null,
+  legalGroupId: number | null,
+): boolean {
+  const cIds = promo.conditions?.customerIds;
+  const gIds = promo.conditions?.legalGroupIds;
+  if (Array.isArray(cIds) && cIds.length > 0) {
+    if (customerId == null || !cIds.includes(customerId)) return false;
+  }
+  if (Array.isArray(gIds) && gIds.length > 0) {
+    if (legalGroupId == null || !gIds.includes(legalGroupId)) return false;
+  }
+  return true;
+}
+
+function applyPercentWithMode(
+  currentPercent: number,
+  addPercent: number,
+  mode: PromoStackingMode,
+  capPercent: number,
+): number {
+  const cap = Math.max(0, capPercent);
+  const cur = Math.max(0, currentPercent);
+  const add = Math.max(0, addPercent);
+  if (add <= 0) return round2(Math.min(cap, cur));
+  if (mode === 'exclusive') return round2(Math.min(cap, add));
+  if (mode === 'additive_on_top') return round2(Math.min(cap, cur + add));
+  if (mode === 'cascade') {
+    const raw = (1 - (1 - cur / 100) * (1 - add / 100)) * 100;
+    return round2(Math.min(cap, Math.max(0, raw)));
+  }
+  return round2(Math.min(cap, Math.max(cur, add)));
+}
+
+function applyMarginGuard(args: {
+  baseTotalCost: number;
+  candidateFinal: number;
+  minAllowedPrice: number | null;
+  marginMode: 'clamp' | 'require_approval' | 'warn_only';
+}): {
+  finalTotalCost: number;
+  marginClamped: boolean;
+  marginWarning: boolean;
+  requiresApproval: boolean;
+} {
+  let finalTotalCost = args.candidateFinal;
+  let marginClamped = false;
+  let marginWarning = false;
+  let requiresApproval = false;
+
+  if (
+    args.candidateFinal < args.baseTotalCost &&
+    args.minAllowedPrice != null &&
+    args.candidateFinal < args.minAllowedPrice
+  ) {
+    const floor = Math.min(args.baseTotalCost, args.minAllowedPrice);
+    if (args.marginMode === 'clamp') {
+      finalTotalCost = floor;
+      marginClamped = true;
+    } else if (args.marginMode === 'require_approval') {
+      finalTotalCost = floor;
+      marginClamped = true;
+      marginWarning = true;
+      requiresApproval = true;
+    } else {
+      finalTotalCost = args.candidateFinal;
+      marginWarning = true;
+    }
+  }
+  return { finalTotalCost, marginClamped, marginWarning, requiresApproval };
+}
+
 export function calculateOrderLegalDiscounts(
   input: CalculateOrderDiscountsInput,
 ): OrderDiscountBreakdown {
   const referenceDate = input.referenceDate ?? new Date();
   const activeProfile = isProfileEffective(input.profile, referenceDate) ? input.profile : null;
+  const contractRules = activeProfile ? (input.contractRules ?? []) : [];
+  const promoRules = (input.promoRules ?? []).filter(
+    (p) =>
+      isPromoEffective(p, referenceDate) &&
+      matchesCustomerFilter(p, input.customerId, input.legalGroupId),
+  );
 
   const excludeUrgent = activeProfile ? activeProfile.excludeUrgent : true;
   const excludeDesign = activeProfile ? activeProfile.excludeDesign : true;
@@ -294,7 +428,7 @@ export function calculateOrderLegalDiscounts(
       : Math.max(0, input.settings.minMarkupPercent);
   const marginMode = activeProfile?.marginMode ?? input.settings.marginMode;
 
-  // Шаг A: проверяем применимость каждой позиции
+  // Шаг A: проверяем применимость каждой позиции + матчинг спецправила договора
   const itemEligibility = input.items.map((item) => {
     const priceTypeKey = extractItemPriceTypeKey(item);
     const priceType = getPriceTypeInfo(priceTypeKey, input.priceTypesByKey);
@@ -305,17 +439,27 @@ export function calculateOrderLegalDiscounts(
       params: item.params,
       type: item.type,
     });
+    const contractRule = findMatchingContractRule(contractRules, item);
 
+    if (contractRule?.ruleKind === 'exclude') {
+      return {
+        item,
+        priceType,
+        contractRule,
+        eligible: false as const,
+        skipReason: 'contract_rule_excluded' as const,
+      };
+    }
     if (excludeDesign && designOnly) {
-      return { item, priceType, eligible: false as const, skipReason: 'excluded_design' as const };
+      return { item, priceType, contractRule, eligible: false as const, skipReason: 'excluded_design' as const };
     }
     if (excludeUrgent && priceType.isUrgent) {
-      return { item, priceType, eligible: false as const, skipReason: 'excluded_urgent' as const };
+      return { item, priceType, contractRule, eligible: false as const, skipReason: 'excluded_urgent' as const };
     }
     if (priceType.legalDiscountPolicy === 'forbidden') {
-      return { item, priceType, eligible: false as const, skipReason: 'policy_forbidden' as const };
+      return { item, priceType, contractRule, eligible: false as const, skipReason: 'policy_forbidden' as const };
     }
-    return { item, priceType, eligible: true as const, skipReason: null };
+    return { item, priceType, contractRule, eligible: true as const, skipReason: null };
   });
 
   const totalBaseSubtotal = round2(
@@ -382,148 +526,269 @@ export function calculateOrderLegalDiscounts(
     }
   }
 
-  // Шаг C: совмещаем кандидатов
+  // Условные и акционные правила уровня заказа (если договор не exclusive)
+  const additivePromos: LegalPromoRule[] = [];
+  const orderCtx = input.orderContext ?? {};
+  if (stackingMode !== 'exclusive') {
+    for (const promo of promoRules) {
+      if (promo.ruleType === 'item_volume') continue;
+      if (promo.discountPercent <= 0) continue;
+      const cond = promo.conditions ?? {};
+      let matched = false;
+      if (promo.ruleType === 'prepayment') {
+        if (cond.minPrepaymentPercent != null) {
+          matched = (orderCtx.prepaymentPercent ?? 0) >= cond.minPrepaymentPercent;
+        } else {
+          matched = Boolean(orderCtx.isPaid);
+        }
+      } else if (promo.ruleType === 'promo_period') {
+        matched = eligibleBaseSubtotal >= (cond.minOrderSubtotal ?? 0);
+      } else if (promo.ruleType === 'first_legal_order') {
+        matched = Boolean(orderCtx.isFirstLegalOrder) && eligibleBaseSubtotal >= (cond.minOrderSubtotal ?? 0);
+      }
+      if (!matched) continue;
+
+      if (promo.stackingMode === 'additive_on_top') {
+        additivePromos.push(promo);
+      } else {
+        candidates.push({
+          kind: 'promo_rule',
+          label: `Акция: ${promo.name}`,
+          percent: round2(Math.max(0, promo.discountPercent)),
+          applied: false,
+          meta: { promoId: promo.id, ruleType: promo.ruleType, stackingMode: promo.stackingMode },
+        });
+      }
+    }
+  }
+
+  // Шаг C: совмещаем кандидатов + additive_on_top акции с потолком
   const combined = combineDiscountCandidates(candidates, stackingMode, maxDiscountCapPercent);
-  const chosenOrderDiscountPercent = combined.percent;
+  let chosenOrderDiscountPercent = combined.percent;
   for (const candidate of candidates) {
     candidate.applied = combined.appliedKinds.has(candidate.kind);
   }
+  for (const promo of additivePromos) {
+    chosenOrderDiscountPercent = round2(
+      Math.min(maxDiscountCapPercent, chosenOrderDiscountPercent + promo.discountPercent),
+    );
+    candidates.push({
+      kind: 'promo_rule',
+      label: `Акция (+): ${promo.name}`,
+      percent: round2(Math.max(0, promo.discountPercent)),
+      applied: true,
+      meta: { promoId: promo.id, ruleType: promo.ruleType, stackingMode: 'additive_on_top' },
+    });
+  }
 
-  // Шаг D & E: применяем к каждой позиции + Margin Guard
+  const itemVolumePromos =
+    stackingMode === 'exclusive'
+      ? []
+      : promoRules.filter((p) => p.ruleType === 'item_volume' && p.discountPercent > 0);
+
+  // Шаг D & E: применяем к каждой позиции + спецпрайсы + item_volume + Margin Guard
   let hasMarginClamp = false;
   let hasMarginWarning = false;
   let requiresApproval = false;
 
-  const itemBreakdowns: OrderDiscountBreakdownItem[] = itemEligibility.map(({ item, priceType, eligible, skipReason }) => {
-    const baseTotalCost = round2(Math.max(0, item.baseTotalCost));
-    const directCost =
-      item.directCost != null && Number.isFinite(item.directCost) && item.directCost > 0
-        ? round4(item.directCost)
-        : null;
-    const minAllowedPrice =
-      directCost != null ? round2(directCost * (1 + minMarkupPercent / 100)) : null;
+  const itemBreakdowns: OrderDiscountBreakdownItem[] = itemEligibility.map(
+    ({ item, priceType, contractRule, eligible, skipReason }) => {
+      const baseTotalCost = round2(Math.max(0, item.baseTotalCost));
+      const directCost =
+        item.directCost != null && Number.isFinite(item.directCost) && item.directCost > 0
+          ? round4(item.directCost)
+          : null;
+      const minAllowedPrice =
+        directCost != null ? round2(directCost * (1 + minMarkupPercent / 100)) : null;
 
-    if (!eligible || skipReason) {
-      return {
-        itemId: item.id,
-        applied: false,
-        requestedPercent: 0,
-        effectivePercent: 0,
-        discountAmount: 0,
-        baseTotalCost,
-        finalTotalCost: baseTotalCost,
-        priceTypeKey: priceType.key,
-        policy: priceType.legalDiscountPolicy,
-        reason: skipReason ?? 'no_discount',
-        directCost,
-        minAllowedPrice,
-        marginClamped: false,
-        marginWarning: false,
-        requiresApproval: false,
-      };
-    }
-
-    if (chosenOrderDiscountPercent <= 0 || baseTotalCost <= 0) {
-      return {
-        itemId: item.id,
-        applied: false,
-        requestedPercent: chosenOrderDiscountPercent,
-        effectivePercent: 0,
-        discountAmount: 0,
-        baseTotalCost,
-        finalTotalCost: baseTotalCost,
-        priceTypeKey: priceType.key,
-        policy: priceType.legalDiscountPolicy,
-        reason: 'no_discount',
-        directCost,
-        minAllowedPrice,
-        marginClamped: false,
-        marginWarning: false,
-        requiresApproval: false,
-      };
-    }
-
-    let candidateFinal = baseTotalCost;
-    let reason: ItemDiscountReason = 'applied';
-
-    if (priceType.legalDiscountPolicy === 'best_of') {
-      const standardTotal = estimateStandardTotalCost(item, priceType);
-      const standardDiscounted = round2(standardTotal * (1 - chosenOrderDiscountPercent / 100));
-      if (baseTotalCost <= standardDiscounted) {
+      if (!eligible || skipReason) {
         return {
           itemId: item.id,
           applied: false,
-          requestedPercent: chosenOrderDiscountPercent,
+          requestedPercent: 0,
           effectivePercent: 0,
           discountAmount: 0,
           baseTotalCost,
           finalTotalCost: baseTotalCost,
           priceTypeKey: priceType.key,
           policy: priceType.legalDiscountPolicy,
-          reason: 'best_of_kept_price_type',
+          reason: skipReason ?? 'no_discount',
           directCost,
           minAllowedPrice,
           marginClamped: false,
           marginWarning: false,
           requiresApproval: false,
+          contractRuleId: contractRule?.id ?? null,
+          promoRuleIds: [],
         };
       }
-      candidateFinal = standardDiscounted;
-      reason = 'best_of_legal_discount_won';
-    } else {
-      candidateFinal = round2(baseTotalCost * (1 - chosenOrderDiscountPercent / 100));
-      reason = 'applied';
-    }
 
-    let finalTotalCost = candidateFinal;
-    let marginClamped = false;
-    let marginWarning = false;
-    let itemRequiresApproval = false;
+      const appliedPromoIds: number[] = [];
+      let candidateFinal = baseTotalCost;
+      let requestedPercent = chosenOrderDiscountPercent;
+      let reason: ItemDiscountReason = 'no_discount';
+      let isFixedOverride = false;
 
-    if (candidateFinal < baseTotalCost && minAllowedPrice != null && candidateFinal < minAllowedPrice) {
-      const floor = Math.min(baseTotalCost, minAllowedPrice);
-      if (marginMode === 'clamp') {
-        finalTotalCost = floor;
-        marginClamped = true;
-        hasMarginClamp = true;
-      } else if (marginMode === 'require_approval') {
-        finalTotalCost = floor;
-        marginClamped = true;
-        marginWarning = true;
-        itemRequiresApproval = true;
-        hasMarginClamp = true;
-        hasMarginWarning = true;
-        requiresApproval = true;
+      if (contractRule?.ruleKind === 'fixed_unit_price' && contractRule.value != null && contractRule.value >= 0) {
+        isFixedOverride = true;
+        candidateFinal = Math.min(baseTotalCost, round2(contractRule.value * Math.max(1, item.quantity)));
+        requestedPercent =
+          baseTotalCost > 0 ? round2(((baseTotalCost - candidateFinal) / baseTotalCost) * 100) : 0;
+        reason = 'contract_fixed_price';
+      } else if (contractRule?.ruleKind === 'price_type_override' && contractRule.priceTypeKey) {
+        isFixedOverride = true;
+        const overrideInfo = getPriceTypeInfo(contractRule.priceTypeKey, input.priceTypesByKey);
+        const standardTotal = estimateStandardTotalCost(item, priceType);
+        let overrideTotal = standardTotal;
+        if (overrideInfo.applyTarget === 'print_only') {
+          const bd = readRecord(item.params.pricingBreakdown);
+          const rawPrintCost = Number(bd.printCost ?? item.params.printCost);
+          if (Number.isFinite(rawPrintCost) && rawPrintCost > 0 && rawPrintCost <= baseTotalCost + 0.01) {
+            const basePrint =
+              priceType.multiplier > 0 ? rawPrintCost / priceType.multiplier : rawPrintCost;
+            overrideTotal = round2(standardTotal - basePrint + basePrint * overrideInfo.multiplier);
+          } else {
+            overrideTotal = round2(standardTotal * overrideInfo.multiplier);
+          }
+        } else {
+          overrideTotal = round2(standardTotal * overrideInfo.multiplier);
+        }
+        candidateFinal = Math.min(baseTotalCost, Math.max(0, overrideTotal));
+        requestedPercent =
+          baseTotalCost > 0 ? round2(((baseTotalCost - candidateFinal) / baseTotalCost) * 100) : 0;
+        reason = 'contract_price_type_override';
       } else {
-        // warn_only
-        finalTotalCost = candidateFinal;
-        marginWarning = true;
-        hasMarginWarning = true;
+        let itemPercent = chosenOrderDiscountPercent;
+        if (contractRule?.ruleKind === 'percent_discount' && contractRule.value != null) {
+          const rulePct = Math.max(0, contractRule.value);
+          if (contractRule.stackable) {
+            itemPercent = applyPercentWithMode(
+              itemPercent,
+              rulePct,
+              stackingMode === 'cascade' ? 'cascade' : 'max',
+              maxDiscountCapPercent,
+            );
+          } else {
+            itemPercent = round2(Math.min(maxDiscountCapPercent, rulePct));
+          }
+          reason = 'contract_rule_percent';
+        }
+
+        // Позиционные акции item_volume
+        for (const promo of itemVolumePromos) {
+          const cond = promo.conditions ?? {};
+          if (cond.minQuantity != null && item.quantity < cond.minQuantity) continue;
+          if (cond.minItemSubtotal != null && baseTotalCost < cond.minItemSubtotal) continue;
+          if (Array.isArray(cond.productIds) && cond.productIds.length > 0) {
+            if (item.productId == null || !cond.productIds.includes(Number(item.productId))) continue;
+          }
+          if (Array.isArray(cond.categoryIds) && cond.categoryIds.length > 0) {
+            if (item.categoryId == null || !cond.categoryIds.includes(Number(item.categoryId))) continue;
+          }
+          const nextPercent = applyPercentWithMode(
+            itemPercent,
+            promo.discountPercent,
+            promo.stackingMode,
+            maxDiscountCapPercent,
+          );
+          if (nextPercent > itemPercent || promo.stackingMode === 'exclusive') {
+            itemPercent = nextPercent;
+            appliedPromoIds.push(promo.id);
+            if (reason === 'no_discount') reason = 'item_volume_promo';
+          }
+        }
+
+        requestedPercent = itemPercent;
+        if (itemPercent <= 0 || baseTotalCost <= 0) {
+          return {
+            itemId: item.id,
+            applied: false,
+            requestedPercent: itemPercent,
+            effectivePercent: 0,
+            discountAmount: 0,
+            baseTotalCost,
+            finalTotalCost: baseTotalCost,
+            priceTypeKey: priceType.key,
+            policy: priceType.legalDiscountPolicy,
+            reason: 'no_discount',
+            directCost,
+            minAllowedPrice,
+            marginClamped: false,
+            marginWarning: false,
+            requiresApproval: false,
+            contractRuleId: contractRule?.id ?? null,
+            promoRuleIds: [],
+          };
+        }
+
+        if (priceType.legalDiscountPolicy === 'best_of' && contractRule?.ruleKind !== 'percent_discount') {
+          const standardTotal = estimateStandardTotalCost(item, priceType);
+          const standardDiscounted = round2(standardTotal * (1 - itemPercent / 100));
+          if (baseTotalCost <= standardDiscounted) {
+            return {
+              itemId: item.id,
+              applied: false,
+              requestedPercent: itemPercent,
+              effectivePercent: 0,
+              discountAmount: 0,
+              baseTotalCost,
+              finalTotalCost: baseTotalCost,
+              priceTypeKey: priceType.key,
+              policy: priceType.legalDiscountPolicy,
+              reason: 'best_of_kept_price_type',
+              directCost,
+              minAllowedPrice,
+              marginClamped: false,
+              marginWarning: false,
+              requiresApproval: false,
+              contractRuleId: contractRule?.id ?? null,
+              promoRuleIds: [],
+            };
+          }
+          candidateFinal = standardDiscounted;
+          reason = 'best_of_legal_discount_won';
+        } else {
+          candidateFinal = round2(baseTotalCost * (1 - itemPercent / 100));
+          if (reason === 'no_discount') reason = 'applied';
+        }
       }
-    }
 
-    const discountAmount = round2(Math.max(0, baseTotalCost - finalTotalCost));
-    const effectivePercent =
-      baseTotalCost > 0 ? round2((discountAmount / baseTotalCost) * 100) : 0;
+      // Margin Guard ВСЕГДА выполняется последним слоем!
+      const guard = applyMarginGuard({
+        baseTotalCost,
+        candidateFinal,
+        minAllowedPrice,
+        marginMode,
+      });
+      if (guard.marginClamped) hasMarginClamp = true;
+      if (guard.marginWarning) hasMarginWarning = true;
+      if (guard.requiresApproval) requiresApproval = true;
 
-    return {
-      itemId: item.id,
-      applied: discountAmount > 0,
-      requestedPercent: chosenOrderDiscountPercent,
-      effectivePercent,
-      discountAmount,
-      baseTotalCost,
-      finalTotalCost: round2(baseTotalCost - discountAmount),
-      priceTypeKey: priceType.key,
-      policy: priceType.legalDiscountPolicy,
-      reason: discountAmount > 0 ? reason : 'no_discount',
-      directCost,
-      minAllowedPrice,
-      marginClamped,
-      marginWarning,
-      requiresApproval: itemRequiresApproval,
-    };
-  });
+      const discountAmount = round2(Math.max(0, baseTotalCost - guard.finalTotalCost));
+      const effectivePercent =
+        baseTotalCost > 0 ? round2((discountAmount / baseTotalCost) * 100) : 0;
+
+      return {
+        itemId: item.id,
+        applied: discountAmount > 0,
+        requestedPercent,
+        effectivePercent,
+        discountAmount,
+        baseTotalCost,
+        finalTotalCost: round2(baseTotalCost - discountAmount),
+        priceTypeKey: priceType.key,
+        policy: priceType.legalDiscountPolicy,
+        reason: discountAmount > 0 ? reason : isFixedOverride ? 'no_discount' : 'no_discount',
+        directCost,
+        minAllowedPrice,
+        marginClamped: guard.marginClamped,
+        marginWarning: guard.marginWarning,
+        requiresApproval: guard.requiresApproval,
+        contractRuleId: contractRule?.id ?? null,
+        promoRuleIds: appliedPromoIds,
+      };
+    },
+  );
 
   const totalFinalSubtotal = round2(
     itemBreakdowns.reduce((sum, item) => sum + item.finalTotalCost, 0),
