@@ -353,7 +353,7 @@ export class InstagramService {
              last_message_preview = ?,
              last_message_at = ?,
              last_incoming_at = CASE WHEN ? = 0 THEN ? ELSE last_incoming_at END,
-             unread_count = CASE WHEN ? = 0 THEN unread_count + 1 ELSE unread_count END,
+             unread_count = CASE WHEN ? = 0 THEN unread_count + 1 ELSE 0 END,
              status = CASE WHEN ? = 0 THEN 'open' ELSE status END,
              updated_at = datetime('now')
          WHERE id = ?`,
