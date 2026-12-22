@@ -1,0 +1,244 @@
+import 'dotenv/config'
+import crypto from 'crypto'
+import express, { Request, Response } from 'express'
+import { Api, TelegramClient } from 'telegram'
+import { StringSession } from 'telegram/sessions'
+import { NewMessage, NewMessageEvent } from 'telegram/events'
+
+interface AccountConfig {
+  accountKey: string
+  label: string
+  session: string
+}
+
+interface ActiveAccount {
+  config: AccountConfig
+  client: TelegramClient
+  connected: boolean
+  meId: string | null
+  meUsername: string | null
+}
+
+const PORT = Number(process.env.PORT || 3100)
+const INTERNAL_SECRET = (process.env.INTERNAL_SECRET || '').trim()
+const CRM_WEBHOOK_URL = (process.env.CRM_WEBHOOK_URL || '').trim()
+const API_ID = Number(process.env.TG_API_ID || 0)
+const API_HASH = (process.env.TG_API_HASH || '').trim()
+
+function loadAccounts(): AccountConfig[] {
+  const accounts: AccountConfig[] = []
+  for (let i = 1; i <= 10; i++) {
+    const session = (process.env[`TG_SESSION_${i}`] || '').trim()
+    if (!session) continue
+    const accountKey = (process.env[`TG_ACCOUNT_${i}_KEY`] || `account_${i}`).trim()
+    const label = (process.env[`TG_ACCOUNT_${i}_LABEL`] || `TG Аккаунт ${i}`).trim()
+    accounts.push({ accountKey, label, session })
+  }
+  return accounts
+}
+
+function isSecretValid(provided: string | undefined): boolean {
+  if (!INTERNAL_SECRET || !provided) return false
+  const a = Buffer.from(provided, 'utf8')
+  const b = Buffer.from(INTERNAL_SECRET, 'utf8')
+  if (a.length !== b.length) return false
+  return crypto.timingSafeEqual(a, b)
+}
+
+function formatUserName(user: Api.User | null | undefined, fallbackId: string): string {
+  if (!user) return `Telegram ${fallbackId}`
+  const parts = [user.firstName, user.lastName].filter(Boolean).join(' ').trim()
+  if (parts) return parts
+  if (user.username) return `@${user.username}`
+  return `Telegram ${fallbackId}`
+}
+
+async function forwardEventToCrm(payload: {
+  accountKey: string
+  accountLabel: string
+  chatId: string
+  text: string
+  direction: 'in' | 'out'
+  customerName?: string | null
+  customerPhone?: string | null
+  operatorName?: string | null
+}): Promise<void> {
+  if (!CRM_WEBHOOK_URL || !INTERNAL_SECRET) {
+    console.warn('[worker] CRM_WEBHOOK_URL or INTERNAL_SECRET not set, skipping forward')
+    return
+  }
+
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 10_000)
+
+  try {
+    const response = await fetch(CRM_WEBHOOK_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Internal-Secret': INTERNAL_SECRET,
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    })
+
+    if (!response.ok) {
+      const body = await response.text().catch(() => '')
+      console.error(`[worker] CRM webhook returned ${response.status}: ${body.slice(0, 300)}`)
+    }
+  } catch (error) {
+    console.error('[worker] Failed to forward message to CRM:', error)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function attachMessageListener(account: ActiveAccount): void {
+  const { client, config } = account
+
+  client.addEventHandler(async (event: NewMessageEvent) => {
+    try {
+      const msg = event.message
+      if (!msg || !event.isPrivate) return
+
+      const rawText = (msg.message || '').trim()
+      if (!rawText) return
+
+      const chatId = msg.chatId?.toString()
+      if (!chatId || !/^-?\d+$/.test(chatId)) return
+
+      // Игнорируем «Избранное» (сообщения самому себе)
+      if (account.meId && chatId === account.meId) return
+
+      const chatEntity = await msg.getChat().catch(() => null)
+      if (chatEntity instanceof Api.User && chatEntity.bot) return
+
+      const direction: 'in' | 'out' = msg.out ? 'out' : 'in'
+      const userEntity = chatEntity instanceof Api.User ? chatEntity : null
+
+      await forwardEventToCrm({
+        accountKey: config.accountKey,
+        accountLabel: config.label,
+        chatId,
+        text: rawText,
+        direction,
+        customerName: formatUserName(userEntity, chatId),
+        customerPhone: userEntity?.phone ? `+${userEntity.phone.replace(/^\+/, '')}` : null,
+        operatorName: direction === 'out' ? config.label : null,
+      })
+    } catch (error) {
+      console.error(`[${config.accountKey}] Error handling NewMessage:`, error)
+    }
+  }, new NewMessage({}))
+}
+
+async function startAccount(config: AccountConfig): Promise<ActiveAccount> {
+  const client = new TelegramClient(
+    new StringSession(config.session),
+    API_ID,
+    API_HASH,
+    {
+      connectionRetries: 5,
+      autoReconnect: true,
+    },
+  )
+
+  await client.connect()
+  const authorized = await client.isUserAuthorized()
+  if (!authorized) {
+    throw new Error(`Session for ${config.accountKey} is not authorized. Re-run npm run login.`)
+  }
+
+  const me = await client.getMe()
+  const active: ActiveAccount = {
+    config,
+    client,
+    connected: true,
+    meId: me instanceof Api.User ? me.id.toString() : null,
+    meUsername: me instanceof Api.User && me.username ? me.username : null,
+  }
+
+  attachMessageListener(active)
+  console.log(
+    `[${config.accountKey}] Connected as ${active.meUsername ? `@${active.meUsername}` : active.meId} (${config.label})`,
+  )
+  return active
+}
+
+async function main() {
+  if (!API_ID || !API_HASH) {
+    console.error('[worker] TG_API_ID and TG_API_HASH are required')
+    process.exit(1)
+  }
+
+  const accounts = loadAccounts()
+  if (accounts.length === 0) {
+    console.warn('[worker] No TG_SESSION_* variables found; HTTP server will start in standby mode')
+  }
+
+  const registry = new Map<string, ActiveAccount>()
+
+  for (const config of accounts) {
+    try {
+      const active = await startAccount(config)
+      registry.set(config.accountKey, active)
+    } catch (error) {
+      console.error(`[worker] Failed to start account ${config.accountKey}:`, error)
+    }
+  }
+
+  const app = express()
+  app.use(express.json({ limit: '1mb' }))
+
+  app.get('/health', (_req: Request, res: Response) => {
+    const status = Array.from(registry.values()).map((acc) => ({
+      accountKey: acc.config.accountKey,
+      label: acc.config.label,
+      connected: acc.connected && acc.client.connected,
+      meUsername: acc.meUsername,
+    }))
+    res.json({ ok: true, accounts: status })
+  })
+
+  app.post('/send', async (req: Request, res: Response) => {
+    if (!INTERNAL_SECRET) {
+      res.status(503).json({ message: 'INTERNAL_SECRET is not configured' })
+      return
+    }
+    const provided = req.header('X-Internal-Secret') || req.header('x-internal-secret')
+    if (!isSecretValid(provided)) {
+      res.status(401).json({ message: 'Unauthorized' })
+      return
+    }
+
+    const accountKey = typeof req.body?.accountKey === 'string' ? req.body.accountKey.trim() : ''
+    const peerId = req.body?.peerId != null ? String(req.body.peerId).trim() : ''
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : ''
+
+    if (!accountKey || !peerId || !text) {
+      res.status(400).json({ message: 'accountKey, peerId, and text are required' })
+      return
+    }
+
+    const account = registry.get(accountKey)
+    if (!account) {
+      res.status(404).json({ message: `Account "${accountKey}" is not connected` })
+      return
+    }
+
+    try {
+      await account.client.sendMessage(peerId, { message: text })
+      res.json({ ok: true })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Failed to send Telegram message'
+      console.error(`[${accountKey}] Send failed to ${peerId}:`, error)
+      res.status(502).json({ message })
+    }
+  })
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`[worker] Listening on :${PORT} (accounts: ${registry.size}/${accounts.length})`)
+  })
+}
+
+void main()

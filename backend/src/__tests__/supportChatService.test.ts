@@ -6,9 +6,11 @@ import { up as linkOrders } from '../migrations/20261021200000_support_chat_orde
 import { up as staffThreads } from '../migrations/20261022140000_support_staff_threads'
 import { up as deduplicateConversations } from '../migrations/20261221130000_deduplicate_support_conversations'
 import { up as renameTestuser } from '../migrations/20261221131000_rename_testuser_to_administrator'
+import { up as createTelegramAccounts } from '../migrations/20261222220000_create_telegram_accounts'
 import { keysMatch, readSupportCustomer } from '../modules/support/supportCustomerAuth'
 import { SupportError } from '../modules/support/supportErrors'
 import { assertOperatorRole, formatTelegramOperatorReply, SupportService } from '../modules/support/supportService'
+import { sendViaMtprotoWorker } from '../modules/support/telegramMtprotoClient'
 import { assertSupportWriteAllowed, resetSupportWriteLimits } from '../modules/support/supportWriteLimit'
 import { TelegramService } from '../services/telegramService'
 
@@ -20,6 +22,13 @@ jest.mock('../services/telegramService', () => ({
   TelegramService: {
     sendMessageToUser: jest.fn().mockResolvedValue(true),
   },
+}))
+
+jest.mock('../modules/support/telegramMtprotoClient', () => ({
+  sendViaMtprotoWorker: jest.fn().mockResolvedValue(true),
+  shouldPrefixMtprotoOperator: jest.fn().mockReturnValue(false),
+  isMtprotoSecretValid: jest.fn().mockReturnValue(true),
+  getMtprotoInternalSecret: jest.fn().mockReturnValue('test-secret'),
 }))
 
 const anna = { id: 'user-anna', name: 'Анна Коваль', email: 'anna@example.com', phone: '+375291112233' }
@@ -54,6 +63,7 @@ describe('support chats', () => {
     await up(db)
     await linkOrders(db)
     await staffThreads(db)
+    await createTelegramAccounts(db)
     ;(getDb as jest.Mock).mockResolvedValue(db)
   })
 
@@ -642,5 +652,60 @@ describe('support chats', () => {
     )
     expect(detail.conversation.assignedUserName).toBe('administrator')
     expect(detail.messages[1].operatorName).toBe('administrator')
+  })
+
+  it('keeps separate Telegram conversations per account, routes replies via MTProto worker, and deduplicates outgoing echoes', async () => {
+    (TelegramService.sendMessageToUser as jest.Mock).mockClear()
+    ;(sendViaMtprotoWorker as jest.Mock).mockClear()
+
+    const first = await SupportService.ingestTelegramChat('777', 'Привет в первый аккаунт', {
+      accountKey: 'account_1',
+      accountLabel: 'TG Продажи',
+      customerName: 'Ольга Клиент',
+    })
+    const second = await SupportService.ingestTelegramChat('777', 'Привет во второй аккаунт', {
+      accountKey: 'account_2',
+      accountLabel: 'TG Дизайн',
+      customerName: 'Ольга Клиент',
+    })
+
+    expect(first.id).not.toBe(second.id)
+
+    const queue = await SupportService.listForOperator(maria, 'open')
+    const conv1 = queue.conversations.find((item) => item.id === first.id)
+    const conv2 = queue.conversations.find((item) => item.id === second.id)
+    expect(conv1?.telegramAccountKey).toBe('account_1')
+    expect(conv1?.telegramAccountLabel).toBe('TG Продажи')
+    expect(conv2?.telegramAccountKey).toBe('account_2')
+    expect(conv2?.telegramAccountLabel).toBe('TG Дизайн')
+
+    await SupportService.addOperatorMessage(maria, first.id, 'Добрый день! Чем помочь?')
+    expect(sendViaMtprotoWorker).toHaveBeenCalledWith({
+      accountKey: 'account_1',
+      chatId: '777',
+      text: 'Добрый день! Чем помочь?',
+    })
+    expect(TelegramService.sendMessageToUser).not.toHaveBeenCalled()
+
+    // MTProto echo of the message we just sent from CRM should be ignored
+    const echo = await SupportService.ingestTelegramChat('777', 'Добрый день! Чем помочь?', {
+      accountKey: 'account_1',
+      direction: 'out',
+    })
+    expect(echo.duplicate).toBe(true)
+
+    // Manual reply sent directly from phone should be recorded without echoing back
+    ;(sendViaMtprotoWorker as jest.Mock).mockClear()
+    const manual = await SupportService.ingestTelegramChat('777', 'Отправила макет в почту', {
+      accountKey: 'account_1',
+      direction: 'out',
+    })
+    expect(manual.duplicate).toBe(false)
+    expect(sendViaMtprotoWorker).not.toHaveBeenCalled()
+
+    const detail = await SupportService.getForOperator(maria, first.id)
+    expect(detail.messages).toHaveLength(3)
+    expect(detail.messages[2].text).toBe('Отправила макет в почту')
+    expect(detail.conversation.operatorUnread).toBe(0)
   })
 })

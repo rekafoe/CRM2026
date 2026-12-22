@@ -4,10 +4,12 @@ import { getDb } from '../config/database'
 import { hasColumn } from '../utils/tableSchemaCache'
 import { logger } from '../utils/logger'
 import { instagramWebhookRoutes } from '../modules/instagram'
+import telegramMtprotoWebhookRoutes from './telegramMtprotoWebhook'
 
 const router = Router()
 
 router.use('/instagram', instagramWebhookRoutes)
+router.use('/telegram-mtproto', telegramMtprotoWebhookRoutes)
 
 type BePaidWebhookBody = {
   payment_id?: string

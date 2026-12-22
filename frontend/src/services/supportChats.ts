@@ -11,6 +11,8 @@ export interface OperatorConversation {
   topic: string;
   topicLabel: string;
   channel: 'website' | 'telegram' | 'staff';
+  telegramAccountKey?: string | null;
+  telegramAccountLabel?: string | null;
   orderRef: string | null;
   crmOrderId: number | null;
   crmOrderNumber: string | null;

@@ -5,6 +5,7 @@ import { UserInboxNotificationService } from '../../services/userInboxNotificati
 import { TelegramService } from '../../services/telegramService'
 import { WebsiteCustomer } from './supportCustomerAuth'
 import { SupportError } from './supportErrors'
+import { sendViaMtprotoWorker, shouldPrefixMtprotoOperator } from './telegramMtprotoClient'
 
 export const SUPPORT_TOPICS = [
   { id: 'print_quality', label: 'Качество печати' },
@@ -79,6 +80,8 @@ interface ConversationRow {
   staff_high_unread: number | null
   staff_low_name: string | null
   staff_high_name: string | null
+  telegram_account_key?: string | null
+  telegram_account_label?: string | null
 }
 
 interface MessageRow {
@@ -217,10 +220,29 @@ export function formatTelegramOperatorReply(name: string, role: string, body: st
   return `${who}, ${operatorRoleLabel(role)}:\n${body}`
 }
 
-function telegramChatIdOf(websiteUserId: string | null | undefined): string | null {
+function cleanTelegramAccountKey(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed) return null
+  if (!/^[a-zA-Z0-9_-]{1,40}$/.test(trimmed)) {
+    throw new SupportError(400, 'Некорректный идентификатор Telegram-аккаунта')
+  }
+  return trimmed
+}
+
+function parseTelegramKey(websiteUserId: string | null | undefined): { accountKey: string | null; chatId: string } | null {
   if (!websiteUserId || !websiteUserId.startsWith('tg:')) return null
-  const chatId = websiteUserId.slice(3).trim()
-  return /^-?\d+$/.test(chatId) ? chatId : null
+  const rest = websiteUserId.slice(3).trim()
+  if (/^-?\d+$/.test(rest)) {
+    return { accountKey: null, chatId: rest }
+  }
+  const match = rest.match(/^([a-zA-Z0-9_-]{1,40}):(-?\d+)$/)
+  if (!match) return null
+  return { accountKey: match[1], chatId: match[2] }
+}
+
+function telegramChatIdOf(websiteUserId: string | null | undefined): string | null {
+  return parseTelegramKey(websiteUserId)?.chatId ?? null
 }
 
 function customerStatus(row: ConversationRow): 'open' | 'waiting' | 'closed' {
@@ -264,6 +286,8 @@ function presentOperator(row: ConversationRow, staffId: number) {
     topic: row.topic,
     topicLabel: topicLabel(row.topic),
     channel: row.channel === 'telegram' ? 'telegram' as const : 'website' as const,
+    telegramAccountKey: row.channel === 'telegram' ? (row.telegram_account_key || null) : null,
+    telegramAccountLabel: row.channel === 'telegram' ? (row.telegram_account_label || null) : null,
     orderRef: row.order_ref,
     crmOrderId: row.crm_order_id ?? null,
     crmOrderNumber: row.crm_order_number || null,
@@ -323,6 +347,7 @@ const CONVERSATION_SELECT = `
     c.customer_phone, c.topic, c.subject, c.order_ref, c.status, c.assigned_user_id,
     c.last_message_at, c.last_message_preview, c.operator_unread, c.crm_order_id,
     c.staff_low_id, c.staff_high_id, c.staff_low_unread, c.staff_high_unread,
+    c.telegram_account_key, c.telegram_account_label,
     c.created_at, c.updated_at, c.closed_at,
     u.name AS assigned_name,
     lowu.name AS staff_low_name, highu.name AS staff_high_name,
@@ -1105,6 +1130,7 @@ export class SupportService {
             duplicate: true,
             staffMessage: true,
             telegramChatId: null as string | null,
+          telegramAccountKey: null as string | null,
             peerId: current.staff_low_id === staff.id ? current.staff_high_id : current.staff_low_id,
             publicId: current.public_id,
             conversation: presentStaff(current, staff.id),
@@ -1144,6 +1170,7 @@ export class SupportService {
           duplicate: false,
           staffMessage: true,
           telegramChatId: null as string | null,
+          telegramAccountKey: null as string | null,
           peerId: row.staff_low_id === staff.id ? row.staff_high_id : row.staff_low_id,
           publicId: row.public_id,
           conversation: presentStaff(row, staff.id),
@@ -1169,6 +1196,7 @@ export class SupportService {
           duplicate: true,
           staffMessage: false,
           telegramChatId: null as string | null,
+          telegramAccountKey: null as string | null,
           peerId: null as number | null,
           publicId: current.public_id,
           conversation: presentOperator(current, staff.id),
@@ -1228,10 +1256,12 @@ export class SupportService {
         current.id,
       )
       const row = await requireRow(db, publicIdValue)
+      const parsedTg = parseTelegramKey(row.website_user_id)
       return {
         duplicate: false,
         staffMessage: false,
-        telegramChatId: telegramChatIdOf(row.website_user_id),
+        telegramChatId: parsedTg?.chatId ?? null,
+        telegramAccountKey: parsedTg?.accountKey || row.telegram_account_key || null,
         peerId: null as number | null,
         publicId: row.public_id,
         conversation: presentOperator(row, staff.id),
@@ -1247,10 +1277,21 @@ export class SupportService {
     if (!result.duplicate && result.staffMessage) await notifyStaffMessage(result.peerId, staff, text, result.publicId)
     if (!result.duplicate && result.telegramChatId) {
       try {
-        await TelegramService.sendMessageToUser(
-          result.telegramChatId,
-          formatTelegramOperatorReply(staff.name, staff.role, text),
-        )
+        if (result.telegramAccountKey && result.telegramAccountKey !== 'bot') {
+          const outgoingText = shouldPrefixMtprotoOperator()
+            ? formatTelegramOperatorReply(staff.name, staff.role, text)
+            : text
+          await sendViaMtprotoWorker({
+            accountKey: result.telegramAccountKey,
+            chatId: result.telegramChatId,
+            text: outgoingText,
+          })
+        } else {
+          await TelegramService.sendMessageToUser(
+            result.telegramChatId,
+            formatTelegramOperatorReply(staff.name, staff.role, text),
+          )
+        }
       } catch (error) {
         console.error('Telegram reply saved, delivery failed', error)
       }
@@ -1259,17 +1300,62 @@ export class SupportService {
   }
 
   /**
-   * Свободный текст бота: один открытый диалог channel=telegram, ключ tg:<chat_id>.
+   * Входящее или синхронизированное исходящее сообщение Telegram.
+   * - Бот (без accountKey): ключ tg:<chat_id>
+   * - Отдельный аккаунт (MTProto / Business / Provider): ключ tg:<accountKey>:<chat_id>
    */
-  static async ingestTelegramChat(chatId: string, textValue: unknown) {
+  static async ingestTelegramChat(
+    chatId: string,
+    textValue: unknown,
+    options?: {
+      accountKey?: string | null
+      accountLabel?: string | null
+      customerName?: string | null
+      customerPhone?: string | null
+      direction?: 'in' | 'out'
+      operatorName?: string | null
+    },
+  ) {
     const normalizedChatId = String(chatId).trim()
     if (!/^-?\d+$/.test(normalizedChatId)) throw new SupportError(400, 'Некорректный чат')
     const text = cleanMessage(textValue)
-    const key = `tg:${normalizedChatId}`
-    const profile = await loadTelegramProfile(normalizedChatId)
+    const accountKey = cleanTelegramAccountKey(options?.accountKey)
+    const direction: 'in' | 'out' = options?.direction === 'out' ? 'out' : 'in'
+    const key = accountKey ? `tg:${accountKey}:${normalizedChatId}` : `tg:${normalizedChatId}`
+    const accountLabel =
+      typeof options?.accountLabel === 'string' && options.accountLabel.trim()
+        ? options.accountLabel.trim().slice(0, 60)
+        : null
+    const baseProfile = await loadTelegramProfile(normalizedChatId)
+    const profile = {
+      ...baseProfile,
+      name:
+        typeof options?.customerName === 'string' && options.customerName.trim()
+          ? options.customerName.trim().slice(0, 120)
+          : baseProfile.name,
+      phone:
+        typeof options?.customerPhone === 'string' && options.customerPhone.trim()
+          ? options.customerPhone.trim().slice(0, 40)
+          : baseProfile.phone,
+    }
+    const operatorName =
+      direction === 'out'
+        ? (typeof options?.operatorName === 'string' && options.operatorName.trim()
+            ? options.operatorName.trim().slice(0, 80)
+            : accountLabel || 'Telegram')
+        : null
     const createdAt = nowIso()
 
     const saved = await withTx(async (db) => {
+      let resolvedLabel = accountLabel
+      if (accountKey && !resolvedLabel) {
+        const accountRow = await db.get<{ label: string }>(
+          `SELECT label FROM telegram_accounts WHERE account_key = ? LIMIT 1`,
+          accountKey,
+        ).catch(() => undefined)
+        if (accountRow?.label) resolvedLabel = accountRow.label
+      }
+
       const existing = await db.get<{ id: number; public_id: string; status: string }>(
         `SELECT id, public_id, status FROM support_conversations
          WHERE channel = 'telegram' AND website_user_id = ?
@@ -1278,11 +1364,59 @@ export class SupportService {
         key,
       )
       if (existing) {
+        if (direction === 'out') {
+          const recentOut = await db.get<{ body: string; created_at: string }>(
+            `SELECT body, created_at FROM support_messages
+             WHERE conversation_id = ? AND direction = 'out'
+             ORDER BY id DESC LIMIT 1`,
+            existing.id,
+          )
+          if (
+            recentOut &&
+            normalizeForDedup(recentOut.body) === normalizeForDedup(text) &&
+            isWithinWindow(recentOut.created_at, createdAt, OPERATOR_MESSAGE_DEDUP_WINDOW_MS)
+          ) {
+            return { publicId: existing.public_id, created: false, duplicate: true }
+          }
+          await db.run(
+            `UPDATE support_conversations
+             SET customer_name = ?, customer_email = COALESCE(customer_email, ?), customer_phone = COALESCE(customer_phone, ?),
+                 order_ref = COALESCE(order_ref, ?), crm_order_id = COALESCE(crm_order_id, ?),
+                 telegram_account_key = COALESCE(?, telegram_account_key),
+                 telegram_account_label = COALESCE(?, telegram_account_label),
+                 last_message_at = ?, last_message_preview = ?,
+                 operator_unread = 0, updated_at = ?
+             WHERE id = ?`,
+            profile.name,
+            profile.email,
+            profile.phone,
+            profile.orderNumber,
+            profile.orderId,
+            accountKey,
+            resolvedLabel,
+            createdAt,
+            preview(text),
+            createdAt,
+            existing.id,
+          )
+          await db.run(
+            `INSERT INTO support_messages (conversation_id, direction, body, operator_name, created_at)
+             VALUES (?, 'out', ?, ?, ?)`,
+            existing.id,
+            text,
+            operatorName || resolvedLabel || 'Telegram',
+            createdAt,
+          )
+          return { publicId: existing.public_id, created: false, duplicate: false }
+        }
+
         const reopened = existing.status === 'closed'
         await db.run(
           `UPDATE support_conversations
-           SET customer_name = ?, customer_email = ?, customer_phone = ?,
+           SET customer_name = ?, customer_email = COALESCE(?, customer_email), customer_phone = COALESCE(?, customer_phone),
                order_ref = COALESCE(order_ref, ?), crm_order_id = COALESCE(crm_order_id, ?),
+               telegram_account_key = COALESCE(?, telegram_account_key),
+               telegram_account_label = COALESCE(?, telegram_account_label),
                status = 'open', closed_at = NULL, last_message_at = ?, last_message_preview = ?,
                operator_unread = operator_unread + 1, updated_at = ?
            WHERE id = ?`,
@@ -1291,6 +1425,8 @@ export class SupportService {
           profile.phone,
           profile.orderNumber,
           profile.orderId,
+          accountKey,
+          resolvedLabel,
           createdAt,
           preview(text),
           createdAt,
@@ -1303,43 +1439,57 @@ export class SupportService {
           createdAt,
         )
         if (reopened) await insertEvent(db, existing.id, 'reopened', null)
-        return { publicId: existing.public_id, created: false }
+        return { publicId: existing.public_id, created: false, duplicate: false }
       }
 
       const idValue = publicId()
+      const subject = resolvedLabel || 'Telegram'
       const inserted = await db.run(
         `INSERT INTO support_conversations (
           public_id, channel, website_user_id, customer_name, customer_email, customer_phone,
           topic, subject, order_ref, status, crm_order_id, last_message_at, last_message_preview,
-          customer_unread, operator_unread, created_at, updated_at
-        ) VALUES (?, 'telegram', ?, ?, ?, ?, 'other', 'Telegram', ?, 'open', ?, ?, ?, 0, 1, ?, ?)`,
+          customer_unread, operator_unread, telegram_account_key, telegram_account_label,
+          created_at, updated_at
+        ) VALUES (?, 'telegram', ?, ?, ?, ?, 'other', ?, ?, 'open', ?, ?, ?, 0, ?, ?, ?, ?, ?)`,
         idValue,
         key,
         profile.name,
         profile.email,
         profile.phone,
+        subject,
         profile.orderNumber,
         profile.orderId,
         createdAt,
         preview(text),
+        direction === 'in' ? 1 : 0,
+        accountKey,
+        resolvedLabel,
         createdAt,
         createdAt,
       )
       await db.run(
-        `INSERT INTO support_messages (conversation_id, direction, body, created_at) VALUES (?, 'in', ?, ?)`,
+        `INSERT INTO support_messages (conversation_id, direction, body, operator_name, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
         Number(inserted.lastID),
+        direction,
         text,
+        direction === 'out' ? operatorName || resolvedLabel || 'Telegram' : null,
         createdAt,
       )
-      await insertEvent(db, Number(inserted.lastID), 'opened', null, { channel: 'telegram' })
-      return { publicId: idValue, created: true }
+      await insertEvent(db, Number(inserted.lastID), 'opened', null, {
+        channel: 'telegram',
+        ...(accountKey ? { accountKey } : {}),
+      })
+      return { publicId: idValue, created: true, duplicate: false }
     })
 
     const row = await loadConversation(await getDb(), saved.publicId)
     if (!row) throw new SupportError(404, 'Чат не найден')
     const linked = await rememberOrder(await getDb(), row)
-    await notifyCustomerWrote(linked, text, saved.created)
-    return { id: linked.public_id, created: saved.created }
+    if (!saved.duplicate && direction === 'in') {
+      await notifyCustomerWrote(linked, text, saved.created)
+    }
+    return { id: linked.public_id, created: saved.created, duplicate: saved.duplicate }
   }
 
   static async countAttention(staff: StaffActor) {

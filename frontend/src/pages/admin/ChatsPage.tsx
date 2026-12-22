@@ -63,14 +63,15 @@ function formatListTime(value: string): string {
 
 function channelMark(chat: OperatorConversation): string {
   if (chat.channel === 'staff') return 'Команда';
-  if (chat.channel === 'telegram') return 'Telegram';
+  if (chat.channel === 'telegram') return chat.telegramAccountLabel || 'Telegram';
   return 'Сайт';
 }
 
 function queueSubtitle(chat: OperatorConversation): string {
   if (chat.channel === 'staff') return 'Команда';
   if (chat.channel === 'telegram') {
-    return chat.orderRef ? `Telegram · ${chat.orderRef}` : 'Telegram';
+    const label = chat.telegramAccountLabel || 'Telegram';
+    return chat.orderRef ? `${label} · ${chat.orderRef}` : label;
   }
   return `${chat.topicLabel}${chat.orderRef ? ` · ${chat.orderRef}` : ''}`;
 }
