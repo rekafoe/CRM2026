@@ -866,7 +866,7 @@ export class AiChatService {
 
     const trimmedHistory = messages
       .slice(-MAX_HISTORY_MESSAGES)
-      .map((m) => {
+      .map((m): GeminiContent | null => {
         const isOperator = m.role === 'operator'
         const rawText = String(m.text ?? '').trim().slice(0, MESSAGE_MAX_LEN)
         if (!rawText) return null
