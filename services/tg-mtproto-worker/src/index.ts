@@ -85,7 +85,11 @@ async function forwardEventToCrm(payload: {
     if (!response.ok) {
       const body = await response.text().catch(() => '')
       console.error(`[worker] CRM webhook returned ${response.status}: ${body.slice(0, 300)}`)
+      return
     }
+    console.log(
+      `[${payload.accountKey}] Forwarded ${payload.direction} message from chat ${payload.chatId} -> CRM ${response.status}`,
+    )
   } catch (error) {
     console.error('[worker] Failed to forward message to CRM:', error)
   } finally {
@@ -99,22 +103,48 @@ function attachMessageListener(account: ActiveAccount): void {
   client.addEventHandler(async (event: NewMessageEvent) => {
     try {
       const msg = event.message
-      if (!msg || !event.isPrivate) return
+      if (!msg) return
+
+      const peerClass = msg.peerId?.className
+      const isPrivate = Boolean(event.isPrivate || peerClass === 'PeerUser')
+      const chatId =
+        msg.chatId?.toString() ||
+        (msg.peerId instanceof Api.PeerUser ? msg.peerId.userId.toString() : '')
+
+      if (!isPrivate) {
+        console.log(`[${config.accountKey}] Ignored non-private message (peer=${peerClass || 'unknown'}, chat=${chatId || '?'})`)
+        return
+      }
 
       const rawText = (msg.message || '').trim()
-      if (!rawText) return
+      if (!rawText) {
+        console.log(`[${config.accountKey}] Ignored empty/non-text private message (chat=${chatId || '?'})`)
+        return
+      }
 
-      const chatId = msg.chatId?.toString()
-      if (!chatId || !/^-?\d+$/.test(chatId)) return
+      if (!chatId || !/^-?\d+$/.test(chatId)) {
+        console.log(`[${config.accountKey}] Ignored message with invalid chatId: ${String(chatId)}`)
+        return
+      }
 
       // Игнорируем «Избранное» (сообщения самому себе)
-      if (account.meId && chatId === account.meId) return
+      if (account.meId && chatId === account.meId) {
+        console.log(`[${config.accountKey}] Ignored self message (Saved Messages)`)
+        return
+      }
 
       const chatEntity = await msg.getChat().catch(() => null)
-      if (chatEntity instanceof Api.User && chatEntity.bot) return
+      if (chatEntity instanceof Api.User && chatEntity.bot) {
+        console.log(`[${config.accountKey}] Ignored bot message (chat=${chatId})`)
+        return
+      }
 
       const direction: 'in' | 'out' = msg.out ? 'out' : 'in'
       const userEntity = chatEntity instanceof Api.User ? chatEntity : null
+
+      console.log(
+        `[${config.accountKey}] Received ${direction} message from chat ${chatId}: "${rawText.slice(0, 40)}"`,
+      )
 
       await forwardEventToCrm({
         accountKey: config.accountKey,
@@ -237,7 +267,9 @@ async function main() {
   })
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`[worker] Listening on :${PORT} (accounts: ${registry.size}/${accounts.length})`)
+    console.log(
+      `[worker] Listening on :${PORT} (accounts: ${registry.size}/${accounts.length}, webhook=${CRM_WEBHOOK_URL || 'NOT SET'}, secret=${INTERNAL_SECRET ? 'set' : 'NOT SET'})`,
+    )
   })
 }
 
