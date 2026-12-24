@@ -70,20 +70,31 @@ function channelMark(chat: OperatorConversation): string {
   return 'Сайт';
 }
 
+function shortPersonName(raw?: string | null): string {
+  const parts = String(raw || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'сотрудник';
+  if (parts.length === 1) return parts[0];
+  // In CRM names are usually "Фамилия Имя Отчество"
+  if (parts.length >= 3) {
+    return `${parts[1]} ${parts[0][0]}.`;
+  }
+  return `${parts[0]} ${parts[1][0]}.`;
+}
+
 function assignment(chat: OperatorConversation): { text: string; tone: string } {
   if (chat.channel === 'staff') {
-    if (chat.operatorUnread > 0) return { text: 'Новое', tone: '' };
-    return { text: 'Личный диалог', tone: 'mine' };
+    if (chat.operatorUnread > 0) return { text: 'Новое', tone: 'waiting' };
+    return { text: 'Команда', tone: 'mine' };
   }
   if (chat.status === 'closed') return { text: 'Закрыт', tone: 'closed' };
-  if (chat.awaitingReply && !chat.assignedUserId) return { text: 'Ждёт ответ', tone: '' };
-  if (chat.awaitingReply && chat.mine) return { text: 'Ждёт ответ', tone: '' };
-  if (chat.awaitingReply && chat.assignedUserId && !chat.mine) {
-    return { text: `Ждёт ответ · ${chat.assignedUserName || 'сотрудник'}`, tone: '' };
+  if (!chat.assignedUserId) {
+    return { text: chat.awaitingReply ? 'Не взят · ждёт' : 'Не взят', tone: 'free' };
   }
-  if (!chat.assignedUserId) return { text: 'Не взят', tone: '' };
-  if (chat.mine) return { text: 'Взяли вы', tone: 'mine' };
-  return { text: `Взял: ${chat.assignedUserName || 'сотрудник'}`, tone: 'held' };
+  const owner = chat.mine ? 'Вы' : shortPersonName(chat.assignedUserName);
+  if (chat.awaitingReply) {
+    return { text: `${owner} · ждёт ответ`, tone: chat.mine ? 'mine-wait' : 'waiting' };
+  }
+  return { text: owner, tone: chat.mine ? 'mine' : 'held' };
 }
 
 function applyScript(body: string, chat: OperatorConversation): string {
@@ -1373,7 +1384,10 @@ export const ChatsPage: React.FC = () => {
                     className={`chats-tab${filter === item.id ? ' is-on' : ''}`}
                     onClick={() => setFilter(item.id)}
                   >
-                    {item.label}
+                    <span>{item.label}</span>
+                    {item.id === 'unassigned' && unassignedCount > 0 && (
+                      <span className="chats-tab-count">{unassignedCount}</span>
+                    )}
                   </button>
                 ))}
               </div>
@@ -1453,8 +1467,20 @@ export const ChatsPage: React.FC = () => {
             {!loading && conversations.map((chat) => {
               const label = assignment(chat);
               const open = chat.id === selectedId;
+              const statusClass = chat.status === 'closed'
+                ? 'is-closed'
+                : !chat.assignedUserId && chat.channel !== 'staff'
+                  ? 'is-free'
+                  : chat.awaitingReply
+                    ? 'is-waiting'
+                    : chat.mine
+                      ? 'is-mine'
+                      : 'is-held';
               return (
-                <article key={chat.id} className={`chats-row${open ? ' is-on' : ''}${chat.awaitingReply ? ' is-waiting' : ''}`}>
+                <article
+                  key={chat.id}
+                  className={`chats-row ${statusClass}${open ? ' is-on' : ''}`}
+                >
                   <button type="button" className="chats-who" onClick={() => choose(chat.id)}>
                     <span className={`chats-ava ${avatarTone(chat.customerName)}`}>{initials(chat.customerName)}</span>
                     <span className="chats-meta">
@@ -1462,98 +1488,24 @@ export const ChatsPage: React.FC = () => {
                         <span className="chats-name">{chat.customerName}</span>
                         <span className="chats-time">{formatListTime(chat.lastMessageAt)}</span>
                       </span>
-                      <span className="chats-sub">
-                        {chat.channel === 'telegram' && (
-                          <span className="chats-channel-pill is-tg">{chat.telegramAccountLabel || 'Telegram'}</span>
-                        )}
-                        {chat.channel === 'website' && (
-                          <span className="chats-channel-pill is-site">Сайт</span>
-                        )}
-                        {chat.channel === 'telegram'
-                          ? (chat.orderRef || '')
-                          : chat.channel === 'staff'
-                            ? 'Команда'
-                            : `${chat.topicLabel}${chat.orderRef ? ` · ${chat.orderRef}` : ''}`}
-                      </span>
                       <span className="chats-preview">{chat.lastMessagePreview || (chat.channel === 'staff' ? 'Диалог открыт' : 'Новое обращение')}</span>
                       <span className="chats-foot">
-                        <span className={`chats-state ${label.tone}`}>{label.text}</span>
+                        <span className="chats-foot-tags">
+                          <span className={`chats-state ${label.tone}`}>
+                            <span className="chats-state-dot" aria-hidden="true" />
+                            {label.text}
+                          </span>
+                          {chat.channel === 'telegram' && chat.telegramAccountLabel && (
+                            <span className="chats-row-tag">{chat.telegramAccountLabel}</span>
+                          )}
+                          {chat.channel !== 'staff' && chat.orderRef && (
+                            <span className="chats-row-tag">{chat.orderRef}</span>
+                          )}
+                        </span>
                         {chat.operatorUnread > 0 && <span className="chats-badge">{chat.operatorUnread}</span>}
                       </span>
                     </span>
                   </button>
-                  {open && chat.channel !== 'staff' && chat.status !== 'closed' && (
-                    <div className="chats-acts">
-                      {!chat.assignedUserId && (
-                        <button type="button" className="chats-btn go" disabled={busy} onClick={() => void run(async () => {
-                          const result = await supportChatsApi.claim(chat.id);
-                          setConversations((current) => current.map((item) => item.id === chat.id ? result.conversation : item));
-                        })}
-                        >
-                          Взять
-                        </button>
-                      )}
-                      {chat.assignedUserId && !chat.mine && (
-                        <button type="button" className="chats-btn go" disabled={busy} onClick={() => {
-                          const who = chat.assignedUserName || 'другой оператор';
-                          if (!window.confirm(`Чат сейчас ведёт ${who}. Перехватить диалог?`)) return;
-                          void run(async () => {
-                            const result = await supportChatsApi.claim(chat.id, true);
-                            setConversations((current) => current.map((item) => item.id === chat.id ? result.conversation : item));
-                          });
-                        }}
-                        >
-                          Перехватить
-                        </button>
-                      )}
-                      {(chat.mine || me?.role === 'admin' || !chat.assignedUserId) && (
-                        <>
-                          <select
-                            className="chats-btn"
-                            aria-label="Кому передать"
-                            value={transferTo}
-                            onChange={(event) => setTransferTo(Number(event.target.value))}
-                          >
-                            {operators.map((operator) => (
-                              <option key={operator.id} value={operator.id}>{operator.name}</option>
-                            ))}
-                          </select>
-                          <button type="button" className="chats-btn" disabled={busy || transferTo === ''} onClick={() => void run(async () => {
-                            const result = await supportChatsApi.transfer(chat.id, Number(transferTo));
-                            setConversations((current) => current.map((item) => item.id === chat.id ? result.conversation : item));
-                          })}
-                          >
-                            Передать
-                          </button>
-                        </>
-                      )}
-                      {(chat.mine || me?.role === 'admin') && chat.assignedUserId && (
-                        <button type="button" className="chats-btn warn" disabled={busy} onClick={() => void run(async () => {
-                          const result = await supportChatsApi.release(chat.id);
-                          setConversations((current) => current.map((item) => item.id === chat.id ? result.conversation : item));
-                        })}
-                        >
-                          Снять
-                        </button>
-                      )}
-                      {(chat.mine || me?.role === 'admin' || !chat.assignedUserId) && (
-                        <button type="button" className="chats-btn stop" disabled={busy} onClick={() => {
-                          if (!closeArmed) {
-                            setCloseArmed(true);
-                            return;
-                          }
-                          void run(async () => {
-                            const result = await supportChatsApi.close(chat.id);
-                            setCloseArmed(false);
-                            setConversations((current) => current.map((item) => item.id === chat.id ? result.conversation : item));
-                          });
-                        }}
-                        >
-                          {closeArmed ? 'Точно закрыть' : 'Закрыть'}
-                        </button>
-                      )}
-                    </div>
-                  )}
                 </article>
               );
             })}
@@ -1660,7 +1612,110 @@ export const ChatsPage: React.FC = () => {
                     {selected.channel !== 'staff' && <span className="chats-chip">{selected.topicLabel}</span>}
                   </div>
                 </div>
-                <div className="chats-owner">{selected.channel === 'staff' ? 'Пишете' : 'Ведёт'}<strong>{selected.channel === 'staff' ? selected.customerName : (selected.assignedUserId ? (selected.assignedUserName || 'вы') : 'ещё никто')}</strong></div>
+                <div className="chats-head-right">
+                  <div className="chats-owner">
+                    {selected.channel === 'staff' ? 'Пишете' : 'Ведёт'}
+                    <strong>
+                      {selected.channel === 'staff'
+                        ? shortPersonName(selected.customerName)
+                        : selected.assignedUserId
+                          ? (selected.mine ? 'Вы' : shortPersonName(selected.assignedUserName))
+                          : 'Свободен'}
+                    </strong>
+                  </div>
+                  {selected.channel !== 'staff' && selected.status !== 'closed' && (
+                    <div className="chats-head-acts">
+                      {!selected.assignedUserId && (
+                        <button
+                          type="button"
+                          className="chats-btn go"
+                          disabled={busy}
+                          onClick={() => void run(async () => {
+                            const result = await supportChatsApi.claim(selected.id);
+                            setConversations((current) => current.map((item) => item.id === selected.id ? result.conversation : item));
+                          })}
+                        >
+                          Взять
+                        </button>
+                      )}
+                      {selected.assignedUserId && !selected.mine && (
+                        <button
+                          type="button"
+                          className="chats-btn go"
+                          disabled={busy}
+                          onClick={() => {
+                            const who = selected.assignedUserName || 'другой оператор';
+                            if (!window.confirm(`Чат сейчас ведёт ${who}. Перехватить диалог?`)) return;
+                            void run(async () => {
+                              const result = await supportChatsApi.claim(selected.id, true);
+                              setConversations((current) => current.map((item) => item.id === selected.id ? result.conversation : item));
+                            });
+                          }}
+                        >
+                          Перехватить
+                        </button>
+                      )}
+                      {(selected.mine || me?.role === 'admin' || !selected.assignedUserId) && (
+                        <div className="chats-transfer-group">
+                          <select
+                            className="chats-btn chats-transfer-select"
+                            aria-label="Кому передать"
+                            value={transferTo}
+                            onChange={(event) => setTransferTo(Number(event.target.value))}
+                          >
+                            {operators.map((operator) => (
+                              <option key={operator.id} value={operator.id}>{shortPersonName(operator.name)}</option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            className="chats-btn"
+                            disabled={busy || transferTo === ''}
+                            onClick={() => void run(async () => {
+                              const result = await supportChatsApi.transfer(selected.id, Number(transferTo));
+                              setConversations((current) => current.map((item) => item.id === selected.id ? result.conversation : item));
+                            })}
+                          >
+                            Передать
+                          </button>
+                        </div>
+                      )}
+                      {(selected.mine || me?.role === 'admin') && selected.assignedUserId && (
+                        <button
+                          type="button"
+                          className="chats-btn warn"
+                          disabled={busy}
+                          onClick={() => void run(async () => {
+                            const result = await supportChatsApi.release(selected.id);
+                            setConversations((current) => current.map((item) => item.id === selected.id ? result.conversation : item));
+                          })}
+                        >
+                          Снять
+                        </button>
+                      )}
+                      {(selected.mine || me?.role === 'admin' || !selected.assignedUserId) && (
+                        <button
+                          type="button"
+                          className="chats-btn stop"
+                          disabled={busy}
+                          onClick={() => {
+                            if (!closeArmed) {
+                              setCloseArmed(true);
+                              return;
+                            }
+                            void run(async () => {
+                              const result = await supportChatsApi.close(selected.id);
+                              setCloseArmed(false);
+                              setConversations((current) => current.map((item) => item.id === selected.id ? result.conversation : item));
+                            });
+                          }}
+                        >
+                          {closeArmed ? 'Точно?' : 'Закрыть'}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
               </header>
               <div className="chats-log" ref={logRef}>
                 {detailLoading && messages.length === 0 ? (
