@@ -118,6 +118,9 @@ export const InstagramInboxPage: React.FC<InstagramInboxPageProps> = ({
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const pollingInFlightRef = useRef(false);
+  const selectedIdRef = useRef<number | null>(null);
+  const aiDraftReqSeqRef = useRef(0);
+  selectedIdRef.current = selectedId;
 
   const selected = useMemo(
     () => conversations.find((c) => c.id === selectedId) || null,
@@ -195,13 +198,18 @@ export const InstagramInboxPage: React.FC<InstagramInboxPageProps> = ({
       if (!isAdmin) return;
       try {
         const data = await instagramApi.getConversation(convId);
-        setMessages(data.messages);
+        // Не перезаписываем сообщения, если пользователь уже переключился на другой диалог
+        if (selectedIdRef.current === convId) {
+          setMessages(data.messages);
+        }
         setConversations((prev) =>
           prev.map((item) => (item.id === data.conversation.id ? { ...item, ...data.conversation } : item)),
         );
-        if (!silent) setError(null);
+        if (!silent && selectedIdRef.current === convId) setError(null);
       } catch (err) {
-        if (!silent) setError(err instanceof Error ? err.message : 'Не удалось загрузить сообщения');
+        if (!silent && selectedIdRef.current === convId) {
+          setError(err instanceof Error ? err.message : 'Не удалось загрузить сообщения');
+        }
       }
     },
     [isAdmin],
@@ -220,12 +228,19 @@ export const InstagramInboxPage: React.FC<InstagramInboxPageProps> = ({
   }, [roleChecked, isAdmin, loadConversations]);
 
   useEffect(() => {
+    // При переключении на другой диалог полностью сбрасываем черновик и AI-состояние предыдущего чата
+    aiDraftReqSeqRef.current += 1;
+    setDraft('');
     setAiDraftMeta(null);
     setLastAiDraftText(null);
+    setAiDraftLoading(false);
+    setCopiedDraft(false);
+    setSavedExampleNotice(false);
     if (!selectedId || !isAdmin) {
       setMessages([]);
       return;
     }
+    setMessages([]);
     void loadThread(selectedId, false);
   }, [selectedId, isAdmin, loadThread]);
 
@@ -253,26 +268,33 @@ export const InstagramInboxPage: React.FC<InstagramInboxPageProps> = ({
   const handleSendReply = async (event: FormEvent) => {
     event.preventDefault();
     if (!selected || !draft.trim() || sending) return;
+    const targetConvId = selected.id;
+    const sentText = draft.trim();
+    const prevAiDraft = lastAiDraftText || undefined;
     setSending(true);
     setError(null);
     try {
-      const res = await instagramApi.sendMessage(selected.id, draft.trim(), lastAiDraftText || undefined);
-      setDraft('');
-      setAiDraftMeta(null);
-      setLastAiDraftText(null);
-      if (lastAiDraftText && lastAiDraftText.trim() !== draft.trim()) {
+      const res = await instagramApi.sendMessage(targetConvId, sentText, prevAiDraft);
+      if (selectedIdRef.current === targetConvId) {
+        setDraft('');
+        setAiDraftMeta(null);
+        setLastAiDraftText(null);
+        setMessages((prev) =>
+          prev.some((m) => m.id === res.message.id)
+            ? prev.map((m) => (m.id === res.message.id ? res.message : m))
+            : [...prev, res.message],
+        );
+      }
+      if (prevAiDraft && prevAiDraft.trim() !== sentText) {
         void loadExamples(examplesFilter);
       }
-      setMessages((prev) =>
-        prev.some((m) => m.id === res.message.id)
-          ? prev.map((m) => (m.id === res.message.id ? res.message : m))
-          : [...prev, res.message],
-      );
       setConversations((prev) =>
         prev.map((c) => (c.id === res.conversation.id ? res.conversation : c)),
       );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Не удалось отправить сообщение');
+      if (selectedIdRef.current === targetConvId) {
+        setError(err instanceof Error ? err.message : 'Не удалось отправить сообщение');
+      }
     } finally {
       setSending(false);
     }
@@ -280,17 +302,24 @@ export const InstagramInboxPage: React.FC<InstagramInboxPageProps> = ({
 
   const handleGenerateAiDraft = async () => {
     if (!selected || aiDraftLoading || messages.length === 0) return;
+    const targetConvId = selected.id;
+    const reqSeq = ++aiDraftReqSeqRef.current;
     setAiDraftLoading(true);
     setError(null);
     try {
-      const res = await instagramApi.generateAiDraft(selected.id);
+      const res = await instagramApi.generateAiDraft(targetConvId);
+      // Игнорируем устаревший ответ AI, если пользователь уже переключился на другого клиента
+      if (selectedIdRef.current !== targetConvId || aiDraftReqSeqRef.current !== reqSeq) return;
       setDraft(res.reply);
       setLastAiDraftText(res.reply);
       setAiDraftMeta({ model: res.model, toolCalls: res.toolCalls || [] });
     } catch (err) {
+      if (selectedIdRef.current !== targetConvId || aiDraftReqSeqRef.current !== reqSeq) return;
       setError(err instanceof Error ? err.message : 'Не удалось сгенерировать черновик AI');
     } finally {
-      setAiDraftLoading(false);
+      if (aiDraftReqSeqRef.current === reqSeq) {
+        setAiDraftLoading(false);
+      }
     }
   };
 

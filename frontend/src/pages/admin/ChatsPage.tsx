@@ -467,6 +467,9 @@ export const ChatsPage: React.FC = () => {
   const inFlightDetailRef = useRef(false);
   const detailReqSeqRef = useRef(0);
   const lastSelectedIdRef = useRef<string | null>(null);
+  const selectedIdRef = useRef<string | null>(null);
+  const aiDraftReqSeqRef = useRef(0);
+  selectedIdRef.current = selectedId;
 
   const isAdmin = me?.role === 'admin';
   const isCustomerMode = mode === 'site' || mode === 'telegram';
@@ -728,11 +731,16 @@ export const ChatsPage: React.FC = () => {
     const switched = lastSelectedIdRef.current !== selectedId;
     lastSelectedIdRef.current = selectedId;
     if (switched) {
+      aiDraftReqSeqRef.current += 1;
       setMessages([]);
       setDraft('');
+      setPendingFile(null);
       setInserted(null);
       setCloseArmed(false);
       setNotesModalOpen(false);
+      setAiDraftLoading(false);
+      setCopiedDraft(false);
+      setSavedExampleNotice(false);
     }
     void loadDetail(selectedId, !switched);
   }, [loadDetail, mode, selectedId]);
@@ -1029,18 +1037,25 @@ export const ChatsPage: React.FC = () => {
 
   const handleGenerateAiDraft = async () => {
     if (!isAdmin || !selected || selected.channel === 'staff' || aiDraftLoading || messages.length === 0) return;
+    const targetConvId = selected.id;
+    const reqSeq = ++aiDraftReqSeqRef.current;
     setAiDraftLoading(true);
     setError(null);
     try {
-      const res = await supportChatsApi.generateAiDraft(selected.id);
+      const res = await supportChatsApi.generateAiDraft(targetConvId);
+      // Игнорируем устаревший ответ AI, если оператор уже переключился на другой диалог
+      if (selectedIdRef.current !== targetConvId || aiDraftReqSeqRef.current !== reqSeq) return;
       setDraft(res.reply);
       setInserted(null);
       setLastAiDraftText(res.reply);
       setAiDraftMeta({ model: res.model, toolCalls: res.toolCalls || [] });
     } catch (err) {
+      if (selectedIdRef.current !== targetConvId || aiDraftReqSeqRef.current !== reqSeq) return;
       setError(err instanceof Error ? err.message : 'Не удалось сгенерировать черновик AI');
     } finally {
-      setAiDraftLoading(false);
+      if (aiDraftReqSeqRef.current === reqSeq) {
+        setAiDraftLoading(false);
+      }
     }
   };
 

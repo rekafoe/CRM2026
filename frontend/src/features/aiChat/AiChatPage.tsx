@@ -112,6 +112,9 @@ export const AiChatPage: React.FC = () => {
     if (!silent) {
       setLoadingMessages(true);
       setError(null);
+      if (sessionId !== activeSessionId) {
+        setInput('');
+      }
     }
     try {
       const res = await getAiChatSession(sessionId);
