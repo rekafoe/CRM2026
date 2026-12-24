@@ -79,6 +79,22 @@ async function markInvalidRecipientFailed(id: number): Promise<void> {
   );
 }
 
+function formatMailError(e: unknown): string {
+  const msg = e instanceof Error ? e.message : String(e);
+  const meta =
+    e && typeof e === 'object'
+      ? (e as NodeJS.ErrnoException & { responseCode?: number | string })
+      : null;
+  const tags: string[] = [];
+  if (meta?.code && !msg.includes(String(meta.code))) {
+    tags.push(String(meta.code));
+  }
+  if (meta?.responseCode != null && !msg.includes(String(meta.responseCode))) {
+    tags.push(String(meta.responseCode));
+  }
+  return tags.length > 0 ? `[${tags.join(' ')}] ${msg}` : msg;
+}
+
 /**
  * Обработать одно задание (если есть).
  */
@@ -137,7 +153,7 @@ export async function processOneMailJob(): Promise<boolean> {
       }
     }
   } catch (e: unknown) {
-    const msg = e instanceof Error ? e.message : String(e);
+    const msg = formatMailError(e);
     const ne = e && typeof e === 'object' ? (e as NodeJS.ErrnoException & { address?: string; port?: number }) : null;
     logger.warn('Mail job send failed', {
       id,

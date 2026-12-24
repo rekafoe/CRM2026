@@ -199,3 +199,93 @@
   resize: vertical;
   box-sizing: border-box;
 }
+
+.client-notify-journal-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.client-notify-journal-search {
+  flex: 2;
+  min-width: 220px;
+}
+
+.client-notify-journal-table {
+  font-size: 13px;
+}
+
+.client-notify-journal-table td {
+  vertical-align: top;
+}
+
+.client-notify-nowrap {
+  white-space: nowrap;
+}
+
+.client-notify-break {
+  word-break: break-word;
+  min-width: 150px;
+}
+
+.client-notify-subject {
+  min-width: 160px;
+  max-width: 240px;
+  word-break: break-word;
+}
+
+.client-notify-error-cell {
+  min-width: 200px;
+  max-width: 340px;
+  word-break: break-word;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.client-notify-job-id {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.client-notify-status {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.client-notify-status--sent {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.client-notify-status--failed {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.client-notify-status--pending {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.client-notify-status--sending {
+  background: #dbeafe;
+  color: #1e40af;
+}
+
+.client-notify-journal-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.client-notify-journal-pager {
+  display: flex;
+  gap: 8px;
+}

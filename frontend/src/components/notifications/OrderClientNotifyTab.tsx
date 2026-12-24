@@ -16,6 +16,7 @@ import type { OrderEmailRuleRow, EmailTemplateRow } from '../../api/mailApi';
 import type { MailDiagnosticsResponse, MailDiagnosticStep } from '../../api/mailApi';
 import { fetchSmsConfig, fetchOrderSmsRules, patchOrderSmsRule } from '../../api/smsApi';
 import type { OrderSmsRuleRow } from '../../api/smsApi';
+import { MailOutboxJournal } from './MailOutboxJournal';
 import './OrderClientNotifyTab.css';
 
 /**
@@ -51,6 +52,7 @@ export const OrderClientNotifyTab: React.FC = () => {
   const [testResult, setTestResult] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
   const [diagnostics, setDiagnostics] = useState<MailDiagnosticsResponse | null>(null);
   const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
+  const [journalRefreshKey, setJournalRefreshKey] = useState(0);
   const [togglingId, setTogglingId] = useState<number | null>(null);
   const [smsEnabled, setSmsEnabled] = useState<boolean | null>(null);
   const [smsDebounce, setSmsDebounce] = useState<number | null>(null);
@@ -273,6 +275,7 @@ export const OrderClientNotifyTab: React.FC = () => {
         message,
       });
       void load();
+      setJournalRefreshKey((k) => k + 1);
     } catch (e) {
       const message = e instanceof Error ? e.message : 'Не удалось поставить тест в очередь';
       setTestResult({ type: 'error', message });
@@ -419,6 +422,13 @@ export const OrderClientNotifyTab: React.FC = () => {
             </p>
           )}
         </div>
+
+        <MailOutboxJournal
+          refreshKey={journalRefreshKey}
+          onJobRetried={() => {
+            void fetchMailStats().then(setStats).catch(() => undefined);
+          }}
+        />
 
         <div className="settings-section">
           <h4>SMS (сайт, авто)</h4>

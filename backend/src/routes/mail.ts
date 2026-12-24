@@ -16,9 +16,12 @@ import { getDb } from '../config/database';
 import {
   enqueueMail,
   getMailOutboxStats,
-  listMailJobsForOrder,
+  listMailJobs,
   noteMailJobBounce,
   processMailOutboxBatch,
+  retryMailJob,
+  type MailJobStatus,
+  type MailJobType,
 } from '../services/mailOutboxService';
 import {
   accountMailingStatus,
@@ -290,21 +293,83 @@ router.get(
   })
 );
 
+const ALLOWED_JOB_STATUSES = new Set<MailJobStatus>(['pending', 'sending', 'sent', 'failed']);
+const ALLOWED_JOB_TYPES = new Set<MailJobType>(['transactional', 'marketing']);
+
 /**
- * GET /api/mail/jobs?orderId= — логи писем по заказу (context_order_id).
+ * GET /api/mail/jobs — журнал писем очереди mail_jobs (admin).
+ * Поддерживает фильтры: orderId, status, jobType, q, limit, offset.
  */
 router.get(
   '/jobs',
   asyncHandler(async (req, res) => {
     if (!requireAdmin(req as AuthenticatedRequest, res)) return;
-    const orderId = Number((req.query as { orderId?: string }).orderId);
-    if (!Number.isFinite(orderId)) {
-      res.status(400).json({ error: 'orderId query required' });
+    const query = req.query as {
+      orderId?: string;
+      status?: string;
+      jobType?: string;
+      q?: string;
+      limit?: string;
+      offset?: string;
+    };
+
+    let orderId: number | undefined;
+    if (query.orderId != null && String(query.orderId).trim() !== '') {
+      const parsed = Number(query.orderId);
+      if (!Number.isFinite(parsed)) {
+        res.status(400).json({ error: 'Invalid orderId query' });
+        return;
+      }
+      orderId = parsed;
+    }
+
+    const rawStatus = String(query.status || '').trim() as MailJobStatus;
+    const status = ALLOWED_JOB_STATUSES.has(rawStatus) ? rawStatus : undefined;
+
+    const rawJobType = String(query.jobType || '').trim() as MailJobType;
+    const jobType = ALLOWED_JOB_TYPES.has(rawJobType) ? rawJobType : undefined;
+
+    const limit = Number(query.limit) || (orderId != null ? 30 : 50);
+    const offset = Number(query.offset) || 0;
+    const q = typeof query.q === 'string' ? query.q.trim() : undefined;
+
+    const result = await listMailJobs({
+      orderId,
+      status,
+      jobType,
+      q,
+      limit,
+      offset,
+    });
+    res.json(result);
+  })
+);
+
+/**
+ * POST /api/mail/jobs/:id/retry — вернуть упавшее письмо (failed) в очередь (admin).
+ */
+router.post(
+  '/jobs/:id/retry',
+  asyncHandler(async (req, res) => {
+    if (!requireAdmin(req as AuthenticatedRequest, res)) return;
+    const id = Number(req.params.id);
+    const r = await retryMailJob(id);
+    if (!r.ok) {
+      if ('error' in r && r.error === 'not_found') {
+        res.status(404).json({ error: 'Job not found' });
+        return;
+      }
+      res.status(409).json({ error: 'Повторить можно только письмо со статусом failed' });
       return;
     }
-    const limit = Number((req.query as { limit?: string }).limit) || 30;
-    const jobs = await listMailJobsForOrder(orderId, limit);
-    res.json({ jobs });
+    setImmediate(() => {
+      void processMailOutboxBatch(3).catch((e: unknown) => {
+        logger.warn('processMailOutboxBatch after /mail/jobs/:id/retry', {
+          error: e instanceof Error ? e.message : String(e),
+        });
+      });
+    });
+    res.json({ ok: true, id });
   })
 );
 
