@@ -62,12 +62,30 @@ export interface MailJobListRow {
   subject: string;
   status: string;
   attempts: number;
+  max_attempts?: number;
+  next_attempt_at?: string | null;
   last_error: string | null;
   job_type: string;
+  context_order_id?: number | null;
+  order_number?: string | null;
   created_at: string;
   updated_at: string;
   first_opened_at: string | null;
   bounce_noted_at: string | null;
+}
+
+export interface MailJobsQueryParams {
+  orderId?: number;
+  status?: '' | 'pending' | 'sending' | 'sent' | 'failed';
+  jobType?: '' | 'transactional' | 'marketing';
+  q?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface MailJobsResponse {
+  jobs: MailJobListRow[];
+  total: number;
 }
 
 export async function fetchMailConfig(): Promise<MailConfigResponse> {
@@ -132,13 +150,31 @@ export async function patchOrderEmailTemplate(
   return data.template;
 }
 
+export async function fetchMailJobs(params: MailJobsQueryParams = {}): Promise<MailJobsResponse> {
+  const query: Record<string, string | number> = {};
+  if (params.orderId != null) query.orderId = params.orderId;
+  if (params.status) query.status = params.status;
+  if (params.jobType) query.jobType = params.jobType;
+  if (params.q && params.q.trim()) query.q = params.q.trim();
+  if (params.limit != null) query.limit = params.limit;
+  if (params.offset != null) query.offset = params.offset;
+  const { data } = await apiClient.get<MailJobsResponse>('/mail/jobs', { params: query });
+  return {
+    jobs: Array.isArray(data?.jobs) ? data.jobs : [],
+    total: Number(data?.total ?? (Array.isArray(data?.jobs) ? data.jobs.length : 0)),
+  };
+}
+
 export async function fetchMailJobsByOrder(
   orderId: number,
   limit = 30
 ): Promise<{ jobs: MailJobListRow[] }> {
-  const { data } = await apiClient.get<{ jobs: MailJobListRow[] }>('/mail/jobs', {
-    params: { orderId, limit },
-  });
+  const data = await fetchMailJobs({ orderId, limit });
+  return { jobs: data.jobs };
+}
+
+export async function postMailJobRetry(jobId: number): Promise<{ ok: boolean; id: number }> {
+  const { data } = await apiClient.post<{ ok: boolean; id: number }>(`/mail/jobs/${jobId}/retry`);
   return data;
 }
 

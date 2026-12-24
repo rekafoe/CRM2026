@@ -122,12 +122,25 @@ export interface MailJobListRow {
   subject: string;
   status: string;
   attempts: number;
+  max_attempts: number;
+  next_attempt_at: string | null;
   last_error: string | null;
   job_type: string;
+  context_order_id: number | null;
+  order_number: string | null;
   created_at: string;
   updated_at: string;
   first_opened_at: string | null;
   bounce_noted_at: string | null;
+}
+
+export interface ListMailJobsFilter {
+  orderId?: number;
+  status?: MailJobStatus;
+  jobType?: MailJobType;
+  q?: string;
+  limit?: number;
+  offset?: number;
 }
 
 /**
@@ -151,23 +164,107 @@ export async function noteMailJobBounce(jobId: number): Promise<{ ok: true } | {
 }
 
 /**
+ * Повторно поставить упавшее письмо (status='failed') в очередь.
+ */
+export async function retryMailJob(
+  jobId: number
+): Promise<{ ok: true } | { ok: false; error: 'not_found' | 'invalid_status' }> {
+  const id = Number(jobId);
+  if (!Number.isFinite(id) || id < 1) {
+    return { ok: false, error: 'not_found' };
+  }
+  const db = await getDb();
+  const row = await db.get<{ id: number; status: string }>(
+    'SELECT id, status FROM mail_jobs WHERE id = ?',
+    [id]
+  );
+  if (!row) return { ok: false, error: 'not_found' };
+  if (row.status !== 'failed') return { ok: false, error: 'invalid_status' };
+
+  await db.run(
+    `UPDATE mail_jobs
+     SET status = 'pending',
+         attempts = 0,
+         next_attempt_at = NULL,
+         last_error = NULL,
+         updated_at = datetime('now')
+     WHERE id = ?`,
+    [id]
+  );
+  return { ok: true };
+}
+
+/**
+ * Журнал исходящих писем очереди mail_jobs с фильтрами.
+ */
+export async function listMailJobs(
+  filter: ListMailJobsFilter = {}
+): Promise<{ jobs: MailJobListRow[]; total: number }> {
+  const db = await getDb();
+  const conditions: string[] = [];
+  const params: Array<string | number> = [];
+
+  if (filter.orderId != null && Number.isFinite(filter.orderId)) {
+    conditions.push('mj.context_order_id = ?');
+    params.push(Number(filter.orderId));
+  }
+  if (filter.status) {
+    conditions.push('mj.status = ?');
+    params.push(filter.status);
+  }
+  if (filter.jobType) {
+    conditions.push('mj.job_type = ?');
+    params.push(filter.jobType);
+  }
+  const q = typeof filter.q === 'string' ? filter.q.trim() : '';
+  if (q) {
+    const like = `%${q}%`;
+    conditions.push(
+      '(mj.to_email LIKE ? OR mj.subject LIKE ? OR COALESCE(mj.last_error, \'\') LIKE ? OR COALESCE(o.number, \'\') LIKE ?)'
+    );
+    params.push(like, like, like, like);
+  }
+
+  const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const lim = Math.min(200, Math.max(1, Number(filter.limit) || 50));
+  const off = Math.max(0, Number(filter.offset) || 0);
+
+  const countRow = await db.get<{ c: number }>(
+    `SELECT COUNT(1) as c
+     FROM mail_jobs mj
+     LEFT JOIN orders o ON o.id = mj.context_order_id
+     ${whereSql}`,
+    ...params
+  );
+
+  const rows = (await db.all(
+    `SELECT mj.id, mj.to_email, mj.subject, mj.status, mj.attempts, mj.max_attempts,
+            mj.next_attempt_at, mj.last_error, mj.job_type, mj.context_order_id,
+            o.number as order_number, mj.created_at, mj.updated_at,
+            mj.first_opened_at, mj.bounce_noted_at
+     FROM mail_jobs mj
+     LEFT JOIN orders o ON o.id = mj.context_order_id
+     ${whereSql}
+     ORDER BY mj.id DESC
+     LIMIT ? OFFSET ?`,
+    ...params,
+    lim,
+    off
+  )) as MailJobListRow[];
+
+  return {
+    jobs: Array.isArray(rows) ? rows : [],
+    total: Number(countRow?.c ?? 0),
+  };
+}
+
+/**
  * Письма в очереди, связанные с заказом (context_order_id).
  */
 export async function listMailJobsForOrder(
   orderId: number,
   limit: number = 30
 ): Promise<MailJobListRow[]> {
-  const db = await getDb();
-  const lim = Math.min(100, Math.max(1, limit));
-  const rows = (await db.all(
-    `SELECT id, to_email, subject, status, attempts, last_error, job_type, created_at, updated_at,
-            first_opened_at, bounce_noted_at
-     FROM mail_jobs
-     WHERE context_order_id = ?
-     ORDER BY id DESC
-     LIMIT ?`,
-    orderId,
-    lim
-  )) as MailJobListRow[];
-  return Array.isArray(rows) ? rows : [];
+  const { jobs } = await listMailJobs({ orderId, limit: Math.min(100, Math.max(1, limit)) });
+  return jobs;
 }
