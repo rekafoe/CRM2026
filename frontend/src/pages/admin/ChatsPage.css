@@ -1028,10 +1028,10 @@ a.chats-chip-link {
 
 .chats-sheet textarea {
   width: 100%;
-  min-height: 44px;
-  max-height: 168px;
+  min-height: 76px;
+  max-height: 60vh;
   border: 0;
-  resize: none;
+  resize: vertical;
   background: transparent;
   padding: 2px 0;
   color: var(--pc-text);

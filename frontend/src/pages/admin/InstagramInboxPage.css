@@ -544,7 +544,7 @@
 .ig-composer textarea {
   flex: 1;
   min-height: 76px;
-  max-height: 220px;
+  max-height: 60vh;
   resize: vertical;
   padding: 10px 12px;
   border-radius: var(--pc-r-input);
