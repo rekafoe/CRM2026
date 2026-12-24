@@ -196,6 +196,33 @@ router.put('/:id', requireAdmin, asyncHandler(async (req, res) => {
   res.json({ message: 'Пользователь обновлен' })
 }))
 
+// PUT /api/users/:id/password — сменить пароль пользователя (только админ)
+router.put('/:id/password', requireAdmin, asyncHandler(async (req, res) => {
+  const targetId = Number(req.params.id)
+  if (!Number.isFinite(targetId) || targetId <= 0 || !Number.isInteger(targetId)) {
+    res.status(400).json({ message: 'Некорректный id пользователя' })
+    return
+  }
+
+  const { password } = req.body ?? {}
+  if (typeof password !== 'string' || password.length < 6) {
+    res.status(400).json({ message: 'Пароль должен содержать минимум 6 символов' })
+    return
+  }
+
+  const db = await getDb()
+  const existingUser = await db.get<any>('SELECT id FROM users WHERE id = ?', [targetId])
+  if (!existingUser) {
+    res.status(404).json({ message: 'Пользователь не найден' })
+    return
+  }
+
+  const hashedPassword = hashPassword(password)
+  await db.run('UPDATE users SET password_hash = ? WHERE id = ?', [hashedPassword, targetId])
+
+  res.json({ message: 'Пароль успешно обновлён' })
+}))
+
 // DELETE /api/users/:id — удалить пользователя
 router.delete('/:id', requireAdmin, asyncHandler(async (req, res) => {
   const { id } = req.params

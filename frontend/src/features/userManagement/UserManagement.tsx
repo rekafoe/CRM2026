@@ -1,7 +1,7 @@
 // Компонент управления пользователями
 
 import React, { useState, useEffect } from 'react';
-import { User, Department, getAllUsers, getDepartments, createUser, updateUser, deleteUser, resetUserToken, getCurrentUser, setAuthToken } from '../../api';
+import { User, Department, getAllUsers, getDepartments, createUser, updateUser, deleteUser, resetUserToken, changeUserPassword, getCurrentUser, setAuthToken } from '../../api';
 import { getErrorMessage } from '../../utils/errorUtils';
 import { AdminPageLayout } from '../../components/admin/AdminPageLayout';
 import { Alert } from '../../components/common';
@@ -24,6 +24,7 @@ export const UserManagement: React.FC<UserManagementProps> = ({ onBack, embedded
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [editingUser, setEditingUser] = useState<User | null>(null);
   const [showTokenModal, setShowTokenModal] = useState<User | null>(null);
+  const [passwordModalUser, setPasswordModalUser] = useState<User | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [currentUserId, setCurrentUserId] = useState<number | null>(null);
 
@@ -139,6 +140,18 @@ export const UserManagement: React.FC<UserManagementProps> = ({ onBack, embedded
       setShowTokenModal(null);
     } catch (error: unknown) {
       setErrorMessage(getErrorMessage(error, 'Ошибка при сбросе токена'));
+    }
+  };
+
+  const handleChangePassword = async (user: User, newPassword: string): Promise<string | null> => {
+    try {
+      setErrorMessage(null);
+      await changeUserPassword(user.id, newPassword);
+      setPasswordModalUser(null);
+      alert(`Пароль для ${user.name} успешно изменён`);
+      return null;
+    } catch (error: unknown) {
+      return getErrorMessage(error, 'Ошибка при смене пароля');
     }
   };
 
@@ -274,6 +287,12 @@ export const UserManagement: React.FC<UserManagementProps> = ({ onBack, embedded
                     Изменить
                   </button>
                   <button
+                    onClick={() =>setPasswordModalUser(user)}
+                    className="lg-btn"
+                  >
+                    Пароль
+                  </button>
+                  <button
                     onClick={() =>setShowTokenModal(user)}
                     className="lg-btn"
                   >
@@ -363,6 +382,15 @@ export const UserManagement: React.FC<UserManagementProps> = ({ onBack, embedded
             </div>
           </div>
         </div>
+      )}
+
+      {/* Модальное окно смены пароля */}
+      {passwordModalUser && (
+        <PasswordChangeModal
+          user={passwordModalUser}
+          onSubmit={(password) => handleChangePassword(passwordModalUser, password)}
+          onClose={() => setPasswordModalUser(null)}
+        />
       )}
     </div>
   );
@@ -576,6 +604,124 @@ const UserFormModal: React.FC<UserFormModalProps> = ({
               className="lg-btn lg-btn--primary"
             >
               {initialData ? 'Сохранить' : 'Создать'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+
+// Модальное окно смены пароля пользователя (только для админа)
+interface PasswordChangeModalProps {
+  user: User;
+  onSubmit: (password: string) => Promise<string | null>;
+  onClose: () => void;
+}
+
+const PasswordChangeModal: React.FC<PasswordChangeModalProps> = ({
+  user,
+  onSubmit,
+  onClose,
+}) => {
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [formError, setFormError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+
+    if (password.length < 6) {
+      setFormError('Пароль должен содержать минимум 6 символов');
+      return;
+    }
+    if (password !== confirmPassword) {
+      setFormError('Пароли не совпадают');
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const error = await onSubmit(password);
+      if (error) {
+        setFormError(error);
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="user-modal-overlay">
+      <div className="user-modal">
+        <div className="user-modal-header">
+          <h3 className="user-modal-title">
+            Смена пароля
+          </h3>
+          <button
+            type="button"
+            onClick={onClose}
+            className="user-modal-close"
+          >
+            ×
+          </button>
+        </div>
+        <form onSubmit={handleSubmit} className="user-form">
+          <p className="user-modal-description">
+            Пользователь: <strong>{user.name}</strong> ({user.email})
+          </p>
+          {formError && (
+            <Alert type="error" onClose={() => setFormError(null)}>
+              {formError}
+            </Alert>
+          )}
+          <div className="user-form-group">
+            <label className="user-form-label">
+              Новый пароль
+            </label>
+            <input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              minLength={6}
+              required
+              autoComplete="new-password"
+              className="user-form-input"
+              placeholder="Минимум 6 символов"
+            />
+          </div>
+          <div className="user-form-group">
+            <label className="user-form-label">
+              Подтверждение пароля
+            </label>
+            <input
+              type="password"
+              value={confirmPassword}
+              onChange={(e) => setConfirmPassword(e.target.value)}
+              minLength={6}
+              required
+              autoComplete="new-password"
+              className="user-form-input"
+              placeholder="Повторите новый пароль"
+            />
+          </div>
+          <div className="user-form-actions">
+            <button
+              type="button"
+              onClick={onClose}
+              className="lg-btn"
+              disabled={isSubmitting}
+            >
+              Отмена
+            </button>
+            <button
+              type="submit"
+              className="lg-btn lg-btn--primary"
+              disabled={isSubmitting}
+            >
+              {isSubmitting ? 'Сохранение...' : 'Сохранить'}
             </button>
           </div>
         </form>

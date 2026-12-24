@@ -550,6 +550,8 @@ export const updateUser = (
 ) => api.put(`/users/${id}`, user);
 export const deleteUser = (id: number) => api.delete(`/users/${id}`);
 export const resetUserToken = (id: number) => api.post<{ api_token: string }>(`/users/${id}/reset-token`);
+export const changeUserPassword = (id: number, password: string) =>
+  api.put<{ message: string }>(`/users/${id}/password`, { password });
 
 export const deleteDailyReport = (reportId: number) => api.delete(`/daily-reports/${reportId}`);
 
