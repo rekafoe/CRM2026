@@ -70,6 +70,9 @@ const CRM_WEBHOOK_URL = (process.env.CRM_WEBHOOK_URL || '').trim()
 const CRM_MEDIA_WEBHOOK_URL = CRM_WEBHOOK_URL
   ? CRM_WEBHOOK_URL.replace(/\/events\/?$/, '/events/media')
   : ''
+const CRM_AVATAR_WEBHOOK_URL = CRM_WEBHOOK_URL
+  ? CRM_WEBHOOK_URL.replace(/\/events\/?$/, '/events/avatar')
+  : ''
 const API_ID = Number(process.env.TG_API_ID || 0)
 const API_HASH = (process.env.TG_API_HASH || '').trim()
 
@@ -420,6 +423,7 @@ function attachMessageListener(account: ActiveAccount): void {
           const stat = fs.existsSync(tempPath) ? fs.statSync(tempPath) : null
           if (stat && stat.size > 0 && stat.size <= MAX_MEDIA_BYTES) {
             await forwardMediaToCrm(basePayload, tempPath, stat.size, fileName, mimeType)
+            void syncClientAvatar(client, config.accountKey, chatId)
             return
           }
           console.warn(`[${config.accountKey}] Could not download media "${fileName}" (empty or too large)`)
@@ -443,6 +447,7 @@ function attachMessageListener(account: ActiveAccount): void {
       )
 
       await forwardEventToCrm(basePayload)
+      void syncClientAvatar(client, config.accountKey, chatId)
         } catch (error) {
           console.error(`[${config.accountKey}] Error handling NewMessage:`, error)
         }
@@ -451,6 +456,54 @@ function attachMessageListener(account: ActiveAccount): void {
         console.error(`[${config.accountKey}] Queue error:`, error)
       })
   }, new NewMessage({}))
+}
+
+const avatarSyncedCache = new Set<string>()
+const avatarInFlight = new Set<string>()
+
+async function syncClientAvatar(client: TelegramClient, accountKey: string, chatId: string): Promise<void> {
+  if (!CRM_AVATAR_WEBHOOK_URL || !INTERNAL_SECRET) return
+  const cacheKey = `${accountKey}:${chatId}`
+  if (avatarSyncedCache.has(cacheKey) || avatarInFlight.has(cacheKey)) return
+  avatarInFlight.add(cacheKey)
+  const tempPath = path.join(
+    WORKER_TMP_DIR,
+    `avatar-${accountKey}-${chatId}-${Date.now()}.jpg`,
+  )
+  try {
+    const result = await client.downloadProfilePhoto(chatId, { isBig: false })
+    if (!result || !Buffer.isBuffer(result) || result.length === 0) {
+      avatarSyncedCache.add(cacheKey)
+      return
+    }
+    fs.writeFileSync(tempPath, result)
+    const form = new FormData()
+    form.append('accountKey', accountKey)
+    form.append('chatId', chatId)
+    const blob = await fs.openAsBlob(tempPath, { type: 'image/jpeg' })
+    form.append('file', blob, `avatar-${chatId}.jpg`)
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 20_000)
+    try {
+      const response = await fetch(CRM_AVATAR_WEBHOOK_URL, {
+        method: 'POST',
+        headers: { 'X-Internal-Secret': INTERNAL_SECRET },
+        body: form,
+        signal: controller.signal,
+      })
+      if (response.ok) {
+        avatarSyncedCache.add(cacheKey)
+        console.log(`[${accountKey}] Synced avatar for chat ${chatId} (${result.length}B)`)
+      }
+    } finally {
+      clearTimeout(timer)
+    }
+  } catch (err) {
+    console.warn(`[${accountKey}] Avatar sync skipped for chat ${chatId}:`, (err as Error).message)
+  } finally {
+    avatarInFlight.delete(cacheKey)
+    safeUnlink(tempPath)
+  }
 }
 
 async function startAccount(config: AccountConfig): Promise<ActiveAccount> {
@@ -717,6 +770,7 @@ async function main() {
           if (ok) {
             syncedMessages += 1
             consecutiveFailures = 0
+            void syncClientAvatar(account.client, account.config.accountKey, chatId)
           } else {
             consecutiveFailures += 1
             if (consecutiveFailures >= 3) {

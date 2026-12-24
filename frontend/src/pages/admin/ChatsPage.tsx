@@ -179,6 +179,29 @@ function groupMessages(messages: OperatorMessage[]): MessageGroup[] {
   return groups;
 }
 
+const ChatAvatar: React.FC<{ name: string; avatarUrl?: string | null }> = ({ name, avatarUrl }) => {
+  const [broken, setBroken] = useState(false);
+  const resolved = !broken ? supportChatsApi.resolveAvatarUrl(avatarUrl) : null;
+  useEffect(() => {
+    setBroken(false);
+  }, [avatarUrl]);
+  return (
+    <span className={`chats-ava ${avatarTone(name)}`}>
+      {resolved ? (
+        <img
+          className="chats-ava-img"
+          src={resolved}
+          alt=""
+          loading="lazy"
+          onError={() => setBroken(true)}
+        />
+      ) : (
+        initials(name)
+      )}
+    </span>
+  );
+};
+
 const ChatAttachmentView: React.FC<{ attachment: ChatAttachment }> = ({ attachment }) => {
   const isImage = attachment.mimeType.startsWith('image/');
   const isAudio = attachment.mimeType.startsWith('audio/') || /\.(ogg|oga|opus|mp3|wav|m4a)$/i.test(attachment.name || '');
@@ -1489,7 +1512,7 @@ export const ChatsPage: React.FC = () => {
                   className={`chats-row ${statusClass}${open ? ' is-on' : ''}`}
                 >
                   <button type="button" className="chats-who" onClick={() => choose(chat.id)}>
-                    <span className={`chats-ava ${avatarTone(chat.customerName)}`}>{initials(chat.customerName)}</span>
+                    <ChatAvatar name={chat.customerName} avatarUrl={chat.customerAvatarUrl} />
                     <span className="chats-meta">
                       <span className="chats-line">
                         <span className="chats-name">{chat.customerName}</span>

@@ -13,6 +13,7 @@ export interface OperatorConversation {
   channel: 'website' | 'telegram' | 'staff';
   telegramAccountKey?: string | null;
   telegramAccountLabel?: string | null;
+  customerAvatarUrl?: string | null;
   orderRef: string | null;
   crmOrderId: number | null;
   crmOrderNumber: string | null;
@@ -133,6 +134,15 @@ export const supportChatsApi = {
       ? new URL(base).origin
       : window.location.origin;
     return `${origin}/api/chats/stream?token=${encodeURIComponent(token)}`;
+  },
+  resolveAvatarUrl: (rawUrl?: string | null): string | null => {
+    if (!rawUrl) return null;
+    if (/^https?:\/\//i.test(rawUrl)) return rawUrl;
+    const base = (apiClient.defaults.baseURL || '/api').replace(/\/+$/, '');
+    const origin = /^https?:\/\//i.test(base)
+      ? new URL(base).origin
+      : window.location.origin;
+    return `${origin}${rawUrl.startsWith('/') ? rawUrl : `/${rawUrl}`}`;
   },
   list: (
     filter: ChatFilter,

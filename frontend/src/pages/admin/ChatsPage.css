@@ -53,6 +53,7 @@
 }
 
 .chats-modes {
+  flex: none;
   display: flex;
   gap: 4px;
   padding: 10px 12px 0;
@@ -84,6 +85,7 @@
 }
 
 .chats-compose {
+  flex: none;
   display: flex;
   gap: 8px;
   align-items: center;
@@ -103,9 +105,11 @@
 }
 
 .chats-tabs {
+  flex: none;
   display: flex;
   gap: 12px;
   padding: 12px 12px 0;
+  min-height: 36px;
   border-bottom: 1px solid var(--pc-border);
   overflow-x: auto;
   scrollbar-width: none;
@@ -118,7 +122,7 @@
   border: 0;
   background: transparent;
   color: var(--pc-muted);
-  font: 600 12.5px/1 var(--pc-font-sans);
+  font: 600 12.5px/1.2 var(--pc-font-sans);
   padding: 0 0 9px;
   white-space: nowrap;
   flex: none;
@@ -140,10 +144,11 @@
 }
 
 .chats-account-chips {
+  flex: none;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 10px 12px 0;
+  padding: 9px 12px 2px;
 }
 
 .chats-account-chip {
@@ -193,8 +198,9 @@
 
 /* Поиск */
 .chats-search-wrap {
+  flex: none;
   position: relative;
-  padding: 10px 12px 8px;
+  padding: 10px 12px 10px;
   border-bottom: 1px solid var(--pc-border);
 }
 
@@ -281,13 +287,19 @@
   transition: background-color var(--pc-motion), border-color var(--pc-motion);
 }
 
-.chats-row.is-free {
-  border-left-color: var(--pc-warning);
+.chats-row.is-free:not(.is-on) {
+  border-left-color: color-mix(in srgb, var(--pc-warning) 70%, transparent);
+  background: color-mix(in srgb, var(--pc-warning) 4%, transparent);
 }
 
-.chats-row.is-waiting {
+.chats-row.is-waiting:not(.is-on) {
   border-left-color: var(--pc-warning);
-  background: color-mix(in srgb, var(--pc-warning-soft) 52%, transparent);
+  background: color-mix(in srgb, var(--pc-warning) 8%, transparent);
+}
+
+.chats-row.is-waiting .chats-name,
+.chats-row.is-free .chats-name {
+  font-weight: 700;
 }
 
 .chats-row.is-mine {
@@ -305,6 +317,10 @@
 
 .chats-row:hover:not(.is-on) {
   background: var(--pc-row-hover);
+}
+
+.chats-row.is-waiting:hover:not(.is-on) {
+  background: color-mix(in srgb, var(--pc-warning) 12%, transparent);
 }
 
 .chats-row.is-on {
@@ -364,6 +380,14 @@
   background: var(--pc-accent-soft);
   border: 1px solid var(--pc-border);
   margin-top: 1px;
+  overflow: hidden;
+}
+
+.chats-ava-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .chats-ava.warm {

@@ -141,4 +141,48 @@ router.post(
   }),
 )
 
+/**
+ * POST /api/webhooks/telegram-mtproto/events/avatar
+ * Сохраняет миниатюру аватара клиента Telegram и привязывает к support_conversations.
+ */
+router.post(
+  '/events/avatar',
+  asyncHandler(async (req, res, next) => {
+    if (!checkMtprotoSecret(req, res)) return
+    next()
+  }),
+  mediaUpload.single('file'),
+  asyncHandler(async (req, res) => {
+    const body = (req.body || {}) as MtprotoEventBody
+    const accountKey = typeof body.accountKey === 'string' ? body.accountKey.trim() : ''
+    const chatId = body.chatId != null ? String(body.chatId).trim() : ''
+
+    if (!req.file) {
+      res.status(400).json({ message: 'file is required' })
+      return
+    }
+    if (!accountKey || !chatId) {
+      safeUnlinkChatAttachment(req.file.path)
+      res.status(400).json({ message: 'accountKey and chatId are required' })
+      return
+    }
+
+    const attachment = attachmentFromMulterFile(req.file)
+    try {
+      const updated = await SupportService.saveTelegramAvatar(accountKey, chatId, attachment.storedName)
+      if (!updated) {
+        safeUnlinkChatAttachment(req.file.path)
+      }
+      res.json({ ok: true, updated })
+    } catch (error) {
+      safeUnlinkChatAttachment(req.file.path)
+      if (error instanceof SupportError) {
+        res.status(error.status).json({ message: error.message })
+        return
+      }
+      throw error
+    }
+  }),
+)
+
 export default router

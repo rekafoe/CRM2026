@@ -16,6 +16,7 @@ import {
   resolveChatAttachmentPath,
   safeUnlinkChatAttachment,
   SavedChatAttachment,
+  signChatAttachmentToken,
 } from './supportAttachments'
 import { getChatPresence, publishSupportChatEvent, updateChatPresence } from './supportEvents'
 import { canAccessTelegramChats } from './chatPermissions'
@@ -135,6 +136,7 @@ interface ConversationRow {
   staff_high_name: string | null
   telegram_account_key?: string | null
   telegram_account_label?: string | null
+  customer_avatar?: string | null
 }
 
 interface MessageRow {
@@ -356,6 +358,9 @@ function presentOperator(row: ConversationRow, staffId: number) {
     channel: row.channel === 'telegram' ? 'telegram' as const : 'website' as const,
     telegramAccountKey: row.channel === 'telegram' ? (row.telegram_account_key || null) : null,
     telegramAccountLabel: row.channel === 'telegram' ? (row.telegram_account_label || null) : null,
+    customerAvatarUrl: row.customer_avatar
+      ? `/api/chats/avatars/${encodeURIComponent(row.customer_avatar)}?token=${encodeURIComponent(signChatAttachmentToken(row.customer_avatar, 24 * 60 * 60))}`
+      : null,
     orderRef: row.order_ref,
     crmOrderId: row.crm_order_id ?? null,
     crmOrderNumber: row.crm_order_number || null,
@@ -415,7 +420,7 @@ const CONVERSATION_SELECT = `
     c.customer_phone, c.topic, c.subject, c.order_ref, c.status, c.assigned_user_id,
     c.last_message_at, c.last_message_preview, c.operator_unread, c.crm_order_id,
     c.staff_low_id, c.staff_high_id, c.staff_low_unread, c.staff_high_unread,
-    c.telegram_account_key, c.telegram_account_label,
+    c.telegram_account_key, c.telegram_account_label, c.customer_avatar,
     c.created_at, c.updated_at, c.closed_at,
     u.name AS assigned_name,
     lowu.name AS staff_low_name, highu.name AS staff_high_name,
@@ -2160,6 +2165,49 @@ export class SupportService {
       })
     }
     return { id: linked.public_id, created: saved.created, duplicate: saved.duplicate }
+  }
+
+  static async saveTelegramAvatar(
+    accountKey: string,
+    chatId: string,
+    storedName: string,
+  ): Promise<boolean> {
+    const db = await getDb()
+    const key = cleanTelegramAccountKey(accountKey) || 'account_1'
+    const normalizedChatId = String(chatId || '').trim()
+    if (!normalizedChatId || !storedName) return false
+
+    const scopedKey = `tg:${key}:${normalizedChatId}`
+    const legacyKey = `tg:${normalizedChatId}`
+    const row = await db.get<{ id: number; public_id: string; customer_avatar: string | null }>(
+      `SELECT id, public_id, customer_avatar
+       FROM support_conversations
+       WHERE channel = 'telegram' AND (external_key = ? OR external_key = ?)
+       ORDER BY CASE WHEN external_key = ? THEN 0 ELSE 1 END, id DESC
+       LIMIT 1`,
+      scopedKey,
+      legacyKey,
+      scopedKey,
+    )
+    if (!row) return false
+
+    const previous = row.customer_avatar
+    await db.run(
+      `UPDATE support_conversations SET customer_avatar = ?, updated_at = ? WHERE id = ?`,
+      storedName,
+      nowIso(),
+      row.id,
+    )
+    if (previous && previous !== storedName) {
+      safeUnlinkChatAttachment(resolveChatAttachmentPath(previous))
+    }
+    publishSupportChatEvent({
+      type: 'conversation_updated',
+      conversationId: row.public_id,
+      channel: 'telegram',
+      telegramAccountKey: key,
+    })
+    return true
   }
 
   static async countAttention(staff: StaffActor) {

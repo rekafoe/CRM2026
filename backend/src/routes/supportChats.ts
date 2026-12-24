@@ -289,6 +289,25 @@ router.get('/attachments/:filename/download', asyncHandler(async (req, res) => {
   sendAttachmentFile(res, filePath, meta, storedName, !inline)
 }))
 
+router.get('/avatars/:filename', asyncHandler(async (req, res) => {
+  const storedName = String(req.params.filename || '')
+  if (!verifyChatAttachmentToken(storedName, req.query.token)) {
+    res.status(403).json({ message: 'Invalid or expired avatar token' })
+    return
+  }
+  const filePath = resolveChatAttachmentPath(storedName)
+  if (!filePath || !fs.existsSync(filePath)) {
+    res.status(404).json({ message: 'Avatar not found' })
+    return
+  }
+  res.setHeader('Cache-Control', 'private, max-age=86400')
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  const ext = storedName.split('.').pop()?.toLowerCase()
+  const mime = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg'
+  res.setHeader('Content-Type', mime)
+  res.sendFile(filePath)
+}))
+
 router.get('/attachments/:filename', asyncHandler(async (req: AuthenticatedRequest, res) => {
   const actor = await staff(req)
   const storedName = String(req.params.filename || '')
