@@ -104,9 +104,14 @@
 
 .chats-tabs {
   display: flex;
-  gap: 14px;
-  padding: 12px 14px 0;
+  gap: 12px;
+  padding: 12px 12px 0;
   border-bottom: 1px solid var(--pc-border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.chats-tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .chats-tab {
@@ -115,6 +120,10 @@
   color: var(--pc-muted);
   font: 600 12.5px/1 var(--pc-font-sans);
   padding: 0 0 9px;
+  white-space: nowrap;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
   margin-bottom: -1px;
   border-bottom: 2px solid transparent;
   cursor: pointer;

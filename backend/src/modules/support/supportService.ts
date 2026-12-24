@@ -72,10 +72,10 @@ export const SUPPORT_TOPICS = [
 ] as const
 
 export type SupportTopic = (typeof SUPPORT_TOPICS)[number]['id']
-export type ChatFilter = 'unassigned' | 'mine' | 'open' | 'closed'
+export type ChatFilter = 'unassigned' | 'unanswered' | 'mine' | 'open' | 'closed'
 
 const TOPIC_IDS = new Set<string>(SUPPORT_TOPICS.map((item) => item.id))
-const FILTERS = new Set<ChatFilter>(['unassigned', 'mine', 'open', 'closed'])
+const FILTERS = new Set<ChatFilter>(['unassigned', 'unanswered', 'mine', 'open', 'closed'])
 const MESSAGE_MAX = 4000
 const SCRIPT_MAX = 2000
 const TITLE_MAX = 40
@@ -1118,11 +1118,13 @@ export class SupportService {
       : ''
     const where = filter === 'unassigned'
       ? `${channelSql}${accountSql}${searchSql} AND c.status != 'closed' AND c.assigned_user_id IS NULL`
-      : filter === 'mine'
-        ? `${channelSql}${accountSql}${searchSql} AND c.status != 'closed' AND c.assigned_user_id = ?`
-        : filter === 'closed'
-          ? `${channelSql}${accountSql}${searchSql} AND c.status = 'closed'`
-          : `${channelSql}${accountSql}${searchSql} AND c.status != 'closed'`
+      : filter === 'unanswered'
+        ? `${channelSql}${accountSql}${searchSql} AND c.status != 'closed' AND m.direction = 'in'`
+        : filter === 'mine'
+          ? `${channelSql}${accountSql}${searchSql} AND c.status != 'closed' AND c.assigned_user_id = ?`
+          : filter === 'closed'
+            ? `${channelSql}${accountSql}${searchSql} AND c.status = 'closed'`
+            : `${channelSql}${accountSql}${searchSql} AND c.status != 'closed'`
     const params: unknown[] = []
     if (accountKey && accountKey !== 'bot') params.push(accountKey)
     if (rawSearch) {
@@ -1147,6 +1149,18 @@ export class SupportService {
     const count = await db.get<{ c: number }>(
       `SELECT COUNT(1) as c FROM support_conversations
        WHERE ${countChannelSql}${countAccountSql} AND status != 'closed' AND assigned_user_id IS NULL`,
+      ...countParams,
+    )
+    const unansweredRow = await db.get<{ c: number }>(
+      `SELECT COUNT(1) as c
+       FROM support_conversations c
+       WHERE ${channelSql}${accountSql}
+         AND c.status != 'closed'
+         AND (
+           SELECT direction FROM support_messages sm
+           WHERE sm.conversation_id = c.id AND sm.direction IN ('in', 'out')
+           ORDER BY sm.id DESC LIMIT 1
+         ) = 'in'`,
       ...countParams,
     )
     const hasReads = await hasConversationReadsTable(db)
@@ -1182,6 +1196,7 @@ export class SupportService {
         ),
       ),
       unassignedCount: Number(count?.c || 0),
+      unansweredCount: Number(unansweredRow?.c || 0),
       hasMore,
       nextOffset: hasMore ? offset + rows.length : null,
     }

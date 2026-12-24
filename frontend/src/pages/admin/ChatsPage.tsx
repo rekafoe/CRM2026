@@ -24,6 +24,7 @@ import './ChatsPage.css';
 
 const FILTERS: Array<{ id: ChatFilter; label: string }> = [
   { id: 'unassigned', label: 'Не взятые' },
+  { id: 'unanswered', label: 'Без ответа' },
   { id: 'mine', label: 'Мои' },
   { id: 'open', label: 'Открытые' },
   { id: 'closed', label: 'Закрытые' },
@@ -387,6 +388,7 @@ export const ChatsPage: React.FC = () => {
   const [listNextOffset, setListNextOffset] = useState<number | null>(null);
   const [loadingMoreList, setLoadingMoreList] = useState(false);
   const [unassignedCount, setUnassignedCount] = useState(0);
+  const [unansweredCount, setUnansweredCount] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [mobileThread, setMobileThread] = useState(false);
   const [messages, setMessages] = useState<OperatorMessage[]>([]);
@@ -485,6 +487,7 @@ export const ChatsPage: React.FC = () => {
           { limit: 50, offset: 0 },
         ).then((data) => {
           setUnassignedCount(data.unassignedCount);
+          if (typeof data.unansweredCount === 'number') setUnansweredCount(data.unansweredCount);
           setListHasMore(Boolean(data.hasMore));
           setListNextOffset(data.nextOffset ?? null);
           return data.conversations;
@@ -522,6 +525,7 @@ export const ChatsPage: React.FC = () => {
         { limit: 50, offset: listNextOffset },
       );
       setUnassignedCount(data.unassignedCount);
+      if (typeof data.unansweredCount === 'number') setUnansweredCount(data.unansweredCount);
       setListHasMore(Boolean(data.hasMore));
       setListNextOffset(data.nextOffset ?? null);
       setConversations((current) => {
@@ -1387,6 +1391,9 @@ export const ChatsPage: React.FC = () => {
                     <span>{item.label}</span>
                     {item.id === 'unassigned' && unassignedCount > 0 && (
                       <span className="chats-tab-count">{unassignedCount}</span>
+                    )}
+                    {item.id === 'unanswered' && unansweredCount > 0 && (
+                      <span className="chats-tab-count">{unansweredCount}</span>
                     )}
                   </button>
                 ))}

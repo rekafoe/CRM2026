@@ -1,7 +1,7 @@
 import { apiClient } from '../utils/api';
 import type { InstagramAiDraftResult } from './instagram';
 
-export type ChatFilter = 'unassigned' | 'mine' | 'open' | 'closed';
+export type ChatFilter = 'unassigned' | 'unanswered' | 'mine' | 'open' | 'closed';
 
 export interface OperatorConversation {
   id: string;
@@ -150,6 +150,7 @@ export const supportChatsApi = {
     return get<{
       conversations: OperatorConversation[];
       unassignedCount: number;
+      unansweredCount?: number;
       hasMore?: boolean;
       nextOffset?: number | null;
     }>(
