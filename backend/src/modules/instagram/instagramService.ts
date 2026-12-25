@@ -479,6 +479,39 @@ export class InstagramService {
     }
   }
 
+  private static async sendMarkSeen(igUserId: string, igAccountId: string | null): Promise<void> {
+    const token = getAccessToken()
+    if (!token || !igUserId || igUserId.startsWith('test_')) return
+    const accountPath = igAccountId || getAccountId() || 'me'
+    try {
+      const url = new URL(
+        `${getGraphBaseUrl()}/${getApiVersion()}/${encodeURIComponent(accountPath)}/messages`,
+      )
+      url.searchParams.set('access_token', token)
+      const response = await fetch(url.toString(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          recipient: { id: igUserId },
+          sender_action: 'mark_seen',
+        }),
+      })
+      if (!response.ok) {
+        const data = (await response.json().catch(() => ({}))) as { error?: { message?: string } }
+        logger.warn('Instagram mark_seen failed', {
+          igUserId,
+          status: response.status,
+          error: data?.error?.message,
+        })
+      }
+    } catch (err: any) {
+      logger.warn('Instagram mark_seen network error', {
+        igUserId,
+        error: err?.message || String(err),
+      })
+    }
+  }
+
   static async getConversationDetail(
     conversationId: number,
   ): Promise<{ conversation: InstagramConversation; messages: InstagramMessage[] }> {
@@ -499,6 +532,7 @@ export class InstagramService {
         conversationId,
       )
       row.unread_count = 0
+      void this.sendMarkSeen(row.ig_user_id, row.ig_account_id)
     }
 
     const messages = await db.all<MessageRow[]>(
@@ -570,6 +604,7 @@ export class InstagramService {
         throw new InstagramError(502, `Ошибка Instagram API: ${metaMsg}`)
       }
       igMessageId = data.message_id ? String(data.message_id) : null
+      void this.sendMarkSeen(row.ig_user_id, row.ig_account_id)
     } catch (err) {
       if (err instanceof InstagramError) throw err
       throw new InstagramError(502, `Не удалось связаться с Instagram API: ${(err as Error)?.message || 'ошибка сети'}`)
