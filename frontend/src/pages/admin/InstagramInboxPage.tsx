@@ -676,23 +676,22 @@ export const InstagramInboxPage: React.FC<InstagramInboxPageProps> = ({
                         {msg.text ? <div>{msg.text}</div> : null}
                         {msg.attachments.length > 0 ? (
                           <div className="ig-msg__attachments">
-                            {msg.attachments.map((att, idx) =>
-                              att.type === 'image' && att.url ? (
-                                <a key={idx} href={att.url} target="_blank" rel="noreferrer">
-                                  <img className="ig-msg__image" src={att.url} alt={att.title || 'Изображение'} />
-                                </a>
-                              ) : (
-                                <a
+                            {msg.attachments.map((att, idx) => {
+                              const isVisual =
+                                Boolean(att.url) &&
+                                ['image', 'ig_story', 'story_reply', 'story_mention', 'share'].includes(
+                                  String(att.type || '').toLowerCase(),
+                                );
+                              return (
+                                <InstagramAttachmentView
                                   key={idx}
-                                  className="ig-msg__att-link"
-                                  href={att.url || '#'}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                >
-                                  [{att.type}] {att.title || 'Открыть вложение'}
-                                </a>
-                              ),
-                            )}
+                                  type={att.type}
+                                  url={att.url}
+                                  title={att.title}
+                                  tryImage={isVisual}
+                                />
+                              );
+                            })}
                           </div>
                         ) : null}
                       </div>
@@ -1115,6 +1114,40 @@ export const InstagramInboxPage: React.FC<InstagramInboxPageProps> = ({
     >
       {content}
     </AdminPageLayout>
+  );
+};
+
+const InstagramAttachmentView: React.FC<{
+  type: string;
+  url: string;
+  title?: string | null;
+  tryImage: boolean;
+}> = ({ type, url, title, tryImage }) => {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  if (tryImage && url && !imgFailed) {
+    return (
+      <a href={url} target="_blank" rel="noreferrer">
+        <img
+          className="ig-msg__image"
+          src={url}
+          alt={title || type || 'Изображение'}
+          loading="lazy"
+          onError={() => setImgFailed(true)}
+        />
+      </a>
+    );
+  }
+
+  return (
+    <a
+      className="ig-msg__att-link"
+      href={url || '#'}
+      target="_blank"
+      rel="noreferrer"
+    >
+      [{type}] {title || 'Открыть вложение'}
+    </a>
   );
 };
 

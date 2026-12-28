@@ -4,7 +4,8 @@ import { rateLimiter } from '../../middleware/rateLimiter'
 import { getDb } from '../../config/database'
 import { AiChatService } from '../ai-chat/aiChatService'
 import { AiReplyExamplesService } from '../ai-chat/replyExamplesService'
-import type { AiClientDraftMessage } from '../ai-chat/types'
+import type { AiClientDraftAttachment, AiClientDraftMessage } from '../ai-chat/types'
+import { logger } from '../../utils/logger'
 import { InstagramError, InstagramService } from './instagramService'
 
 const router = Router()
@@ -110,28 +111,113 @@ router.post(
   }),
 )
 
+const AI_IMAGE_FETCH_TIMEOUT_MS = 6_000
+const AI_MAX_IMAGE_BYTES = 4 * 1024 * 1024
+const AI_MAX_IMAGES_PER_DRAFT = 4
+const AI_VISUAL_ATTACHMENT_TYPES = new Set([
+  'image',
+  'ig_story',
+  'story_reply',
+  'story_mention',
+  'share',
+])
+
+function isSafeMetaAttachmentUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl)
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:'
+  } catch {
+    return false
+  }
+}
+
+async function fetchAttachmentAsInlineData(
+  url: string,
+): Promise<AiClientDraftAttachment | null> {
+  if (!url || !isSafeMetaAttachmentUrl(url)) return null
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), AI_IMAGE_FETCH_TIMEOUT_MS)
+  try {
+    const response = await fetch(url, {
+      method: 'GET',
+      signal: controller.signal,
+    })
+    if (!response.ok) return null
+    const contentType = String(response.headers.get('content-type') || '')
+      .split(';')[0]
+      .trim()
+      .toLowerCase()
+    if (!contentType.startsWith('image/')) return null
+    const contentLength = Number(response.headers.get('content-length') || '0')
+    if (Number.isFinite(contentLength) && contentLength > AI_MAX_IMAGE_BYTES) return null
+
+    const arrayBuffer = await response.arrayBuffer()
+    if (arrayBuffer.byteLength === 0 || arrayBuffer.byteLength > AI_MAX_IMAGE_BYTES) return null
+    return {
+      mimeType: contentType,
+      data: Buffer.from(arrayBuffer).toString('base64'),
+    }
+  } catch (err: any) {
+    logger.warn('Failed to fetch Instagram attachment for AI draft', {
+      error: err?.message || String(err),
+    })
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 router.post(
   '/conversations/:id/ai-draft',
   igAiDraftLimit,
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     await requireAdmin(req)
     const detail = await InstagramService.getConversationDetail(parseId(String(req.params.id)))
+
+    // Скачиваем изображения из последних клиентских сообщений (лимит: до 4 картинок)
+    const inlineByMsgIndex = new Map<number, AiClientDraftAttachment[]>()
+    let remainingImages = AI_MAX_IMAGES_PER_DRAFT
+    for (let i = detail.messages.length - 1; i >= 0 && remainingImages > 0; i--) {
+      const m = detail.messages[i]
+      if (m.direction !== 'in' || !Array.isArray(m.attachments) || m.attachments.length === 0) continue
+      const fetched: AiClientDraftAttachment[] = []
+      for (const att of m.attachments) {
+        if (remainingImages <= 0) break
+        if (!att?.url || !AI_VISUAL_ATTACHMENT_TYPES.has(String(att.type || '').toLowerCase())) continue
+        const inline = await fetchAttachmentAsInlineData(att.url)
+        if (inline) {
+          fetched.push(inline)
+          remainingImages -= 1
+        }
+      }
+      if (fetched.length > 0) {
+        inlineByMsgIndex.set(i, fetched)
+      }
+    }
+
     const history: AiClientDraftMessage[] = detail.messages
-      .map((m) => {
+      .map((m, idx) => {
         const parts: string[] = []
         if (m.text?.trim()) parts.push(m.text.trim())
-        if (m.attachments && m.attachments.length > 0 && parts.length === 0) {
-          parts.push(`[Вложение: ${m.attachments.map((a) => a.title || a.type).join(', ')}]`)
+        const inlineAttachments = inlineByMsgIndex.get(idx)
+        if (m.attachments && m.attachments.length > 0) {
+          const labels = m.attachments.map((a) => a.title || a.type).join(', ')
+          if (inlineAttachments && inlineAttachments.length > 0) {
+            parts.push(`[Прикреплённое изображение/вложение: ${labels}]`)
+          } else {
+            parts.push(`[Вложение (${labels}) — содержимое недоступно для просмотра]`)
+          }
         }
         return {
           role: m.direction === 'out' ? ('operator' as const) : ('client' as const),
           text: parts.join('\n'),
+          ...(inlineAttachments && inlineAttachments.length > 0 ? { attachments: inlineAttachments } : {}),
         }
       })
-      .filter((m) => m.text.length > 0)
+      .filter((m) => m.text.length > 0 || (m.attachments && m.attachments.length > 0))
 
     if (history.length === 0) {
-      throw new InstagramError(400, 'В диалоге нет текстовых сообщений для генерации черновика')
+      throw new InstagramError(400, 'В диалоге нет текстовых сообщений или вложений для генерации черновика')
     }
 
     const clientName = detail.conversation.fullName || detail.conversation.username || undefined

@@ -50,9 +50,15 @@ export interface AiChatActor {
 
 export type AiClientChannel = 'instagram' | 'telegram' | 'web'
 
+export interface AiClientDraftAttachment {
+  mimeType: string
+  data: string
+}
+
 export interface AiClientDraftMessage {
   role: 'client' | 'operator'
   text: string
+  attachments?: AiClientDraftAttachment[]
 }
 
 export interface AiClientDraftResult {

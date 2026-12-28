@@ -264,6 +264,10 @@ function mapMessage(row: any): AiChatMessage {
 interface GeminiPart {
   text?: string
   thought?: boolean
+  inlineData?: {
+    mimeType: string
+    data: string
+  }
   functionCall?: {
     name: string
     args?: Record<string, unknown>
@@ -869,16 +873,34 @@ export class AiChatService {
       .map((m): GeminiContent | null => {
         const isOperator = m.role === 'operator'
         const rawText = String(m.text ?? '').trim().slice(0, MESSAGE_MAX_LEN)
-        if (!rawText) return null
+        const mediaParts: GeminiPart[] = Array.isArray(m.attachments) && !isOperator
+          ? m.attachments
+              .filter((att) => att && typeof att.mimeType === 'string' && typeof att.data === 'string' && att.data.length > 0)
+              .slice(0, 4)
+              .map((att) => ({
+                inlineData: {
+                  mimeType: att.mimeType,
+                  data: att.data,
+                },
+              }))
+          : []
+        if (!rawText && mediaParts.length === 0) return null
+        const parts: GeminiPart[] = []
+        if (rawText) {
+          parts.push({
+            text: isOperator
+              ? rawText
+              : `<client_message>${escapeTag(rawText, 'client_message')}</client_message>`,
+          })
+        } else if (mediaParts.length > 0) {
+          parts.push({
+            text: '<client_message>[Клиент прислал изображение/вложение]</client_message>',
+          })
+        }
+        parts.push(...mediaParts)
         return {
           role: isOperator ? ('model' as const) : ('user' as const),
-          parts: [
-            {
-              text: isOperator
-                ? rawText
-                : `<client_message>${escapeTag(rawText, 'client_message')}</client_message>`,
-            },
-          ],
+          parts,
         }
       })
       .filter((m): m is GeminiContent => m !== null)
