@@ -5,7 +5,7 @@ import { rateLimiter } from '../middleware/rateLimiter'
 import { getDb } from '../config/database'
 import { AiChatService } from '../modules/ai-chat/aiChatService'
 import { AiReplyExamplesService } from '../modules/ai-chat/replyExamplesService'
-import type { AiClientDraftMessage } from '../modules/ai-chat/types'
+import type { AiClientDraftAttachment, AiClientDraftMessage } from '../modules/ai-chat/types'
 import { SupportError } from '../modules/support/supportErrors'
 import { assertOperatorRole, StaffActor, SupportService } from '../modules/support/supportService'
 import {
@@ -405,6 +405,61 @@ router.delete('/conversations/:id/messages/:messageId', asyncHandler(async (req:
   )
 }))
 
+const SUPPORT_AI_MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024
+const SUPPORT_AI_MAX_ATTACHMENTS_PER_DRAFT = 4
+
+function normalizeAiAttachmentMime(rawMime: string | undefined, rawName: string | undefined): string | null {
+  let mime = String(rawMime || 'application/octet-stream').split(';')[0].trim().toLowerCase()
+  const name = String(rawName || '').toLowerCase()
+
+  if (mime === 'audio/x-opus+ogg' || mime === 'audio/opus') {
+    mime = 'audio/ogg'
+  } else if (mime === 'application/octet-stream') {
+    if (/\.(ogg|oga|opus)$/i.test(name)) mime = 'audio/ogg'
+    else if (/\.mp3$/i.test(name)) mime = 'audio/mpeg'
+    else if (/\.m4a$/i.test(name)) mime = 'audio/mp4'
+    else if (/\.wav$/i.test(name)) mime = 'audio/wav'
+    else if (/\.pdf$/i.test(name)) mime = 'application/pdf'
+    else if (/\.jpe?g$/i.test(name)) mime = 'image/jpeg'
+    else if (/\.png$/i.test(name)) mime = 'image/png'
+    else if (/\.webp$/i.test(name)) mime = 'image/webp'
+    else if (/\.gif$/i.test(name)) mime = 'image/gif'
+  }
+
+  if (mime.startsWith('image/') || mime.startsWith('audio/') || mime === 'application/pdf') {
+    return mime
+  }
+  return null
+}
+
+async function readLocalAttachmentForAi(att: {
+  fileName?: string
+  mimeType?: string
+  name?: string
+}): Promise<AiClientDraftAttachment | null> {
+  if (!att?.fileName) return null
+  const mimeType = normalizeAiAttachmentMime(att.mimeType, att.name || att.fileName)
+  if (!mimeType) return null
+  const filePath = resolveChatAttachmentPath(att.fileName)
+  if (!filePath) return null
+  try {
+    const stat = await fs.promises.stat(filePath)
+    if (!stat.isFile() || stat.size <= 0 || stat.size > SUPPORT_AI_MAX_ATTACHMENT_BYTES) {
+      return null
+    }
+    const buf = await fs.promises.readFile(filePath)
+    if (buf.byteLength === 0 || buf.byteLength > SUPPORT_AI_MAX_ATTACHMENT_BYTES) {
+      return null
+    }
+    return {
+      mimeType,
+      data: buf.toString('base64'),
+    }
+  } catch {
+    return null
+  }
+}
+
 router.post('/conversations/:id/ai-draft', supportAiDraftLimit, asyncHandler(async (req: AuthenticatedRequest, res) => {
   const actor = await staff(req)
   if (!canUseAiDraft(actor.role)) {
@@ -414,16 +469,46 @@ router.post('/conversations/:id/ai-draft', supportAiDraftLimit, asyncHandler(asy
   if (detail.conversation.channel === 'staff') {
     throw new SupportError(400, 'AI-черновик доступен только для клиентских чатов')
   }
-  const history: AiClientDraftMessage[] = detail.messages
-    .filter((m) => m.direction === 'in' || m.direction === 'out')
-    .map((m) => ({
-      role: m.direction === 'out' ? ('operator' as const) : ('client' as const),
-      text: (m.text || '').trim(),
-    }))
-    .filter((m) => m.text.length > 0)
+
+  const chatMessages = detail.messages.filter((m) => m.direction === 'in' || m.direction === 'out')
+
+  // Подгружаем с диска до 4 последних поддерживаемых вложений клиента (фото, PDF, голосовые/аудио)
+  const inlineByMsgIndex = new Map<number, AiClientDraftAttachment[]>()
+  let remaining = SUPPORT_AI_MAX_ATTACHMENTS_PER_DRAFT
+  for (let i = chatMessages.length - 1; i >= 0 && remaining > 0; i--) {
+    const m = chatMessages[i]
+    if (m.direction !== 'in' || !m.attachment) continue
+    const inline = await readLocalAttachmentForAi(m.attachment)
+    if (inline) {
+      inlineByMsgIndex.set(i, [inline])
+      remaining -= 1
+    }
+  }
+
+  const history: AiClientDraftMessage[] = chatMessages
+    .map((m, idx) => {
+      const parts: string[] = []
+      const text = (m.text || '').trim()
+      if (text) parts.push(text)
+      const inlineAttachments = inlineByMsgIndex.get(idx)
+      if (m.attachment) {
+        const label = m.attachment.name || m.attachment.mimeType || 'файл'
+        if (inlineAttachments && inlineAttachments.length > 0) {
+          parts.push(`[Прикреплённый файл: ${label}]`)
+        } else {
+          parts.push(`[Вложение (${label}) — формат/размер недоступен для просмотра]`)
+        }
+      }
+      return {
+        role: m.direction === 'out' ? ('operator' as const) : ('client' as const),
+        text: parts.join('\n'),
+        ...(inlineAttachments && inlineAttachments.length > 0 ? { attachments: inlineAttachments } : {}),
+      }
+    })
+    .filter((m) => m.text.length > 0 || (m.attachments && m.attachments.length > 0))
 
   if (history.length === 0) {
-    throw new SupportError(400, 'В диалоге нет текстовых сообщений для генерации черновика')
+    throw new SupportError(400, 'В диалоге нет текстовых сообщений или вложений для генерации черновика')
   }
 
   const channel = detail.conversation.channel === 'telegram' ? 'telegram' : 'web'
