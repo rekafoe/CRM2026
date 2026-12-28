@@ -108,8 +108,53 @@ function stripClientReservationIds(components: unknown): unknown {
   });
 }
 
+const CALC_CONFIG_SKIP_SPEC_KEYS = new Set([
+  'print_without_material',
+  'orderPricingContext',
+  'quantity',
+  'product_id',
+  'productId',
+  'pricingType',
+]);
+
+function mergePricingConfigIntoSpecifications(next: Record<string, unknown>): void {
+  const rawCfg = next.crmCalculateConfiguration;
+  if (!rawCfg || typeof rawCfg !== 'object' || Array.isArray(rawCfg)) return;
+  const cfg = rawCfg as Record<string, unknown>;
+  const existingSpecs =
+    next.specifications && typeof next.specifications === 'object' && !Array.isArray(next.specifications)
+      ? { ...(next.specifications as Record<string, unknown>) }
+      : {};
+
+  for (const [key, value] of Object.entries(cfg)) {
+    if (value === undefined || CALC_CONFIG_SKIP_SPEC_KEYS.has(key)) continue;
+    if (key === 'finishing') {
+      if (!Array.isArray(existingSpecs.finishing) && Array.isArray(value)) {
+        existingSpecs.finishing = value;
+      }
+      continue;
+    }
+    if (
+      (key === 'paperType' || key === 'paperDensity') &&
+      (existingSpecs[key] != null || existingSpecs.material_id != null)
+    ) {
+      continue;
+    }
+    if (existingSpecs[key] === undefined) {
+      existingSpecs[key] = value;
+    }
+  }
+
+  next.specifications = existingSpecs;
+}
+
 export function sanitizeWebsiteItemParams(params: Record<string, unknown>): Record<string, unknown> {
   const next = { ...params };
+
+  // Переносим безопасные поля расчёта (print_technology, finishing, size_id и др.)
+  // в specifications до удаления crmCalculateConfiguration, чтобы OrderPricingService.recalculateOrderPrices
+  // пересчитывал позицию по той же конфигурации, что и калькулятор сайта.
+  mergePricingConfigIntoSpecifications(next);
 
   for (const key of Object.keys(next)) {
     if (INTERNAL_PARAM_KEYS.has(key)) {
