@@ -1,15 +1,17 @@
 import React from 'react';
 import { Order } from '../../types';
-import { MoneyAmount } from '../ui';
+import { AppIcon, MoneyAmount } from '../ui';
 import { getPoolPaymentInfo } from '../../utils/poolPaymentStatus';
 import {
   formatWorkDayLabel,
   getEffectiveResponsibleUserId,
   getOrderReadyLabel,
+  getPoolFulfillmentChip,
   getSourceStamp,
   groupOrdersByWorkDay,
+  shortPickupPointName,
 } from './orderPoolUtils';
-import { isPoolOrderStatusId, useOrderStatuses } from '../../hooks/useOrderStatuses';
+import { isPoolOrderStatusId, type OrderStatus } from '../../hooks/useOrderStatuses';
 import { OrderStamp } from '../order/OrderStamp';
 import { PoolLoader } from './PoolLoader';
 
@@ -34,7 +36,9 @@ const OrderRow = React.memo<{
   onSelect: (order: Order) => void;
   onTakeOrder?: (order: Order) => void;
   currentUserId: number;
-  users: Array<{ id: number; name: string }>;
+  statuses: OrderStatus[];
+  statusesMap: Map<number, OrderStatus>;
+  usersMap: Map<number, string>;
   getOrderDebt: (order: Order) => number;
   getOrderTotal: (order: Order) => number;
   onCopyPhone?: (phone: string) => void;
@@ -44,23 +48,26 @@ const OrderRow = React.memo<{
   onSelect,
   onTakeOrder,
   currentUserId,
-  users,
+  statuses,
+  statusesMap,
+  usersMap,
   getOrderDebt,
   getOrderTotal,
   onCopyPhone,
 }) => {
-  const { statuses } = useOrderStatuses();
-  const statusInfo = statuses.find((status) => status.id === Number(order.status));
+  const statusId = Number(order.status);
+  const statusInfo = statusesMap.get(statusId);
   const payment = getPoolPaymentInfo(order);
+  const total = getOrderTotal(order);
   const debt = getOrderDebt(order);
   const responsibleId = getEffectiveResponsibleUserId(order);
   const isAssigned = responsibleId != null;
   const isCancelled = order.is_cancelled === 1;
-  const canTake = !isCancelled && !isAssigned && isPoolOrderStatusId(Number(order.status));
+  const canTake = !isCancelled && !isAssigned && isPoolOrderStatusId(statusId);
   const createdAt = order.created_at ?? (order as { createdAt?: string }).createdAt;
   const responsibleName = responsibleId == null
     ? '—'
-    : users.find((user) => user.id === responsibleId)?.name || 'назначен';
+    : usersMap.get(responsibleId) || 'назначен';
   const readiness = getOrderReadyLabel(order);
   const readyText = [
     readiness.readyAtLabel !== '—' ? readiness.readyAtLabel : '',
@@ -69,15 +76,27 @@ const OrderRow = React.memo<{
   const isCompleted =
     statusInfo?.code === 'completed' ||
     statusInfo?.name === 'Завершён' ||
-    Number(order.status) === 7;
+    statusId === 7;
+  const isUrgent = !isCancelled && !isCompleted && readiness.isHourSla;
+  const isOpen = !isCancelled && !isCompleted && !isAssigned;
+  const bonusSpent = Number(order.bonusSpent ?? order.bonus_spent ?? 0);
+
+  const chip = getPoolFulfillmentChip(order);
+  const fallbackPoint = !chip && order.fulfillment_department_name
+    ? shortPickupPointName(order.fulfillment_department_name, order.fulfillment_department_code)
+      ?? order.fulfillment_department_name
+    : null;
 
   return (
     <tr
+      data-order-id={order.id}
       className={[
         'pool-sheet__row',
         isSelected ? 'is-selected' : '',
         isCancelled ? 'is-cancelled' : '',
         isCompleted ? 'is-completed' : '',
+        isUrgent ? 'is-urgent' : '',
+        isOpen ? 'is-open' : '',
         responsibleId === currentUserId ? 'is-mine' : '',
       ].filter(Boolean).join(' ')}
       onClick={() => onSelect(order)}
@@ -90,15 +109,31 @@ const OrderRow = React.memo<{
       tabIndex={0}
       aria-selected={isSelected}
     >
-      <td>
+      <td className="pool-sheet__cell-order">
         <div className="pool-sheet__number">{order.number}</div>
         <div className="pool-sheet__meta">
           {order.source ? <span>{getSourceStamp(order.source)}</span> : null}
           <time dateTime={createdAt}>{clockLabel(createdAt)}</time>
         </div>
+        {chip ? (
+          <div
+            className={`pool-sheet__point pool-sheet__point--${chip.variant}`}
+            title={chip.title}
+          >
+            <AppIcon name={chip.variant === 'pickup' ? 'building' : 'package'} size="xs" />
+            <span className="pool-sheet__point-text">{chip.pointName}</span>
+          </div>
+        ) : fallbackPoint ? (
+          <div className="pool-sheet__point pool-sheet__point--pickup" title={order.fulfillment_department_name || undefined}>
+            <AppIcon name="building" size="xs" />
+            <span className="pool-sheet__point-text">{fallbackPoint}</span>
+          </div>
+        ) : null}
       </td>
-      <td>
-        <div className="pool-sheet__client">{order.customerName || 'Клиент не указан'}</div>
+      <td className="pool-sheet__cell-client">
+        <div className="pool-sheet__client" title={order.customerName || undefined}>
+          {order.customerName || 'Клиент не указан'}
+        </div>
         {order.customerPhone ? (
           <button
             type="button"
@@ -115,15 +150,20 @@ const OrderRow = React.memo<{
           <div className="pool-sheet__meta">—</div>
         )}
       </td>
-      <td>
+      <td className="pool-sheet__cell-status">
         <div className="pool-sheet__ready">
           <OrderStamp
-            status={statusInfo ?? { id: Number(order.status), name: '' }}
+            status={statusInfo ?? { id: statusId, name: '' }}
             statuses={statuses}
             onlineCancelled={isCancelled}
           />
           {readyText ? (
-            <div className={['pool-sheet__ready-when', readiness.isHourSla ? 'is-hour-sla' : ''].filter(Boolean).join(' ')}>
+            <div
+              className={['pool-sheet__ready-when', readiness.isHourSla ? 'is-hour-sla' : '']
+                .filter(Boolean)
+                .join(' ')}
+              title={readyText}
+            >
               {readyText}
             </div>
           ) : null}
@@ -132,30 +172,22 @@ const OrderRow = React.memo<{
           ) : null}
         </div>
       </td>
-      <td className="pool-sheet__who">
-        {isCancelled ? (
-          '—'
-        ) : isAssigned ? (
-          <>
-            {responsibleName}
-            {responsibleId === currentUserId ? <span className="pool-sheet__mine"> мой</span> : null}
-          </>
-        ) : (
-          <span className="pool-sheet__pool">в пуле</span>
-        )}
-      </td>
-      <td className="pool-sheet__money">
-        <div><MoneyAmount value={getOrderTotal(order)} /></div>
-        {Number(order.bonusSpent ?? order.bonus_spent ?? 0) > 0 ? (
+      <td className="pool-sheet__cell-money">
+        <div className="pool-sheet__total"><MoneyAmount value={total} /></div>
+        {debt > 0 ? (
+          <div className="pool-sheet__due">
+            долг <MoneyAmount value={debt} />
+          </div>
+        ) : total > 0 && !isCancelled ? (
+          <div className="pool-sheet__paid">оплачено</div>
+        ) : null}
+        {bonusSpent > 0 ? (
           <div className="pool-sheet__bonus" title="Скидка за счёт клиентских бонусов">
-            бонусы −<MoneyAmount value={Number(order.bonusSpent ?? order.bonus_spent ?? 0)} />
+            бонусы −<MoneyAmount value={bonusSpent} />
           </div>
         ) : null}
       </td>
-      <td className={debt > 0 ? 'pool-sheet__money is-due' : 'pool-sheet__money'}>
-        <MoneyAmount value={debt} />
-      </td>
-      <td>
+      <td className="pool-sheet__cell-owner">
         {canTake && onTakeOrder ? (
           <button
             type="button"
@@ -168,7 +200,16 @@ const OrderRow = React.memo<{
           >
             Взять
           </button>
-        ) : null}
+        ) : isCancelled ? (
+          <span className="pool-sheet__meta">—</span>
+        ) : isAssigned ? (
+          <div className="pool-sheet__who" title={responsibleName}>
+            <span className="pool-sheet__who-name">{responsibleName}</span>
+            {responsibleId === currentUserId ? <span className="pool-sheet__mine">мой</span> : null}
+          </div>
+        ) : (
+          <span className="pool-sheet__pool">в пуле</span>
+        )}
       </td>
     </tr>
   );
@@ -180,13 +221,15 @@ interface OrderPoolListProps {
   orders: Order[];
   selectedOrderId: number | null | undefined;
   currentUserId: number;
-  users?: Array<{ id: number; name: string }>;
+  statuses: OrderStatus[];
+  statusesMap: Map<number, OrderStatus>;
+  usersMap: Map<number, string>;
   onSelect: (order: Order) => void;
   onTakeOrder?: (order: Order) => void;
   onCopyPhone?: (phone: string) => void;
   searchLoading: boolean;
   emptyMessage?: string;
-  getOrderPrepayment: (order: Order) => number;
+  emptyHint?: string;
   getOrderDebt: (order: Order) => number;
   getOrderTotal: (order: Order) => number;
 }
@@ -195,12 +238,15 @@ export const OrderPoolList: React.FC<OrderPoolListProps> = ({
   orders,
   selectedOrderId,
   currentUserId,
-  users = [],
+  statuses,
+  statusesMap,
+  usersMap,
   onSelect,
   onTakeOrder,
   onCopyPhone,
   searchLoading,
   emptyMessage = 'Нет заказов по текущим фильтрам',
+  emptyHint = 'Смените фильтры или сбросьте поиск',
   getOrderDebt,
   getOrderTotal,
 }) => {
@@ -210,7 +256,7 @@ export const OrderPoolList: React.FC<OrderPoolListProps> = ({
     return (
       <div className="order-list-empty">
         <p className="order-list-empty__title">{emptyMessage}</p>
-        <p className="order-list-empty__hint">Смените фильтры или сбросьте поиск</p>
+        <p className="order-list-empty__hint">{emptyHint}</p>
       </div>
     );
   }
@@ -220,23 +266,19 @@ export const OrderPoolList: React.FC<OrderPoolListProps> = ({
       {searchLoading && <PoolLoader label="Обновляем список" compact />}
       <table className="pool-sheet">
         <colgroup>
-          <col />
-          <col />
-          <col />
-          <col />
+          <col className="pool-sheet__col-order" />
+          <col className="pool-sheet__col-client" />
+          <col className="pool-sheet__col-status" />
           <col className="pool-sheet__col-money" />
-          <col className="pool-sheet__col-money" />
-          <col className="pool-sheet__col-action" />
+          <col className="pool-sheet__col-owner" />
         </colgroup>
         <thead>
           <tr>
-            <th>Заказ</th>
+            <th>Заказ / Точка</th>
             <th>Клиент</th>
-            <th>Готовность</th>
-            <th>Ответственный</th>
-            <th>Сумма</th>
-            <th>Долг</th>
-            <th>Действие</th>
+            <th>Статус / Срок</th>
+            <th className="is-right">Сумма / Долг</th>
+            <th className="is-right">Ответств.</th>
           </tr>
         </thead>
         <tbody>
@@ -245,7 +287,7 @@ export const OrderPoolList: React.FC<OrderPoolListProps> = ({
             return (
               <React.Fragment key={group.key || 'none'}>
                 <tr className="pool-sheet__day">
-                  <td colSpan={7}>
+                  <td colSpan={5}>
                     <span>{formatWorkDayLabel(group.key)}</span>
                     <span className="pool-sheet__day-count">
                       {' '}{group.orders.length} {orderCountLabel(group.orders.length)} на <MoneyAmount value={dayTotal} />
@@ -258,7 +300,9 @@ export const OrderPoolList: React.FC<OrderPoolListProps> = ({
                     order={order}
                     isSelected={selectedOrderId === order.id}
                     currentUserId={currentUserId}
-                    users={users}
+                    statuses={statuses}
+                    statusesMap={statusesMap}
+                    usersMap={usersMap}
                     onSelect={onSelect}
                     onTakeOrder={onTakeOrder}
                     onCopyPhone={onCopyPhone}

@@ -4,6 +4,7 @@ import { Order, OrderActivityEvent } from '../types';
 import {
   api,
   getOrders,
+  getOrderById,
   getOrderPoolSync,
   reassignOrderByNumber,
   unassignOrderByNumber,
@@ -20,18 +21,22 @@ import {
   getOrderActivity,
   updateOrderNotes,
   getAssignableUsers,
-  getCurrentUser,
   type Department,
   type AssignableUser,
 } from '../api';
-import { completedOrderStatusId, isCompletedOrderStatusId, isPoolOrderStatusId, useOrderStatuses } from '../hooks/useOrderStatuses';
+import {
+  completedOrderStatusId,
+  isCompletedOrderStatusId,
+  isPoolOrderStatusId,
+  useOrderStatuses,
+  type OrderStatus,
+} from '../hooks/useOrderStatuses';
 import { collectedPrepaymentAmount, parseNumberFlexible } from '../utils/numberInput';
 import { isAwaitingOnlinePayment } from '../utils/poolPaymentStatus';
 import { getOrderAmounts } from '../utils/orderTotal';
 import { websiteWaitingLineAccess } from '../utils/websiteWaitingLineAccess';
 import { FeatureFlaggedCalculator } from '../components/calculator/FeatureFlaggedCalculator';
-import { mergeSelectedOrderFromList } from '../utils/orderNotes';
-import { MoneyAmount } from '../components/ui';
+import { AppIcon, MoneyAmount } from '../components/ui';
 import { OrderContent } from '../components/optimized/OrderContent';
 import { StatusTrack } from '../components/order/StatusTrack';
 import {
@@ -55,6 +60,8 @@ import {
   PoolLoader,
   OrderPoolDetailHeader,
   getEffectiveResponsibleUserId,
+  getPoolFulfillmentChip,
+  shortPickupPointName,
   describeOrderPoolFilter,
   initialOrderPoolFilters,
   orderPoolFiltersReducer,
@@ -63,15 +70,54 @@ import {
 import '../styles/order-pool.css';
 
 const ORDER_POOL_LAST_SEEN_KEY = 'orderPoolLastSeenAt';
+const FULL_ORDER_CACHE_TTL_MS = 30_000;
+const FULL_ORDER_CACHE_MAX = 60;
+
+function itemIdsSignature(items: Order['items']): string {
+  if (!Array.isArray(items) || items.length === 0) return '';
+  return items.map((item) => item.id).join(',');
+}
+
+/** При обновлении light-списка не затираем уже загруженные полные позиции, customer и notes выбранного заказа. */
+function mergeSelectedWithLightList(previous: Order | null, list: Order[]): Order | null {
+  if (!previous) return previous;
+  const incoming = list.find((order) => order.id === previous.id);
+  if (!incoming) return previous;
+
+  const sameItems =
+    Array.isArray(previous.items) &&
+    previous.items.length > 0 &&
+    itemIdsSignature(previous.items) === itemIdsSignature(incoming.items);
+  const keepNotes = incoming.notes == null && previous.notes != null;
+  const keepCustomer =
+    previous.customer != null &&
+    (incoming.customer == null ||
+      (previous.customer.type != null && incoming.customer.type == null) ||
+      (previous.customer.tax_id != null && incoming.customer.tax_id == null));
+
+  return {
+    ...incoming,
+    ...(keepNotes ? { notes: previous.notes } : {}),
+    ...(sameItems ? { items: previous.items } : {}),
+    ...(keepCustomer ? { customer: previous.customer } : {}),
+  };
+}
 
 interface OrderPoolPageProps {
   currentUserId: number;
   currentUserName: string;
   /** Физическое удаление отменённого заказа из БД */
   isAdmin: boolean;
+  /** Точка текущего пользователя из обёртки OrderPoolPageWrapper (без повторного /auth/me). */
+  currentUserDepartmentId?: number | null;
 }
 
-export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, currentUserName, isAdmin }) => {
+export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({
+  currentUserId,
+  currentUserName: _currentUserName,
+  isAdmin,
+  currentUserDepartmentId = null,
+}) => {
   const navigate = useNavigate();
   const toast = useToastNotifications();
   const logger = useLogger('OrderPoolPage');
@@ -82,6 +128,7 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
   const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
   const [loading, setLoading] = useState(true);
   const [searchLoading, setSearchLoading] = useState(false);
+  const [detailLoading, setDetailLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isInitialized, setIsInitialized] = useState(false);
   const [showFilesModal, setShowFilesModal] = useState(false);
@@ -96,10 +143,15 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
   const [assignableAll, setAssignableAll] = useState<AssignableUser[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [poolDepartmentId, setPoolDepartmentId] = useState<number | ''>('');
-  const [myDepartmentId, setMyDepartmentId] = useState<number | null>(null);
+  const [myDepartmentId, setMyDepartmentId] = useState<number | null>(
+    currentUserDepartmentId != null && Number(currentUserDepartmentId) > 0
+      ? Number(currentUserDepartmentId)
+      : null,
+  );
   const poolDepartmentIdRef = useRef<number | ''>('');
   const [orderActivity, setOrderActivity] = useState<OrderActivityEvent[]>([]);
   const [notesDraft, setNotesDraft] = useState('');
+  const [notesDirty, setNotesDirty] = useState(false);
   const [notesSaving, setNotesSaving] = useState(false);
   const [statusUpdatingOrderId, setStatusUpdatingOrderId] = useState<number | null>(null);
   const notesDirtyRef = useRef(false);
@@ -107,17 +159,30 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
   const { statuses: orderStatuses } = useOrderStatuses();
   const [filters, dispatchFilters] = useReducer(orderPoolFiltersReducer, initialOrderPoolFilters);
   const orderIdsRef = useRef<Set<number>>(new Set());
+  const ordersRef = useRef<Order[]>([]);
+  const selectedOrderIdRef = useRef<number | null>(null);
+  const searchBoxRef = useRef<HTMLInputElement>(null);
   const searchRequestSeqRef = useRef(0);
   const searchAbortControllerRef = useRef<AbortController | null>(null);
   const fullLoadsInFlightRef = useRef(0);
   const activityRequestSeqRef = useRef(0);
   const activityOrderIdRef = useRef<number | null>(null);
+  const fullOrderCacheRef = useRef<Map<number, { order: Order; fetchedAt: number }>>(new Map());
+  const fullOrderRequestSeqRef = useRef(0);
 
+  ordersRef.current = orders;
+  selectedOrderIdRef.current = selectedOrder?.id ?? null;
   poolDepartmentIdRef.current = poolDepartmentId;
   const searchInputRef = useRef(filters.searchInput);
   const searchTermRef = useRef(filters.searchTerm);
   searchInputRef.current = filters.searchInput;
   searchTermRef.current = filters.searchTerm;
+
+  useEffect(() => {
+    if (currentUserDepartmentId != null && Number(currentUserDepartmentId) > 0) {
+      setMyDepartmentId(Number(currentUserDepartmentId));
+    }
+  }, [currentUserDepartmentId]);
 
   const getOrderTotal = useCallback((order: Order) => {
     return typeof order.totalAmount === 'number' && Number.isFinite(order.totalAmount)
@@ -139,12 +204,21 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
       );
       return Math.max(0, total - paidPortion);
     },
-    [getOrderTotal, getOrderPrepayment],
+    [getOrderTotal],
   );
 
+  const invalidateFullOrderCache = useCallback((orderId?: number) => {
+    if (orderId == null) {
+      fullOrderCacheRef.current.clear();
+      return;
+    }
+    fullOrderCacheRef.current.delete(orderId);
+  }, []);
+
   const updateOrderInList = useCallback((orderId: number, patch: Partial<Order>) => {
+    fullOrderCacheRef.current.delete(orderId);
     setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, ...patch } : o)));
-    setSelectedOrder((prev) => (prev?.id === orderId ? (prev ? { ...prev, ...patch } : null) : prev));
+    setSelectedOrder((prev) => (prev?.id === orderId ? { ...prev, ...patch } : prev));
   }, []);
 
   const loadOrders = useCallback(
@@ -213,7 +287,7 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
         orderIdsRef.current = new Set(list.map((o) => o.id));
         setOrders(list);
         setError(null);
-        setSelectedOrder((prev) => mergeSelectedOrderFromList(prev, list));
+        setSelectedOrder((prev) => mergeSelectedWithLightList(prev, list));
       } catch (err: any) {
         if (
           requestSeq !== searchRequestSeqRef.current ||
@@ -257,6 +331,69 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
     [loadOrders],
   );
 
+  const loadFullOrder = useCallback(
+    async (orderId: number, options: { force?: boolean } = {}) => {
+      const currentInList = ordersRef.current.find((o) => o.id === orderId);
+      const paymentMethod = currentInList?.paymentMethod;
+      if (paymentMethod === 'telegram') {
+        setDetailLoading(false);
+        return null;
+      }
+
+      const cached = fullOrderCacheRef.current.get(orderId);
+      if (!options.force && cached && Date.now() - cached.fetchedAt < FULL_ORDER_CACHE_TTL_MS) {
+        setDetailLoading(false);
+        setSelectedOrder((prev) => {
+          if (prev?.id !== orderId) return prev;
+          return notesDirtyRef.current && prev.notes != null
+            ? { ...cached.order, notes: prev.notes }
+            : cached.order;
+        });
+        return cached.order;
+      }
+
+      const requestSeq = ++fullOrderRequestSeqRef.current;
+      try {
+        setDetailLoading(true);
+        const res = await getOrderById(orderId);
+        const fullOrder = res.data;
+        if (!fullOrder?.id) return null;
+
+        const cache = fullOrderCacheRef.current;
+        cache.set(orderId, { order: fullOrder, fetchedAt: Date.now() });
+        if (cache.size > FULL_ORDER_CACHE_MAX) {
+          const oldestKey = cache.keys().next().value;
+          if (oldestKey != null) cache.delete(oldestKey);
+        }
+
+        if (requestSeq !== fullOrderRequestSeqRef.current) return fullOrder;
+        if (selectedOrderIdRef.current === orderId) {
+          setSelectedOrder((prev) => {
+            if (prev?.id !== orderId) return prev;
+            return notesDirtyRef.current && prev.notes != null
+              ? { ...fullOrder, notes: prev.notes }
+              : fullOrder;
+          });
+          if (!notesDirtyRef.current && typeof fullOrder.notes === 'string') {
+            setNotesDraft(fullOrder.notes);
+          }
+        }
+        setOrders((prev) => prev.map((o) => (o.id === orderId ? fullOrder : o)));
+        return fullOrder;
+      } catch (err) {
+        if (requestSeq === fullOrderRequestSeqRef.current) {
+          logger.error('Failed to load full order details', err);
+        }
+        return null;
+      } finally {
+        if (requestSeq === fullOrderRequestSeqRef.current) {
+          setDetailLoading(false);
+        }
+      }
+    },
+    [logger],
+  );
+
   const refreshOrdersInBackground = useCallback(async () => {
     if (isPoolSearchActive()) return;
     const requestSeq = searchRequestSeqRef.current;
@@ -271,14 +408,18 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
       const newCount = list.filter((o) => !prevIds.has(o.id)).length;
       orderIdsRef.current = new Set(list.map((o) => o.id));
       setOrders(list);
-      setSelectedOrder((prev) => mergeSelectedOrderFromList(prev, list));
+      setSelectedOrder((prev) => mergeSelectedWithLightList(prev, list));
+      const openId = selectedOrderIdRef.current;
+      if (openId != null && list.some((o) => o.id === openId)) {
+        void loadFullOrder(openId, { force: true });
+      }
       if (newCount > 0) {
         toast.info(`Обновлён пул заказов: ${newCount} новых`);
       }
     } catch (err) {
       logger.error('Background refresh orders failed', err);
     }
-  }, [isPoolSearchActive, logger, toast]);
+  }, [isPoolSearchActive, loadFullOrder, logger, toast]);
 
   useEffect(() => {
     let cancelled = false;
@@ -286,16 +427,6 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
       await loadOrders();
       if (!cancelled) setIsInitialized(true);
     })();
-    getCurrentUser()
-      .then((res) => {
-        const raw = res.data?.department_id;
-        if (raw != null && Number(raw) > 0) {
-          setMyDepartmentId(Number(raw));
-        }
-      })
-      .catch(() => {
-        /* точка в селекте без пометки «моя» */
-      });
     getUsers()
       .then((res) => setAllUsers(res.data))
       .catch((err) => logger.error('Failed to load users', err));
@@ -332,31 +463,6 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
       });
   }, [today]);
 
-  const handleExecutorChange = useCallback(
-    async (orderId: number, itemId: number, executor_user_id: number | null) => {
-      try {
-        setOrders((prev) =>
-          prev.map((o) => {
-            if (o.id !== orderId || !Array.isArray(o.items)) return o;
-            return {
-              ...o,
-              items: o.items.map((it) =>
-                it.id === itemId ? { ...it, executor_user_id } : it,
-              ),
-            };
-          }),
-        );
-        await updateOrderItem(orderId, itemId, { executor_user_id });
-        void reloadPoolList(true);
-      } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : 'Не удалось обновить исполнителя';
-        toast.error('Ошибка', message);
-        void reloadPoolList(true);
-      }
-    },
-    [reloadPoolList, toast],
-  );
-
   const loadSelectedOrderActivity = useCallback(
     async (orderId: number, fallbackNotes = '') => {
       const requestSeq = ++activityRequestSeqRef.current;
@@ -387,11 +493,60 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
     [logger],
   );
 
+  const refreshSingleOrder = useCallback(
+    async (orderId: number, fallbackNotes = '') => {
+      invalidateFullOrderCache(orderId);
+      await Promise.all([
+        loadFullOrder(orderId, { force: true }),
+        loadSelectedOrderActivity(orderId, fallbackNotes),
+      ]);
+    },
+    [invalidateFullOrderCache, loadFullOrder, loadSelectedOrderActivity],
+  );
+
+  const handleExecutorChange = useCallback(
+    async (orderId: number, itemId: number, executor_user_id: number | null) => {
+      try {
+        invalidateFullOrderCache(orderId);
+        setOrders((prev) =>
+          prev.map((o) => {
+            if (o.id !== orderId || !Array.isArray(o.items)) return o;
+            return {
+              ...o,
+              items: o.items.map((it) =>
+                it.id === itemId ? { ...it, executor_user_id } : it,
+              ),
+            };
+          }),
+        );
+        setSelectedOrder((prev) => {
+          if (prev?.id !== orderId || !Array.isArray(prev.items)) return prev;
+          return {
+            ...prev,
+            items: prev.items.map((it) =>
+              it.id === itemId ? { ...it, executor_user_id } : it,
+            ),
+          };
+        });
+        await updateOrderItem(orderId, itemId, { executor_user_id });
+        void refreshSingleOrder(orderId);
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : 'Не удалось обновить исполнителя';
+        toast.error('Ошибка', message);
+        void refreshSingleOrder(orderId);
+      }
+    },
+    [invalidateFullOrderCache, refreshSingleOrder, toast],
+  );
+
   useEffect(() => {
     if (!selectedOrder?.id) {
       activityRequestSeqRef.current += 1;
+      fullOrderRequestSeqRef.current += 1;
       activityOrderIdRef.current = null;
       notesDirtyRef.current = false;
+      setNotesDirty(false);
+      setDetailLoading(false);
       setOrderActivity([]);
       setNotesDraft('');
       return;
@@ -399,23 +554,13 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
     const orderId = selectedOrder.id;
     const fallbackNotes = selectedOrder.notes ?? '';
     notesDirtyRef.current = false;
+    setNotesDirty(false);
     setNotesDraft(fallbackNotes);
-    if (activityLoading && activityOrderIdRef.current === orderId) return;
-    void loadSelectedOrderActivity(orderId, fallbackNotes);
-  }, [selectedOrder?.id]);
-
-  useEffect(() => {
-    getOrderPoolSync()
-      .then(({ data }) => {
-        const at = data?.lastWebsiteOrderAt ?? Date.now();
-        try {
-          localStorage.setItem(ORDER_POOL_LAST_SEEN_KEY, String(at));
-        } catch {
-          /* ignore */
-        }
-      })
-      .catch(() => {});
-  }, []);
+    void loadFullOrder(orderId);
+    if (!(activityLoading && activityOrderIdRef.current === orderId)) {
+      void loadSelectedOrderActivity(orderId, fallbackNotes);
+    }
+  }, [selectedOrder?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const poolSyncRef = useRef<number>(0);
   useEffect(() => {
@@ -425,13 +570,25 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
     let timer: ReturnType<typeof setTimeout> | null = null;
     let inFlight = false;
 
+    const persistLastSeen = (value: number) => {
+      try {
+        localStorage.setItem(ORDER_POOL_LAST_SEEN_KEY, String(value || Date.now()));
+      } catch {
+        /* ignore */
+      }
+    };
+
     const schedule = () => {
       if (cancelled) return;
+      if (timer) clearTimeout(timer);
+      if (typeof document !== 'undefined' && document.hidden) return;
       timer = setTimeout(runPoll, pollMs);
     };
 
     const runPoll = async () => {
-      if (cancelled || inFlight) {
+      if (cancelled) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (inFlight) {
         schedule();
         return;
       }
@@ -439,13 +596,13 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
       try {
         const { data } = await getOrderPoolSync();
         const at = data?.lastWebsiteOrderAt ?? 0;
-        if (at > 0) {
-          if (poolSyncRef.current === 0) {
-            poolSyncRef.current = at;
-          } else if (at !== poolSyncRef.current) {
-            poolSyncRef.current = at;
-            refreshOrdersInBackground();
-          }
+        if (poolSyncRef.current === 0) {
+          poolSyncRef.current = at;
+          persistLastSeen(at);
+        } else if (at > 0 && at !== poolSyncRef.current) {
+          poolSyncRef.current = at;
+          persistLastSeen(at);
+          void refreshOrdersInBackground();
         }
       } catch {
         /* ignore poll errors */
@@ -455,16 +612,37 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
       }
     };
 
+    const handleVisibility = () => {
+      if (cancelled) return;
+      if (document.hidden) {
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+      } else {
+        void runPoll();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
     void runPoll();
     return () => {
       cancelled = true;
       if (timer) clearTimeout(timer);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [isInitialized, refreshOrdersInBackground]);
 
   useEffect(() => {
-    const t = setTimeout(() => dispatchFilters({ type: 'setSearchTerm', value: filters.searchInput.trim() }), 600);
+    const t = setTimeout(
+      () => dispatchFilters({ type: 'setSearchTerm', value: filters.searchInput.trim() }),
+      280,
+    );
     return () => clearTimeout(t);
+  }, [filters.searchInput]);
+
+  const handleSearchSubmit = useCallback(() => {
+    dispatchFilters({ type: 'setSearchTerm', value: filters.searchInput.trim() });
   }, [filters.searchInput]);
 
   useEffect(() => {
@@ -501,7 +679,9 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
     if (filters.cancelled !== 'all') {
       filtered = filtered.filter((o) => (o.is_cancelled === 1) === (filters.cancelled === 'cancelled'));
     }
-    if (filters.assigned !== 'all') {
+    if (filters.assigned === 'mine') {
+      filtered = filtered.filter((o) => getEffectiveResponsibleUserId(o) === currentUserId);
+    } else if (filters.assigned !== 'all') {
       filtered = filtered.filter(
         (o) => (getEffectiveResponsibleUserId(o) != null) === (filters.assigned === 'assigned'),
       );
@@ -537,6 +717,7 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
     return filtered;
   }, [
     orders,
+    currentUserId,
     filters.source,
     filters.cancelled,
     filters.assigned,
@@ -555,6 +736,99 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
   );
   const hasMoreOrders = visibleOrders.length < filteredOrders.length;
 
+  const usersMap = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const user of allUsers) {
+      map.set(user.id, user.name);
+    }
+    return map;
+  }, [allUsers]);
+
+  const statusesMap = useMemo(() => {
+    const map = new Map<number, OrderStatus>();
+    for (const status of orderStatuses) {
+      map.set(Number(status.id), status);
+    }
+    return map;
+  }, [orderStatuses]);
+
+  const searchHint = useMemo(() => {
+    const query = filters.searchInput.trim();
+    if (!query) return null;
+    if (/^(?:#|ord|web|map|tg|site|site-ord|tg-ord)-?$/i.test(query)) {
+      return 'Допишите цифры номера заказа (например, 10104 или WEB-0042)';
+    }
+    if (
+      !/^\d+$/.test(query) &&
+      query.replace(/[\d\s+\-()./]/g, '').length === 0 &&
+      query.replace(/\D/g, '').length < 7
+    ) {
+      return 'Для поиска по телефону введите минимум 7 цифр';
+    }
+    if (!/^(?:#|ORD-|WEB-|MAP-|TG-|site-ord-|tg-ord-)?\d+$/i.test(query) && query.length < 3) {
+      return 'Введите от 3 символов или номер заказа';
+    }
+    return null;
+  }, [filters.searchInput]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const hasModalOpen =
+        showFilesModal ||
+        showPrepaymentModal ||
+        showPrepaymentDetailsModal ||
+        showSendPaymentLinkModal ||
+        showCalculator;
+      if (hasModalOpen) return;
+
+      const target = event.target as HTMLElement | null;
+      const tag = target?.tagName;
+      const isEditable =
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        Boolean(target?.isContentEditable);
+
+      if (event.key === '/' && !isEditable) {
+        event.preventDefault();
+        searchBoxRef.current?.focus();
+        searchBoxRef.current?.select();
+        return;
+      }
+
+      if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && !isEditable) {
+        if (visibleOrders.length === 0) return;
+        event.preventDefault();
+        const currentIndex = visibleOrders.findIndex((o) => o.id === selectedOrderIdRef.current);
+        let nextIndex = 0;
+        if (event.key === 'ArrowDown') {
+          nextIndex = currentIndex < 0 ? 0 : Math.min(currentIndex + 1, visibleOrders.length - 1);
+        } else {
+          nextIndex = currentIndex <= 0 ? 0 : currentIndex - 1;
+        }
+        const nextOrder = visibleOrders[nextIndex];
+        if (!nextOrder) return;
+        setSelectedOrder(nextOrder);
+        requestAnimationFrame(() => {
+          document
+            .querySelector(`[data-order-id="${nextOrder.id}"]`)
+            ?.scrollIntoView({ block: 'nearest' });
+        });
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    visibleOrders,
+    showFilesModal,
+    showPrepaymentModal,
+    showPrepaymentDetailsModal,
+    showSendPaymentLinkModal,
+    showCalculator,
+  ]);
+
   const filterCounts = useMemo(() => {
     let base = [...orders];
     if (filters.source !== 'all') {
@@ -572,25 +846,71 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
     return {
       notAssigned: base.filter((o) => getEffectiveResponsibleUserId(o) == null && o.is_cancelled !== 1).length,
       assigned: base.filter((o) => getEffectiveResponsibleUserId(o) != null && o.is_cancelled !== 1).length,
+      mine: base.filter((o) => getEffectiveResponsibleUserId(o) === currentUserId && o.is_cancelled !== 1).length,
       cancelled: base.filter((o) => o.is_cancelled === 1).length,
       debt: base.filter((o) => getOrderDebt(o) > 0 && o.is_cancelled !== 1).length,
       prepay: base.filter((o) => getOrderPrepayment(o) > 0 && o.is_cancelled !== 1).length,
       awaitingPayment: base.filter((o) => isAwaitingOnlinePayment(o) && o.is_cancelled !== 1).length,
     };
-  }, [orders, filters.source, filters.searchTerm, getOrderDebt, getOrderPrepayment]);
+  }, [orders, currentUserId, filters.source, filters.searchTerm, getOrderDebt, getOrderPrepayment]);
 
   const poolSummary = useMemo(() => {
     let open = 0;
+    let mine = 0;
     let awaiting = 0;
     let debt = 0;
+    let debtCount = 0;
+    const pointsMap = new Map<
+      string,
+      {
+        label: string;
+        variant: 'pickup' | 'shipping' | 'other';
+        count: number;
+        firstOrder: Order;
+        departmentId: number | null;
+      }
+    >();
+
     orders.forEach((order) => {
       if (order.is_cancelled === 1) return;
-      if (getEffectiveResponsibleUserId(order) == null) open += 1;
+      const respId = getEffectiveResponsibleUserId(order);
+      if (respId == null) open += 1;
+      if (respId === currentUserId) mine += 1;
       if (isAwaitingOnlinePayment(order)) awaiting += 1;
-      debt += getOrderDebt(order);
+      const orderDebt = getOrderDebt(order);
+      if (orderDebt > 0) {
+        debt += orderDebt;
+        debtCount += 1;
+      }
+
+      const chip = getPoolFulfillmentChip(order);
+      const fallback = !chip && order.fulfillment_department_name
+        ? shortPickupPointName(order.fulfillment_department_name, order.fulfillment_department_code)
+          ?? order.fulfillment_department_name
+        : null;
+      const label = chip?.pointName || fallback;
+      if (!label) return;
+      const variant = chip?.variant ?? 'pickup';
+      const existing = pointsMap.get(label);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        pointsMap.set(label, {
+          label,
+          variant,
+          count: 1,
+          firstOrder: order,
+          departmentId:
+            order.fulfillment_department_id != null && Number.isFinite(Number(order.fulfillment_department_id))
+              ? Number(order.fulfillment_department_id)
+              : null,
+        });
+      }
     });
-    return { open, awaiting, debt };
-  }, [orders, getOrderDebt]);
+
+    const byPoint = Array.from(pointsMap.values()).sort((a, b) => b.count - a.count);
+    return { open, mine, awaiting, debt, debtCount, byPoint };
+  }, [orders, currentUserId, getOrderDebt]);
 
   const poolFilterLabel = useMemo(() => {
     const departmentName = poolDepartmentId === ''
@@ -613,7 +933,7 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
 
   const handleAssignToMe = useCallback(
     async (orderNumber: string) => {
-      const ord = orders.find((o) => o.number === orderNumber);
+      const ord = ordersRef.current.find((o) => o.number === orderNumber);
       if (ord && !isPoolOrderStatusId(Number(ord.status))) {
         toast.error('Нельзя переназначить', 'Переназначить можно только заказ в статусе «Ожидает» или «Оформлен».');
         return;
@@ -621,6 +941,9 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
       try {
         await reassignOrderByNumber(orderNumber, currentUserId);
         toast.success('Заказ назначен вам!', `Заказ ${orderNumber} успешно назначен.`);
+        if (ord) {
+          invalidateFullOrderCache(ord.id);
+        }
         setOrders((prev) => {
           const o = prev.find((x) => x.number === orderNumber);
           if (!o) return prev;
@@ -637,33 +960,39 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
         toast.error('Ошибка назначения', (err as Error).message);
       }
     },
-    [currentUserId, orders, toast, logger],
+    [currentUserId, invalidateFullOrderCache, toast, logger],
+  );
+
+  const handleTakeOrder = useCallback(
+    (order: Order) => {
+      if (order.number) void handleAssignToMe(order.number);
+    },
+    [handleAssignToMe],
   );
 
   const handleReassignTo = useCallback(
     async (orderNumber: string, userId: number) => {
-      const ord = orders.find((o) => o.number === orderNumber);
+      const ord = ordersRef.current.find((o) => o.number === orderNumber);
       if (ord && !isPoolOrderStatusId(Number(ord.status))) {
         toast.error('Нельзя переназначить', 'Переназначить можно только заказ в статусе «Ожидает» или «Оформлен».');
         return;
       }
       try {
         await reassignOrderByNumber(orderNumber, userId);
-        const name = allUsers.find((u) => u.id === userId)?.name ?? 'оператору';
+        const name = usersMap.get(userId) ?? 'оператору';
         toast.success('Заказ переназначен', `Заказ ${orderNumber} назначен ${name}.`);
-        const o = orders.find((x) => x.number === orderNumber);
-        if (o) updateOrderInList(o.id, { userId, responsible_user_id: userId });
+        if (ord) updateOrderInList(ord.id, { userId, responsible_user_id: userId });
       } catch (err) {
         logger.error('Failed to reassign order', err);
         toast.error('Ошибка переназначения', (err as Error).message);
       }
     },
-    [allUsers, orders, toast, logger, updateOrderInList],
+    [usersMap, toast, logger, updateOrderInList],
   );
 
   const handleReturnToPool = useCallback(
     async (orderNumber: string) => {
-      const ord = orders.find((o) => o.number === orderNumber);
+      const ord = ordersRef.current.find((o) => o.number === orderNumber);
       if (ord && !isPoolOrderStatusId(Number(ord.status))) {
         toast.error('Нельзя вернуть в пул', 'Вернуть в пул можно только заказ в статусе «Ожидает» или «Оформлен».');
         return;
@@ -671,9 +1000,8 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
       try {
         await unassignOrderByNumber(orderNumber);
         toast.success('Заказ возвращён в пул', `Заказ ${orderNumber} теперь без ответственного.`);
-        const o = orders.find((x) => x.number === orderNumber);
-        if (o) {
-          updateOrderInList(o.id, {
+        if (ord) {
+          updateOrderInList(ord.id, {
             userId: null as unknown as number,
             responsible_user_id: null as unknown as number,
             is_cancelled: 0,
@@ -684,7 +1012,7 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
         toast.error('Ошибка возврата в пул', (err as Error).message);
       }
     },
-    [orders, toast, logger, updateOrderInList],
+    [toast, logger, updateOrderInList],
   );
 
   const issuingRef = useRef(false);
@@ -698,7 +1026,7 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
         const issueDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
         await issueOrder(orderId, issueDate);
         toast.success('Заказ выдан', 'Долг закрыт, заказ переведён в «Выдан»');
-        const order = orders.find((o) => o.id === orderId);
+        const order = ordersRef.current.find((o) => o.id === orderId);
         const total = order ? getOrderAmounts(order).total : 0;
         updateOrderInList(orderId, {
           status: completedOrderStatusId() as Order['status'],
@@ -715,7 +1043,7 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
         setIssuingOrderId(null);
       }
     },
-    [orders, toast, logger, updateOrderInList],
+    [toast, logger, updateOrderInList],
   );
 
   const handleCancelOnline = useCallback(
@@ -757,6 +1085,7 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
         });
         if (!reason) return;
         await deleteOrder(orderId, reason);
+        invalidateFullOrderCache(orderId);
         toast.success('Удалено', 'Запись заказа удалена из базы');
         setOrders((prev) => prev.filter((o) => o.id !== orderId));
         setSelectedOrder((prev) => (prev?.id === orderId ? null : prev));
@@ -767,7 +1096,7 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
         toast.error('Ошибка', msg);
       }
     },
-    [toast, logger, requestReason, getPresets],
+    [invalidateFullOrderCache, toast, logger, requestReason, getPresets],
   );
 
   const handlePrepaymentCreated = useCallback(
@@ -835,6 +1164,7 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
       setNotesSaving(true);
       await updateOrderNotes(selectedOrder.id, notesDraft.trim() ? notesDraft : null);
       notesDirtyRef.current = false;
+      setNotesDirty(false);
       updateOrderInList(selectedOrder.id, { notes: notesDraft.trim() ? notesDraft : '' });
       await loadSelectedOrderActivity(selectedOrder.id, notesDraft.trim() ? notesDraft : '');
       toast.success('Сохранено', 'Примечания обновлены');
@@ -870,14 +1200,14 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
         await addOrderItem(selectedOrder.id, item);
         toast.success('Позиция добавлена', 'Новая строка записана в заказ');
         setShowCalculator(false);
-        await reloadPoolList(true);
+        await refreshSingleOrder(selectedOrder.id, selectedOrder.notes || '');
       } catch (err: unknown) {
         const response = (err as { response?: { data?: { error?: string } } })?.response?.data?.error;
         const message = response || (err instanceof Error ? err.message : 'Не удалось добавить позицию');
         toast.error('Ошибка', message);
       }
     },
-    [reloadPoolList, selectedOrder, toast],
+    [refreshSingleOrder, selectedOrder, toast],
   );
 
   const pickupStatusOptions = useMemo(() => {
@@ -930,8 +1260,7 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
         } else {
           toast.success('Статус обновлён', `Установлен статус «${target.name}».`);
         }
-        void loadSelectedOrderActivity(selectedOrder.id, selectedOrder.notes || '');
-        void reloadPoolList(true);
+        void refreshSingleOrder(selectedOrder.id, selectedOrder.notes || '');
       } catch (err: unknown) {
         logger.error('Failed to update pickup status in order pool', err);
         const message = err instanceof Error ? err.message : 'Не удалось обновить статус заказа';
@@ -941,11 +1270,10 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
       }
     },
     [
-      loadSelectedOrderActivity,
+      refreshSingleOrder,
       logger,
       orderStatuses,
       pickupStatusOptions,
-      reloadPoolList,
       selectedOrder,
       toast,
       updateOrderInList,
@@ -997,341 +1325,423 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
   return (
     <div className="order-pool-page">
       <div className="order-pool-workspace">
-      <div className="order-pool-sidebar">
-        <header className="pool-heading">
-          <p className="pool-heading__eyebrow">
-            <button type="button" className="pool-heading__back" onClick={() => navigate('/')}>
-              ← Назад
-            </button>
-            <span>02 / Входящие заказы</span>
-          </p>
-          <div className="pool-heading__top">
-            <div className="pool-heading__titles">
-              <div className="pool-heading__row">
-                <h1>Пул заказов</h1>
-                <span className="pool-heading__count">{filteredOrders.length}</span>
-              </div>
-              <p className="pool-heading__lede">
-                Все заказы пула, включая уже назначенные. Назначение, предоплата и выдача.
-              </p>
-            </div>
-            {departments.length > 0 ? (
-              <label className="order-pool-department-filter">
-                Точка
-                <select
-                  value={poolDepartmentId === '' ? '' : String(poolDepartmentId)}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    setPoolDepartmentId(v === '' ? '' : Number(v));
-                  }}
-                >
-                  <option value="">Все точки</option>
-                  {departments.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {myDepartmentId != null && d.id === myDepartmentId ? `${d.name} (моя)` : d.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : null}
-          </div>
-        </header>
-
-        <OrderPoolFilters
-          filters={filters}
-          dispatchFilters={dispatchFilters}
-          searchLoading={searchLoading}
-          counts={filterCounts}
-        />
-
-        <OrderPoolList
-          orders={visibleOrders}
-          selectedOrderId={selectedOrder?.id}
-          currentUserId={currentUserId}
-          onSelect={setSelectedOrder}
-          onTakeOrder={(order) => {
-            if (order.number) void handleAssignToMe(order.number);
-          }}
-          onCopyPhone={handleCopyPhone}
-          searchLoading={searchLoading}
-          users={allUsers}
-          getOrderPrepayment={getOrderPrepayment}
-          getOrderDebt={getOrderDebt}
-          getOrderTotal={getOrderTotal}
-        />
-
-        {hasMoreOrders && (
-          <div className="order-list-load-more">
+        <div className="order-pool-sidebar">
+          <header className="pool-heading">
             <button
               type="button"
-              className="lg-btn load-more-btn"
-              onClick={() => dispatchFilters({ type: 'increaseVisible', step: 100 })}
+              className="pool-heading__back"
+              onClick={() => navigate('/')}
+              title="Вернуться назад"
+              aria-label="Назад"
             >
-              Показать ещё
+              <AppIcon name="arrow-left" size="xs" />
             </button>
-          </div>
-        )}
-      </div>
-
-      <div className="order-pool-detail">
-        {selectedOrder && activityLoading ? (
-          <PoolLoader label="Открываем заказ" compact />
-        ) : null}
-        {selectedOrder ? (
-          <>
-            <OrderPoolDetailHeader
-              order={selectedOrder}
-              currentUserId={currentUserId}
-              prepay={selectedPrepay}
-              debt={selectedDebt}
-              onCopyPaymentUrl={() => {
-                void navigator.clipboard.writeText(selectedOrder.paymentUrl || '').then(
-                  () => toast.success('Ссылка скопирована'),
-                  () => toast.error('Не удалось скопировать'),
-                );
-              }}
-              allUsers={allUsers}
-              assignableOnShift={assignableOnShift}
-              assignableAll={assignableAll}
-              departments={departments}
-              assignableDate={today}
-              onResponsibleChange={(userId) => {
-                if (userId == null) {
-                  handleReturnToPool(selectedOrder.number!);
-                } else {
-                  handleReassignTo(selectedOrder.number!, userId);
-                }
-              }}
-              onTransferred={(updated) => {
-                updateOrderInList(updated.id, updated);
-                setSelectedOrder(updated);
-                toast.success('Готово', 'Заказ передан');
-                void reloadPoolList(true);
-              }}
-              onTransferError={(msg) => toast.error('Ошибка', msg)}
-              onAssignToMe={() => handleAssignToMe(selectedOrder.number!)}
-              onShowFiles={() => setShowFilesModal(true)}
-              onShowPrepayment={() => setShowPrepaymentModal(true)}
-              onSendPaymentLink={() => setShowSendPaymentLinkModal(true)}
-              onRemovePrepayment={() => handleRemovePrepayment(selectedOrder.id)}
-              onIssueOrder={() => handleIssueOrder(selectedOrder.id)}
-              onCancelOrder={() => handleCancelOnline(selectedOrder.id)}
-              onPermanentDelete={() => handlePermanentDelete(selectedOrder.id)}
-              onCopyPhone={handleCopyPhone}
-              showRemovePrepayment={selectedPrepay > 0}
-              showIssueOrder={
-                selectedOrder.is_cancelled !== 1 &&
-                (selectedDebt > 0 ||
-                  (selectedPrepay >= selectedTotal && selectedTotal > 0)) &&
-                !isCompletedOrderStatusId(Number(selectedOrder.status))
-              }
-              showCancelOrder={
-                isPoolOrderStatusId(Number(selectedOrder.status)) &&
-                selectedOrder.is_cancelled !== 1
-              }
-              showPermanentDelete={isAdmin && selectedOrder.is_cancelled === 1}
-              issuing={issuingOrderId === selectedOrder.id}
-              statusLabel={
-                orderStatuses.find((status) => status.id === Number(selectedOrder.status))?.name
-              }
-            >
-              {orderStatuses.length > 0 && (
-                <div className="order-pool-status">
-                  <div className="order-pool-status__header">
-                    <div className="order-pool-status__label">Статус заказа</div>
-                    {selectedCanChangePickupStatus && (
-                      <div className="order-pool-status__actions" role="group" aria-label="Статусы получения на ПВЗ">
-                        {pickupStatusOptions.map((option) => {
-                          const isCurrent = selectedCurrentStatusCode === option.code;
-                          const isPrimary = option.code === 'picked_up' && !isCurrent;
-                          return (
-                            <button
-                              key={option.code}
-                              type="button"
-                              className={[
-                                'order-pool-status__btn',
-                                isCurrent ? 'is-current' : '',
-                                isPrimary ? 'is-primary' : '',
-                              ].filter(Boolean).join(' ')}
-                              disabled={isCurrent || isUpdatingSelectedStatus}
-                              onClick={() => {
-                                void handlePickupStatusChange(option.id);
-                              }}
-                            >
-                              {isUpdatingSelectedStatus && !isCurrent ? 'Сохраняем…' : option.name}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-                  <StatusTrack
-                    statuses={orderStatuses}
-                    currentStatusId={Number(selectedOrder.status)}
-                    onStatusChange={selectedCanChangePickupStatus ? handlePickupStatusChange : undefined}
-                    clickableCodes={selectedCanChangePickupStatus ? ['at_pickup', 'picked_up'] : undefined}
-                    disabled={isUpdatingSelectedStatus}
-                    createdAt={selectedOrder.created_at ?? (selectedOrder as { createdAt?: string }).createdAt}
-                    readyAt={
-                      selectedOrder.actualCompletion
-                      ?? (selectedOrder as { readyAt?: string | null }).readyAt
-                      ?? null
-                    }
-                  />
-                  {selectedCanChangePickupStatus && selectedOrder.source === 'website' ? (
-                    <div className="order-pool-status__hint">
-                      Для заказов с сайта «Получен в ПВЗ» ставит письмо о готовности в очередь (за 24 ч до плановой даты).
-                    </div>
-                  ) : null}
-                  {(selectedOrder.items?.length ?? 0) === 0 ? (
-                    <div className="order-status-timeline__empty">Пока нет позиций</div>
-                  ) : null}
-                </div>
-              )}
-
-              <div className="pool-passport__section-row">
-                <div className="pool-passport__section">
-                  Состав
-                  {selectedItemCount > 0
-                    ? ` · ${selectedItemCount} ${itemCountLabel(selectedItemCount)}`
-                    : ''}
-                </div>
-                {lineAccess.kind === 'open' ? (
-                  <button
-                    type="button"
-                    className="lg-btn"
-                    onClick={() => setShowCalculator(true)}
-                  >
-                    Добавить продукт
-                  </button>
-                ) : null}
-              </div>
-              {lineAccess.kind === 'blocked' ? (
-                <p className="pool-line-lock">{lineAccess.reason}</p>
-              ) : null}
-              <OrderContent
-                order={selectedOrder}
-                onLoadOrders={() => {
-                  void reloadPoolList(true);
-                }}
-                readOnly
-                allowDelete={lineAccess.kind === 'open'}
-                operatorsToday={operatorsToday.length > 0 ? operatorsToday : allUsers}
-                assignableOnShift={assignableOnShift.length > 0 ? assignableOnShift : undefined}
-                assignableAll={assignableAll.length > 0 ? assignableAll : undefined}
-                onExecutorChange={handleExecutorChange}
-              />
-
-              {(() => {
-                const amounts = getOrderAmounts(selectedOrder);
-                return (
-                  <>
-                    <OrderBonusControl
-                      orderId={selectedOrder.id}
-                      customerId={selectedOrder.customer_id}
-                      subtotal={amounts.subtotal}
-                      discountPercent={amounts.discountPercent}
-                      bonusSpent={amounts.bonusSpent}
-                      paymentChannel={selectedOrder.payment_channel}
-                      isCancelled={selectedOrder.is_cancelled === 1}
-                      isCompleted={isCompletedOrderStatusId(Number(selectedOrder.status))}
-                      onUpdated={() => {
-                        void loadSelectedOrderActivity(selectedOrder.id, selectedOrder.notes || '');
-                        void reloadPoolList(true);
-                      }}
-                      onSuccess={(msg) => toast.success('Бонусы', msg)}
-                      onError={(msg) => toast.error('Ошибка', msg)}
-                    />
-                    <OrderTotal
-                      subtotal={amounts.subtotal}
-                      discountAmount={amounts.discountAmount}
-                      discountPercent={amounts.discountPercent}
-                      bonusSpent={amounts.bonusSpent}
-                      total={amounts.total}
-                      debt={amounts.debt}
-                      taxRate={0}
-                      prepaymentAmount={selectedOrder.prepaymentAmount}
-                      prepaymentStatus={selectedOrder.prepaymentStatus}
-                      paymentMethod={selectedOrder.paymentMethod}
-                      variant="passport"
-                    />
-                  </>
-                );
-              })()}
-            </OrderPoolDetailHeader>
-
-            <div className="order-activity-panel pool-notes">
-              <div className="order-activity-panel__header">
-                <h3>Примечания</h3>
-                <button
-                  type="button"
-                  className="lg-btn"
-                  onClick={() => void handleSaveNotes()}
-                  disabled={notesSaving}
-                >
-                  {notesSaving ? 'Сохранение...' : 'Сохранить'}
-                </button>
-              </div>
-              <textarea
-                className="order-activity-panel__notes"
-                value={notesDraft}
-                onChange={(e) => {
-                  notesDirtyRef.current = true;
-                  setNotesDraft(e.target.value);
-                }}
-                placeholder="Добавьте примечание по заказу..."
-                rows={3}
-              />
+            <div className="pool-heading__title">
+              <h1>Пул заказов</h1>
+              <span className="pool-heading__count">{filteredOrders.length}</span>
             </div>
+            <div className="pool-heading__controls">
+              {departments.length > 0 ? (
+                <label className="order-pool-department-filter" title="Фильтр по точке выдачи">
+                  <AppIcon name="building" size="xs" />
+                  <select
+                    aria-label="Точка выдачи"
+                    value={poolDepartmentId === '' ? '' : String(poolDepartmentId)}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setPoolDepartmentId(v === '' ? '' : Number(v));
+                    }}
+                  >
+                    <option value="">Все точки</option>
+                    {departments.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {myDepartmentId != null && d.id === myDepartmentId ? `${d.name} (моя)` : d.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+              <button
+                type="button"
+                className="pool-heading__refresh"
+                title="Обновить список"
+                aria-label="Обновить список"
+                disabled={searchLoading}
+                onClick={() => void reloadPoolList(true)}
+              >
+                <AppIcon name="refresh" size="xs" />
+              </button>
+            </div>
+          </header>
 
-            <details className="order-pool-collapsible" open>
-              <summary className="order-pool-collapsible__summary">История изменений</summary>
-              <div className="order-activity-panel__timeline">
-                {activityLoading ? (
-                  <div className="order-activity-panel__empty">Загрузка истории...</div>
-                ) : orderActivity.length === 0 ? (
-                  <div className="order-activity-panel__empty">История пока пустая</div>
-                ) : (
-                  orderActivity.map((event) => (
-                    <div key={event.id} className="order-activity-event">
-                      <div className="order-activity-event__top">
-                        <span className="order-activity-event__title">{event.message}</span>
-                        <span className="order-activity-event__date">{formatActivityDate(event.created_at)}</span>
-                      </div>
-                      <div className="order-activity-event__meta">{event.user_name || 'Система'}</div>
-                      {event.comment && (
-                        <div className="order-activity-event__comment">{event.comment}</div>
-                      )}
-                      {event.old_value != null && event.new_value != null && (
-                        <div className="order-activity-event__change">
-                          <span>{event.old_value}</span>
-                          <span className="arrow">→</span>
-                          <span>{event.new_value}</span>
+          <OrderPoolFilters
+            filters={filters}
+            dispatchFilters={dispatchFilters}
+            searchLoading={searchLoading}
+            counts={filterCounts}
+            searchInputRef={searchBoxRef}
+            onSearchSubmit={handleSearchSubmit}
+            searchHint={searchHint}
+          />
+
+          <OrderPoolList
+            orders={visibleOrders}
+            selectedOrderId={selectedOrder?.id}
+            currentUserId={currentUserId}
+            statuses={orderStatuses}
+            statusesMap={statusesMap}
+            usersMap={usersMap}
+            onSelect={setSelectedOrder}
+            onTakeOrder={handleTakeOrder}
+            onCopyPhone={handleCopyPhone}
+            searchLoading={searchLoading}
+            emptyHint={searchHint ?? undefined}
+            getOrderDebt={getOrderDebt}
+            getOrderTotal={getOrderTotal}
+          />
+
+          {hasMoreOrders && (
+            <div className="order-list-load-more">
+              <button
+                type="button"
+                className="lg-btn load-more-btn"
+                onClick={() => dispatchFilters({ type: 'increaseVisible', step: 100 })}
+              >
+                Показать ещё ({filteredOrders.length - visibleOrders.length})
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="order-pool-detail">
+          {selectedOrder ? (
+            <>
+              <OrderPoolDetailHeader
+                order={selectedOrder}
+                currentUserId={currentUserId}
+                prepay={selectedPrepay}
+                debt={selectedDebt}
+                detailLoading={detailLoading}
+                onCopyPaymentUrl={() => {
+                  void navigator.clipboard.writeText(selectedOrder.paymentUrl || '').then(
+                    () => toast.success('Ссылка скопирована'),
+                    () => toast.error('Не удалось скопировать'),
+                  );
+                }}
+                allUsers={allUsers}
+                assignableOnShift={assignableOnShift}
+                assignableAll={assignableAll}
+                departments={departments}
+                assignableDate={today}
+                onResponsibleChange={(userId) => {
+                  if (userId == null) {
+                    handleReturnToPool(selectedOrder.number!);
+                  } else {
+                    handleReassignTo(selectedOrder.number!, userId);
+                  }
+                }}
+                onTransferred={(updated) => {
+                  updateOrderInList(updated.id, updated);
+                  setSelectedOrder(updated);
+                  toast.success('Готово', 'Заказ передан');
+                  if (poolDepartmentIdRef.current !== '') {
+                    void reloadPoolList(true);
+                  } else {
+                    void refreshSingleOrder(updated.id, updated.notes || '');
+                  }
+                }}
+                onTransferError={(msg) => toast.error('Ошибка', msg)}
+                onAssignToMe={() => handleAssignToMe(selectedOrder.number!)}
+                onShowFiles={() => setShowFilesModal(true)}
+                onShowPrepayment={() => setShowPrepaymentModal(true)}
+                onSendPaymentLink={() => setShowSendPaymentLinkModal(true)}
+                onRemovePrepayment={() => handleRemovePrepayment(selectedOrder.id)}
+                onIssueOrder={() => handleIssueOrder(selectedOrder.id)}
+                onCancelOrder={() => handleCancelOnline(selectedOrder.id)}
+                onPermanentDelete={() => handlePermanentDelete(selectedOrder.id)}
+                onCopyPhone={handleCopyPhone}
+                showRemovePrepayment={selectedPrepay > 0}
+                showIssueOrder={
+                  selectedOrder.is_cancelled !== 1 &&
+                  (selectedDebt > 0 ||
+                    (selectedPrepay >= selectedTotal && selectedTotal > 0)) &&
+                  !isCompletedOrderStatusId(Number(selectedOrder.status))
+                }
+                showCancelOrder={
+                  isPoolOrderStatusId(Number(selectedOrder.status)) &&
+                  selectedOrder.is_cancelled !== 1
+                }
+                showPermanentDelete={isAdmin && selectedOrder.is_cancelled === 1}
+                issuing={issuingOrderId === selectedOrder.id}
+                statusLabel={statusesMap.get(Number(selectedOrder.status))?.name}
+              >
+                {orderStatuses.length > 0 && (
+                  <div className="order-pool-status">
+                    <div className="order-pool-status__header">
+                      <div className="order-pool-status__label">Статус заказа</div>
+                      {selectedCanChangePickupStatus && (
+                        <div className="order-pool-status__actions" role="group" aria-label="Статусы получения на ПВЗ">
+                          {pickupStatusOptions.map((option) => {
+                            const isCurrent = selectedCurrentStatusCode === option.code;
+                            const isPrimary = option.code === 'picked_up' && !isCurrent;
+                            return (
+                              <button
+                                key={option.code}
+                                type="button"
+                                className={[
+                                  'order-pool-status__btn',
+                                  isCurrent ? 'is-current' : '',
+                                  isPrimary ? 'is-primary' : '',
+                                ].filter(Boolean).join(' ')}
+                                disabled={isCurrent || isUpdatingSelectedStatus}
+                                onClick={() => {
+                                  void handlePickupStatusChange(option.id);
+                                }}
+                              >
+                                {isUpdatingSelectedStatus && !isCurrent ? 'Сохраняем…' : option.name}
+                              </button>
+                            );
+                          })}
                         </div>
                       )}
                     </div>
-                  ))
+                    <StatusTrack
+                      statuses={orderStatuses}
+                      currentStatusId={Number(selectedOrder.status)}
+                      onStatusChange={selectedCanChangePickupStatus ? handlePickupStatusChange : undefined}
+                      clickableCodes={selectedCanChangePickupStatus ? ['at_pickup', 'picked_up'] : undefined}
+                      disabled={isUpdatingSelectedStatus}
+                      createdAt={selectedOrder.created_at ?? (selectedOrder as { createdAt?: string }).createdAt}
+                      readyAt={
+                        selectedOrder.actualCompletion
+                        ?? (selectedOrder as { readyAt?: string | null }).readyAt
+                        ?? null
+                      }
+                    />
+                    {selectedCanChangePickupStatus && selectedOrder.source === 'website' ? (
+                      <div className="order-pool-status__hint">
+                        Для заказов с сайта «Получен в ПВЗ» ставит письмо о готовности в очередь (за 24 ч до плановой даты).
+                      </div>
+                    ) : null}
+                    {(selectedOrder.items?.length ?? 0) === 0 ? (
+                      <div className="order-status-timeline__empty">Пока нет позиций</div>
+                    ) : null}
+                  </div>
                 )}
+
+                <div className="pool-passport__section-row">
+                  <div className="pool-passport__section">
+                    Состав
+                    {selectedItemCount > 0
+                      ? ` · ${selectedItemCount} ${itemCountLabel(selectedItemCount)}`
+                      : ''}
+                  </div>
+                  {lineAccess.kind === 'open' ? (
+                    <button
+                      type="button"
+                      className="lg-btn"
+                      onClick={() => setShowCalculator(true)}
+                    >
+                      Добавить продукт
+                    </button>
+                  ) : null}
+                </div>
+                {lineAccess.kind === 'blocked' ? (
+                  <p className="pool-line-lock">{lineAccess.reason}</p>
+                ) : null}
+                <OrderContent
+                  order={selectedOrder}
+                  onLoadOrders={() => {
+                    void refreshSingleOrder(selectedOrder.id, selectedOrder.notes || '');
+                  }}
+                  readOnly
+                  allowDelete={lineAccess.kind === 'open'}
+                  operatorsToday={operatorsToday.length > 0 ? operatorsToday : allUsers}
+                  assignableOnShift={assignableOnShift.length > 0 ? assignableOnShift : undefined}
+                  assignableAll={assignableAll.length > 0 ? assignableAll : undefined}
+                  onExecutorChange={handleExecutorChange}
+                />
+
+                {(() => {
+                  const amounts = getOrderAmounts(selectedOrder);
+                  return (
+                    <>
+                      <OrderBonusControl
+                        orderId={selectedOrder.id}
+                        customerId={selectedOrder.customer_id}
+                        subtotal={amounts.subtotal}
+                        discountPercent={amounts.discountPercent}
+                        bonusSpent={amounts.bonusSpent}
+                        paymentChannel={selectedOrder.payment_channel}
+                        isCancelled={selectedOrder.is_cancelled === 1}
+                        isCompleted={isCompletedOrderStatusId(Number(selectedOrder.status))}
+                        onUpdated={() => {
+                          void refreshSingleOrder(selectedOrder.id, selectedOrder.notes || '');
+                        }}
+                        onSuccess={(msg) => toast.success('Бонусы', msg)}
+                        onError={(msg) => toast.error('Ошибка', msg)}
+                      />
+                      <OrderTotal
+                        subtotal={amounts.subtotal}
+                        discountAmount={amounts.discountAmount}
+                        discountPercent={amounts.discountPercent}
+                        bonusSpent={amounts.bonusSpent}
+                        total={amounts.total}
+                        debt={amounts.debt}
+                        taxRate={0}
+                        prepaymentAmount={selectedOrder.prepaymentAmount}
+                        prepaymentStatus={selectedOrder.prepaymentStatus}
+                        paymentMethod={selectedOrder.paymentMethod}
+                        variant="passport"
+                      />
+                    </>
+                  );
+                })()}
+              </OrderPoolDetailHeader>
+
+              <div className="order-activity-panel pool-notes">
+                <div className="order-activity-panel__header">
+                  <h3>Примечания</h3>
+                  <button
+                    type="button"
+                    className={`lg-btn ${notesDirty ? 'lg-btn--primary' : ''}`}
+                    onClick={() => void handleSaveNotes()}
+                    disabled={!notesDirty || notesSaving}
+                    title="Сохранить (Ctrl+Enter)"
+                  >
+                    {notesSaving ? 'Сохранение...' : 'Сохранить'}
+                  </button>
+                </div>
+                <textarea
+                  className="order-activity-panel__notes"
+                  value={notesDraft}
+                  onChange={(e) => {
+                    notesDirtyRef.current = true;
+                    setNotesDirty(true);
+                    setNotesDraft(e.target.value);
+                  }}
+                  onKeyDown={(e) => {
+                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && notesDirty && !notesSaving) {
+                      e.preventDefault();
+                      void handleSaveNotes();
+                    }
+                  }}
+                  placeholder="Добавьте примечание по заказу… (Ctrl+Enter — сохранить)"
+                  rows={3}
+                />
               </div>
-            </details>
-          </>
-        ) : (
-          <div className="order-pool-detail-empty">
-            <p className="order-pool-detail-empty__title">Выберите заказ</p>
-            <p className="order-pool-detail-empty__hint">
-              Слева список — откройте заказ, чтобы взять в работу, проверить оплату и позиции.
-            </p>
-          </div>
-        )}
-      </div>
+
+              <details className="order-pool-collapsible">
+                <summary className="order-pool-collapsible__summary">
+                  <span>История изменений</span>
+                  <span className="order-pool-collapsible__count">{orderActivity.length}</span>
+                </summary>
+                <div className="order-activity-panel__timeline">
+                  {activityLoading ? (
+                    <div className="order-activity-panel__empty">Загрузка истории…</div>
+                  ) : orderActivity.length === 0 ? (
+                    <div className="order-activity-panel__empty">История пока пустая</div>
+                  ) : (
+                    orderActivity.map((event) => (
+                      <div key={event.id} className="order-activity-event">
+                        <div className="order-activity-event__top">
+                          <span className="order-activity-event__title">{event.message}</span>
+                          <span className="order-activity-event__date">{formatActivityDate(event.created_at)}</span>
+                        </div>
+                        <div className="order-activity-event__meta">{event.user_name || 'Система'}</div>
+                        {event.comment && (
+                          <div className="order-activity-event__comment">{event.comment}</div>
+                        )}
+                        {event.old_value != null && event.new_value != null && (
+                          <div className="order-activity-event__change">
+                            <span>{event.old_value}</span>
+                            <span className="arrow">→</span>
+                            <span>{event.new_value}</span>
+                          </div>
+                        )}
+                      </div>
+                    ))
+                  )}
+                </div>
+              </details>
+            </>
+          ) : (
+            <div className="pool-empty-dashboard">
+              <div className="pool-empty-dashboard__intro">
+                <h2>Выберите заказ слева</h2>
+                <p>
+                  Нажмите <kbd>/</kbd> для быстрого поиска или <kbd>↑</kbd><kbd>↓</kbd> для переключения по списку.
+                </p>
+              </div>
+              <div className="pool-empty-kpis">
+                <button
+                  type="button"
+                  className="pool-kpi pool-kpi--warm"
+                  onClick={() => dispatchFilters({ type: 'setAssigned', value: 'not_assigned' })}
+                >
+                  <span className="pool-kpi__label">Свободные</span>
+                  <strong className="pool-kpi__value">{poolSummary.open}</strong>
+                </button>
+                <button
+                  type="button"
+                  className="pool-kpi"
+                  onClick={() => dispatchFilters({ type: 'setAssigned', value: 'mine' })}
+                >
+                  <span className="pool-kpi__label">Мои</span>
+                  <strong className="pool-kpi__value">{poolSummary.mine}</strong>
+                </button>
+                <button
+                  type="button"
+                  className="pool-kpi"
+                  onClick={() => dispatchFilters({ type: 'setQuickFilter', value: 'awaiting_payment' })}
+                >
+                  <span className="pool-kpi__label">Ждут BePaid</span>
+                  <strong className="pool-kpi__value">{poolSummary.awaiting}</strong>
+                </button>
+                <button
+                  type="button"
+                  className="pool-kpi pool-kpi--danger"
+                  onClick={() => dispatchFilters({ type: 'setQuickFilter', value: 'debt' })}
+                >
+                  <span className="pool-kpi__label">С долгом · {poolSummary.debtCount}</span>
+                  <strong className="pool-kpi__value"><MoneyAmount value={poolSummary.debt} /></strong>
+                </button>
+              </div>
+              {poolSummary.byPoint.length > 0 ? (
+                <div className="pool-empty-points">
+                  <div className="pool-passport__section">По точкам выдачи и доставке</div>
+                  <div className="pool-empty-points__grid">
+                    {poolSummary.byPoint.map((point) => (
+                      <button
+                        key={point.label}
+                        type="button"
+                        className={`pool-empty-point pool-sheet__point--${point.variant}`}
+                        title="Открыть первый заказ"
+                        onClick={() => setSelectedOrder(point.firstOrder)}
+                      >
+                        <span className="pool-empty-point__name">
+                          <AppIcon name={point.variant === 'pickup' ? 'building' : 'package'} size="xs" />
+                          <span>{point.label}</span>
+                        </span>
+                        <strong className="pool-empty-point__count">{point.count}</strong>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          )}
+        </div>
       </div>
 
       <footer className="order-pool-footer">
         <span>Показано {visibleOrders.length} из {orders.length} · фильтр {poolFilterLabel}</span>
         <span>
-          В пуле: {poolSummary.open}
+          Свободные: {poolSummary.open}
           {' · '}
-          ждут оплату BePaid: {poolSummary.awaiting}
+          Мои: {poolSummary.mine}
+          {' · '}
+          BePaid: {poolSummary.awaiting}
           {' · '}
           долг по пулу: <MoneyAmount value={poolSummary.debt} />
         </span>
@@ -1367,7 +1777,7 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
           onClose={() => setShowPrepaymentDetailsModal(false)}
           order={selectedOrder}
           onPrepaymentUpdate={() => {
-            void reloadPoolList(true);
+            void refreshSingleOrder(selectedOrder.id, selectedOrder.notes || '');
           }}
           onOpenPrepaymentModal={() => setShowPrepaymentModal(true)}
         />
@@ -1380,7 +1790,7 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({ currentUserId, cur
           debtAmount={getOrderDebt(selectedOrder)}
           onUpdated={(updated) => {
             updateOrderInList(updated.id, updated);
-            void reloadPoolList(true);
+            void refreshSingleOrder(updated.id, updated.notes || '');
           }}
           onToast={(type, title, message) => {
             if (type === 'success') toast.success(title, message);

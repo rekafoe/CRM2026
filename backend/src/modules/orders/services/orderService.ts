@@ -8,7 +8,11 @@ import { UnifiedWarehouseService } from '../../warehouse/services/unifiedWarehou
 import { MaterialTransactionService } from '../../warehouse/services/materialTransactionService'
 import { AutoMaterialDeductionService } from '../../warehouse/services/autoMaterialDeductionService'
 import { OrderRepository } from '../../../repositories/orderRepository'
-import { itemRowSelect, mapItemRowToItem } from '../../../models/mappers/itemMapper'
+import {
+  itemRowSelect,
+  mapItemRowToItem,
+  stripHeavyItemParamsForLightList,
+} from '../../../models/mappers/itemMapper'
 import { EarningsService } from '../../../services/earningsService'
 import {
   mapPhotoOrderToOrder,
@@ -275,12 +279,16 @@ export class OrderService {
     })
   }
 
-  private static async attachItemsToOrders(orders: Order[]) {
+  private static async attachItemsToOrders(
+    orders: Order[],
+    options?: { useReadDb?: boolean; light?: boolean },
+  ) {
     const telegramIds = orders.filter((o) => o.paymentMethod === 'telegram').map((o) => o.id)
     const websiteIds = orders.filter((o) => o.paymentMethod !== 'telegram').map((o) => o.id)
+    const readOpts = options?.useReadDb ? { useReadDb: true } : undefined
     const [itemsByOrderId, photoOrdersById] = await Promise.all([
-      OrderRepository.getItemsByOrderIds(websiteIds),
-      OrderRepository.getPhotoOrdersByIds(telegramIds),
+      OrderRepository.getItemsByOrderIds(websiteIds, readOpts),
+      OrderRepository.getPhotoOrdersByIds(telegramIds, readOpts),
     ])
     for (const order of orders) {
       if (order.paymentMethod === 'telegram') {
@@ -290,7 +298,27 @@ export class OrderService {
         order.items = itemsByOrderId.get(order.id) ?? []
       }
     }
-    return orders.map((o) => attachAmountsToOrder(o as Parameters<typeof attachAmountsToOrder>[0]) as unknown as Order)
+    const withAmounts = orders.map(
+      (o) => attachAmountsToOrder(o as Parameters<typeof attachAmountsToOrder>[0]) as unknown as Order,
+    )
+    if (options?.light) {
+      return withAmounts.map((o) => ({
+        ...o,
+        items: (o.items ?? []).map(stripHeavyItemParamsForLightList),
+      }))
+    }
+    return withAmounts
+  }
+
+  /** Полная карточка одного заказа (с designState/photoBatch, данными клиента и точки выдачи). */
+  static async getOrderById(id: number): Promise<Order | null> {
+    const order = await OrderRepository.getOrderById(id, { useReadDb: true })
+    if (!order) return null
+    const [withItems] = await OrderService.attachItemsToOrders([order], {
+      useReadDb: true,
+      light: false,
+    })
+    return OrderService.orderForApi(withItems as any) as Order
   }
 
   /** Подытог заказа по позициям (storedTotalCost ?? price×qty). */
@@ -353,9 +381,10 @@ export class OrderService {
       ...(poolStatuses ? { statuses: poolStatuses } : {}),
       ...(options.departmentId != null ? { departmentId: options.departmentId } : {}),
       limit: poolLimit,
+      useReadDb: true,
     })) as Order[]
     const orderIds = new Set(fromOrders.map((o) => o.id))
-    const photoRows = await OrderRepository.listPhotoOrdersForPool(poolLimit)
+    const photoRows = await OrderRepository.listPhotoOrdersForPool(poolLimit, { useReadDb: true })
     const fromPhoto: Order[] = []
     for (const row of photoRows) {
       if (orderIds.has(row.id)) {
@@ -373,10 +402,10 @@ export class OrderService {
       return tb - ta
     }).slice(0, poolLimit)
 
-    // Всегда items для пула (готово/суммы), но только для ограниченного списка.
-    // options.light зарезервирован: раньше без attach — ломало UI; сейчас = «короткий список».
-    void options.light
-    return OrderService.attachItemsToOrders(orders)
+    return OrderService.attachItemsToOrders(orders, {
+      useReadDb: true,
+      light: Boolean(options.light),
+    })
   }
 
   static async createOrder(
@@ -2421,7 +2450,16 @@ export class OrderService {
     for (const order of orders as Order[]) {
       order.items = itemsByOrderId.get(order.id) ?? []
     }
-    return (orders as Order[]).map((o) => OrderService.orderForApi(o as any) as Order)
+    const withAmounts = (orders as Order[]).map(
+      (o) => attachAmountsToOrder(o as Parameters<typeof attachAmountsToOrder>[0]) as unknown as Order,
+    )
+    const prepared = searchParams.light
+      ? withAmounts.map((o) => ({
+          ...o,
+          items: (o.items ?? []).map(stripHeavyItemParamsForLightList),
+        }))
+      : withAmounts
+    return prepared.map((o) => OrderService.orderForApi(o as any) as Order)
   }
 
   static async getOrdersStats(userId: number, dateFrom?: string, dateTo?: string) {

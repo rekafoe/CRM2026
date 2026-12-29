@@ -1037,6 +1037,32 @@ export class OrderController {
     }
   }
 
+  static async getOrderById(req: Request, res: Response) {
+    try {
+      const authUser = (req as any).user as { id: number; role: string } | undefined
+      if (!authUser?.id) {
+        res.status(401).json({ message: 'Unauthorized' })
+        return
+      }
+      const orderId = Number(req.params.id)
+      if (!Number.isInteger(orderId) || orderId <= 0) {
+        res.status(400).json({ error: 'Invalid order id' })
+        return
+      }
+      const order = await OrderService.getOrderById(orderId)
+      if (!order) {
+        res.status(404).json({ error: 'Заказ не найден' })
+        return
+      }
+      res.json(order)
+    } catch (error: any) {
+      logger.error('Error loading order by id', { id: req.params.id, error: error?.message || error })
+      res.status(500).json({
+        error: getSafeServerErrorMessage('Failed to load order', error),
+      })
+    }
+  }
+
   static async getOrdersStats(req: Request, res: Response) {
     try {
       const authUser = (req as any).user as { id: number; role: string } | undefined

@@ -1861,4 +1861,10 @@ router.post('/:id/normalize-prices', asyncHandler(async (req, res) => {
   res.json({ orderId, updated })
 }))
 
+/** Полная карточка одного заказа (с designState/photoBatch) — вызывается при открытии в OrderPool. */
+router.get('/:id', (req, res, next) => {
+  if (!/^\d+$/.test(req.params.id)) return next()
+  return asyncHandler(OrderController.getOrderById)(req, res, next)
+})
+
 export default router

@@ -104,7 +104,12 @@ function RequireAdmin({ children }: { children: JSX.Element }) {
 }
 
 function OrderPoolPageWrapper() {
-  const [user, setUser] = React.useState<{ id: number; name: string; role: string } | null>(null);
+  const [user, setUser] = React.useState<{
+    id: number;
+    name: string;
+    role: string;
+    department_id?: number | null;
+  } | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
   const [isUnauthorized, setIsUnauthorized] = React.useState(false);
@@ -216,6 +221,7 @@ function OrderPoolPageWrapper() {
         currentUserId={user.id}
         currentUserName={user.name}
         isAdmin={user.role === 'admin'}
+        currentUserDepartmentId={user.department_id ?? null}
       />
     </React.Suspense>
   );

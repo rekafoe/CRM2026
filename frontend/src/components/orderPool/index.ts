@@ -15,6 +15,8 @@ export {
   formatPoolStampDate,
   getPoolFulfillmentChip,
   poolFulfillmentShowsBanner,
+  shortPickupPointName,
+  hasActivePoolFilters,
   initialOrderPoolFilters,
   orderPoolFiltersReducer,
   describeOrderPoolFilter,

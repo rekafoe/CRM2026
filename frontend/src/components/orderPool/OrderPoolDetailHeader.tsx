@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Order } from '../../types';
 import { AssignableUserSelect } from '../orders/AssignableUserSelect';
 import { OrderTransferModal } from '../orders/OrderTransferModal';
@@ -25,6 +25,7 @@ interface OrderPoolDetailHeaderProps {
   currentUserId: number;
   prepay: number;
   debt: number;
+  detailLoading?: boolean;
   onCopyPaymentUrl: () => void;
   allUsers: Array<{ id: number; name: string }>;
   assignableOnShift?: AssignableUser[];
@@ -73,6 +74,7 @@ export const OrderPoolDetailHeader: React.FC<OrderPoolDetailHeaderProps> = ({
   order,
   prepay,
   debt,
+  detailLoading = false,
   onCopyPaymentUrl,
   allUsers,
   assignableOnShift = [],
@@ -100,6 +102,31 @@ export const OrderPoolDetailHeader: React.FC<OrderPoolDetailHeaderProps> = ({
   children,
 }) => {
   const [transferOpen, setTransferOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    setMoreOpen(false);
+  }, [order.id]);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const handleOutside = (event: MouseEvent) => {
+      if (moreRef.current && !moreRef.current.contains(event.target as Node)) {
+        setMoreOpen(false);
+      }
+    };
+    const handleEsc = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMoreOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [moreOpen]);
+
   const responsibleId = getEffectiveResponsibleUserId(order);
   const canReassign = isPoolOrderStatusId(Number(order.status));
   const showCancelled = order.is_cancelled === 1;
@@ -111,6 +138,10 @@ export const OrderPoolDetailHeader: React.FC<OrderPoolDetailHeaderProps> = ({
   const roleAll = assignableAll.length > 0 ? assignableAll : allUsers;
   const payment = getPoolPaymentInfo(order);
   const fulfillmentChip = getPoolFulfillmentChip(order);
+  const fallbackPointName = !fulfillmentChip && order.fulfillment_department_name
+    ? shortPickupPointName(order.fulfillment_department_name, order.fulfillment_department_code)
+      ?? order.fulfillment_department_name
+    : null;
   const showFulfillmentBanner = poolFulfillmentShowsBanner(fulfillmentChip);
   const showDeliveryDetails = Boolean(order.delivery);
   const showFulfillmentPoint = !showDeliveryDetails && Boolean(order.fulfillment_department_name);
@@ -124,11 +155,12 @@ export const OrderPoolDetailHeader: React.FC<OrderPoolDetailHeaderProps> = ({
 
   return (
     <div className="order-pool-detail-header">
-      <div className="pool-passport__identity">
+      <div className="pool-detail-sticky">
         <div className="pool-passport__eyebrow">
           <span>Выбран</span>
           {sourceStamp ? <span>{sourceStamp}</span> : null}
           {createdLabel ? <span>{createdLabel}</span> : null}
+          {detailLoading ? <span className="pool-detail-sticky__syncing">обновляем…</span> : null}
         </div>
         <div className="pool-passport__title">
           <h2 className="order-pool-detail-header__number">{order.number}</h2>
@@ -136,6 +168,59 @@ export const OrderPoolDetailHeader: React.FC<OrderPoolDetailHeaderProps> = ({
             status={statusLabel ? { id: Number(order.status), name: statusLabel } : { id: Number(order.status), name: '' }}
             onlineCancelled={showCancelled}
           />
+          {fulfillmentChip ? (
+            <span
+              className={`pool-detail-sticky__point pool-sheet__point--${fulfillmentChip.variant}`}
+              title={fulfillmentChip.title}
+            >
+              <AppIcon name={fulfillmentChip.variant === 'pickup' ? 'building' : 'package'} size="xs" />
+              <span>{fulfillmentChip.pointName}</span>
+            </span>
+          ) : fallbackPointName ? (
+            <span
+              className="pool-detail-sticky__point pool-sheet__point--pickup"
+              title={order.fulfillment_department_name || undefined}
+            >
+              <AppIcon name="building" size="xs" />
+              <span>{fallbackPointName}</span>
+            </span>
+          ) : null}
+        </div>
+
+        <div className="pool-detail-sticky__actions" role="toolbar" aria-label="Действия по заказу">
+          {needsAssign ? (
+            <button
+              type="button"
+              className="lg-btn lg-btn--primary"
+              onClick={onAssignToMe}
+            >
+              <AppIcon name="user" size="xs" />
+              Взять себе
+            </button>
+          ) : null}
+          <button type="button" className="lg-btn lg-btn--soft" onClick={onShowFiles}>
+            <AppIcon name="folder" size="xs" />
+            Файлы
+          </button>
+          <button
+            type="button"
+            className="lg-btn lg-btn--soft"
+            onClick={onShowPrepayment}
+            title="Внести предоплату"
+          >
+            <AppIcon name="card" size="xs" />
+            Предоплата
+          </button>
+          {showIssueOrder ? (
+            <button
+              type="button"
+              className="lg-btn lg-btn--success"
+              onClick={onIssueOrder}
+              disabled={issuing}
+            >
+              {issuing ? 'Выдача…' : 'Выдать'}
+            </button>
+          ) : null}
           <button
             type="button"
             className="lg-btn lg-btn--attention pool-passport__transfer"
@@ -147,15 +232,107 @@ export const OrderPoolDetailHeader: React.FC<OrderPoolDetailHeaderProps> = ({
             }
           >
             {fulfillmentChip?.variant === 'pickup'
-              ? `Передать заказ на ${fulfillmentChip.pointName}`
-              : 'Передать заказ'}
+              ? `Передать на ${fulfillmentChip.pointName}`
+              : 'Передать'}
           </button>
+          <div className="pool-more-menu" ref={moreRef}>
+            <button
+              type="button"
+              className="lg-btn lg-btn--quiet"
+              aria-haspopup="menu"
+              aria-expanded={moreOpen}
+              onClick={() => setMoreOpen((open) => !open)}
+            >
+              Ещё ▾
+            </button>
+            {moreOpen ? (
+              <div className="pool-more-menu__popover" role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="pool-more-menu__item"
+                  onClick={() => {
+                    setMoreOpen(false);
+                    onSendPaymentLink();
+                  }}
+                >
+                  <AppIcon name="link" size="xs" />
+                  Ссылка на оплату
+                </button>
+                {showRemovePrepayment ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="pool-more-menu__item pool-more-menu__item--danger"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      onRemovePrepayment();
+                    }}
+                  >
+                    Снять предоплату
+                  </button>
+                ) : null}
+                {showCancelOrder ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="pool-more-menu__item pool-more-menu__item--danger"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      onCancelOrder();
+                    }}
+                  >
+                    <AppIcon name="x" size="xs" />
+                    Отменить заказ
+                  </button>
+                ) : null}
+                {showPermanentDelete ? (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="pool-more-menu__item pool-more-menu__item--danger"
+                    onClick={() => {
+                      setMoreOpen(false);
+                      onPermanentDelete();
+                    }}
+                  >
+                    <AppIcon name="trash" size="xs" />
+                    Удалить из базы
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
         </div>
+      </div>
+
+      <div className="pool-passport__identity">
         <div className="pool-passport__tags">
           {needsAssign ? <span className="pc-order-tag pc-order-tag--open">Без ответственного</span> : null}
           {channel ? <span className="pc-order-tag">{channel}</span> : null}
           {payment.tone !== 'none' ? <span className="pc-order-tag">{payment.badge}</span> : null}
         </div>
+
+        {(showFulfillmentBanner || showDeliveryDetails || showFulfillmentPoint) ? (
+          <div className="order-pool-fulfillment-row">
+            <OrderPoolFulfillmentBanner
+              chip={fulfillmentChip}
+              size="detail"
+              showHint={!showDeliveryDetails}
+            />
+            {showDeliveryDetails && order.delivery ? (
+              <OrderDeliveryBlock delivery={order.delivery} />
+            ) : null}
+            {showFulfillmentPoint ? (
+              <div className="order-pool-fulfillment__point">
+                Точка выдачи: <strong>{shortPickupPointName(order.fulfillment_department_name, order.fulfillment_department_code) ?? order.fulfillment_department_name}</strong>
+                {order.fulfillment_department_code
+                  ? ` (${order.fulfillment_department_code})`
+                  : ''}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
 
         <div className="pool-passport__section">Клиент</div>
         <div className="pc-spec-list">
@@ -221,27 +398,6 @@ export const OrderPoolDetailHeader: React.FC<OrderPoolDetailHeaderProps> = ({
           </div>
         </div>
 
-        {(showFulfillmentBanner || showDeliveryDetails || showFulfillmentPoint) ? (
-          <div className="order-pool-fulfillment-row">
-            <OrderPoolFulfillmentBanner
-              chip={fulfillmentChip}
-              size="detail"
-              showHint={!showDeliveryDetails}
-            />
-            {showDeliveryDetails && order.delivery ? (
-              <OrderDeliveryBlock delivery={order.delivery} />
-            ) : null}
-            {showFulfillmentPoint ? (
-              <div className="order-pool-fulfillment__point">
-                Точка выдачи: <strong>{shortPickupPointName(order.fulfillment_department_name, order.fulfillment_department_code) ?? order.fulfillment_department_name}</strong>
-                {order.fulfillment_department_code
-                  ? ` (${order.fulfillment_department_code})`
-                  : ''}
-              </div>
-            ) : null}
-          </div>
-        ) : null}
-
         <div className="order-detail-responsible">
           <label htmlFor="order-pool-responsible">
             Ответственный
@@ -279,58 +435,6 @@ export const OrderPoolDetailHeader: React.FC<OrderPoolDetailHeaderProps> = ({
         onCopyPaymentUrl={onCopyPaymentUrl}
         linkOnly
       />
-
-      <div className="pool-passport__actions">
-        {needsAssign && (
-          <button
-            type="button"
-            className="lg-btn lg-btn--primary pool-passport__take"
-            onClick={onAssignToMe}
-          >
-            <AppIcon name="user" size="xs" />
-            Взять себе
-          </button>
-        )}
-        <div className="order-detail-actions" role="toolbar" aria-label="Действия по заказу">
-          <button type="button" className="lg-btn lg-btn--primary lg-btn--lg" onClick={onShowFiles}>
-            <AppIcon name="folder" size="xs" />
-            Файлы
-          </button>
-          <button type="button" className="lg-btn lg-btn--primary lg-btn--lg" onClick={onShowPrepayment}>
-            <AppIcon name="card" size="xs" />
-            Внести предоплату
-          </button>
-          <button type="button" className="lg-btn lg-btn--quiet" onClick={onSendPaymentLink}>
-            Ссылка на оплату
-          </button>
-          {showCancelOrder && (
-            <button type="button" className="lg-btn lg-btn--danger" onClick={onCancelOrder}>
-              <AppIcon name="x" size="xs" />
-              Отменить
-            </button>
-          )}
-          {showIssueOrder && (
-            <button
-              type="button"
-              className="lg-btn"
-              onClick={onIssueOrder}
-              disabled={issuing}
-            >
-              {issuing ? 'Выдача…' : 'Выдать'}
-            </button>
-          )}
-          {showRemovePrepayment && (
-            <button type="button" className="lg-btn lg-btn--danger" onClick={onRemovePrepayment}>
-              Снять предоплату
-            </button>
-          )}
-          {showPermanentDelete && (
-            <button type="button" className="lg-btn lg-btn--danger" onClick={onPermanentDelete}>
-              Удалить из базы
-            </button>
-          )}
-        </div>
-      </div>
 
       <OrderTransferModal
         isOpen={transferOpen}

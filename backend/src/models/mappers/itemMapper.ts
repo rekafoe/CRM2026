@@ -59,4 +59,83 @@ export function mapItemRowToItem(row: ItemRow): Item {
   }
 }
 
+const LIGHT_LIST_HEAVY_KEYS = new Set([
+  'designState',
+  'design_state',
+  'photoBatch',
+  'photo_batch',
+  'pages',
+  'fabricJSON',
+  'fabricJson',
+  'previewDataUrl',
+  'previewImage',
+  'previewUrl',
+  'thumbnails',
+  'uploadedFiles',
+  'layout',
+  'canvasJson',
+  'elements',
+  'objects',
+  'images',
+  'assets',
+  'layers',
+])
+
+const LIGHT_LIST_PRESERVED_STRING_KEYS = new Set([
+  'description',
+  'productName',
+  'name',
+  'title',
+])
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function stripHeavyFieldsFromRecord(
+  record: Record<string, unknown>,
+  maxStringLength: number,
+  preserveStringKeys: Set<string> | null,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(record)) {
+    if (LIGHT_LIST_HEAVY_KEYS.has(key)) continue
+    if (typeof value === 'string') {
+      const preserved = preserveStringKeys?.has(key) ?? false
+      if (!preserved && (value.startsWith('data:image/') || value.length > maxStringLength)) {
+        continue
+      }
+      out[key] = value
+      continue
+    }
+    if (key === 'specifications' && isPlainObject(value)) {
+      out[key] = stripHeavyFieldsFromRecord(value, 1000, null)
+      continue
+    }
+    out[key] = value
+  }
+  return out
+}
+
+/**
+ * Облегчённая копия позиции для list-эндпоинтов (light=1):
+ * вырезает тяжёлые designState/photoBatch/data:image и длинные строки,
+ * но сохраняет все поля, нужные для расчёта SLA (orderReadySla) и сумм (orderAmounts).
+ */
+export function stripHeavyItemParamsForLightList(item: Item): Item {
+  const rawParams = (item as { params?: unknown }).params
+  if (!isPlainObject(rawParams)) {
+    return item
+  }
+  const lightParams = stripHeavyFieldsFromRecord(
+    rawParams,
+    2000,
+    LIGHT_LIST_PRESERVED_STRING_KEYS,
+  ) as Item['params']
+  return {
+    ...item,
+    params: lightParams,
+  }
+}
+
 

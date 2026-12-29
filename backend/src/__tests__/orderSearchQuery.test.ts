@@ -1,6 +1,7 @@
 import { OrderRepository } from '../repositories/orderRepository'
 import { getDb } from '../config/database'
 import { invalidateTableSchemaCache } from '../utils/tableSchemaCache'
+import { stripHeavyItemParamsForLightList } from '../models/mappers/itemMapper'
 import {
   buildOrderQuerySearchClause,
   buildOrderSearchMatchIdsSubquery,
@@ -299,5 +300,75 @@ describe('orderSearchQuery', () => {
       String(c[0]).includes('FROM items WHERE orderId IN'),
     )
     expect(itemQueries).toHaveLength(3)
+  })
+
+  it('stripHeavyItemParamsForLightList вырезает тяжёлые поля, сохраняя SLA и цены', () => {
+    const rawItem = {
+      id: 10,
+      orderId: 99,
+      type: 'Визитки',
+      price: 25,
+      quantity: 100,
+      params: {
+        description: 'Визитки двухсторонние',
+        productName: 'Визитки',
+        priceType: 'urgent',
+        readyDate: '2026-12-30T15:00:00.000Z',
+        storedTotalCost: 25,
+        designState: { pages: [{ fabricJSON: { objects: ['x'.repeat(5000)] } }] },
+        photoBatch: { totalFiles: 20, files: ['y'.repeat(5000)] },
+        previewDataUrl: 'data:image/png;base64,AAAA',
+        oversizedNote: 'z'.repeat(2500),
+        specifications: {
+          printType: 'premium',
+          paperType: 'glossy',
+          designState: { huge: true },
+          inlineThumb: 'data:image/jpeg;base64,BBBB',
+          longSpec: 'w'.repeat(1200),
+        },
+      },
+    } as any
+
+    const light = stripHeavyItemParamsForLightList(rawItem)
+    const p = light.params as Record<string, any>
+    expect(p.description).toBe('Визитки двухсторонние')
+    expect(p.productName).toBe('Визитки')
+    expect(p.priceType).toBe('urgent')
+    expect(p.readyDate).toBe('2026-12-30T15:00:00.000Z')
+    expect(p.storedTotalCost).toBe(25)
+    expect(p.designState).toBeUndefined()
+    expect(p.photoBatch).toBeUndefined()
+    expect(p.previewDataUrl).toBeUndefined()
+    expect(p.oversizedNote).toBeUndefined()
+    expect(p.specifications).toEqual({
+      printType: 'premium',
+      paperType: 'glossy',
+    })
+  })
+
+  it('searchOrders добавляет LEFT JOIN departments d при наличии fulfillment_department_id', async () => {
+    invalidateTableSchemaCache()
+    const all = jest.fn(async (sql: string) => {
+      const s = String(sql)
+      if (s.includes('PRAGMA table_info(orders)')) {
+        return [{ name: 'fulfillment_department_id' }]
+      }
+      if (s.includes('PRAGMA table_info(departments)')) {
+        return [{ name: 'name' }, { name: 'code' }]
+      }
+      return []
+    })
+    ;(getDb as jest.Mock).mockResolvedValue({ all, get: jest.fn(async () => null), run: jest.fn() })
+
+    await OrderRepository.searchOrders(1, { query: 'WEB-0042', all: true, light: true, limit: 500 })
+
+    const selectCall = (all.mock.calls as unknown as Array<[string, ...unknown[]]>).find((c) =>
+      String(c[0]).includes('FROM orders'),
+    )
+    expect(selectCall).toBeDefined()
+    const sql = String(selectCall![0])
+    expect(sql).toContain('LEFT JOIN departments d ON d.id = p.fulfillment_department_id')
+    expect(sql).toContain('d.name as fulfillment_department_name')
+    expect(sql).toContain('d.code as fulfillment_department_code')
   })
 })

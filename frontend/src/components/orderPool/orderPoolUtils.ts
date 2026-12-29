@@ -271,6 +271,7 @@ export const ORDER_POOL_SEARCH_LIMIT = 500;
 export type OrderPoolFilterCounts = {
   notAssigned: number;
   assigned: number;
+  mine: number;
   cancelled: number;
   debt: number;
   prepay: number;
@@ -280,7 +281,7 @@ export type OrderPoolFilterCounts = {
 export type FilterState = {
   source: 'all' | 'crm' | 'website' | 'telegram' | 'mini_app';
   cancelled: 'all' | 'cancelled' | 'not_cancelled';
-  assigned: 'all' | 'assigned' | 'not_assigned';
+  assigned: 'all' | 'assigned' | 'not_assigned' | 'mine';
   searchInput: string;
   searchTerm: string;
   quickFilter: 'debt' | 'prepay' | 'awaiting_payment' | null;
@@ -313,6 +314,16 @@ export const initialOrderPoolFilters: FilterState = {
   sortDirection: 'desc',
   visibleCount: 100,
 };
+
+export function hasActivePoolFilters(filters: FilterState): boolean {
+  return (
+    filters.source !== initialOrderPoolFilters.source ||
+    filters.cancelled !== initialOrderPoolFilters.cancelled ||
+    filters.assigned !== initialOrderPoolFilters.assigned ||
+    filters.quickFilter !== null ||
+    filters.searchInput.trim() !== ''
+  );
+}
 
 export function orderPoolFiltersReducer(state: FilterState, action: FilterAction): FilterState {
   switch (action.type) {
@@ -389,6 +400,7 @@ export function describeOrderPoolFilter(filters: FilterState): string {
   const parts: string[] = [];
   if (filters.assigned === 'not_assigned') parts.push('неназначенные');
   else if (filters.assigned === 'assigned') parts.push('назначенные');
+  else if (filters.assigned === 'mine') parts.push('мои');
   if (filters.cancelled === 'cancelled') parts.push('отменённые');
   else if (filters.cancelled === 'all') parts.push('включая отменённые');
   if (filters.quickFilter === 'debt') parts.push('с долгом');

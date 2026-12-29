@@ -65,6 +65,7 @@ type ListAllOrdersOptions = {
   customerId?: number
   /** Ограничение размера пула (по умолчанию без лимита для обратной совместимости внутренних вызовов) */
   limit?: number
+  useReadDb?: boolean
 }
 
 /** Имя колонки принтера в items (на проде может быть printer_id). Кэш на время жизни процесса. */
@@ -89,7 +90,10 @@ async function getItemSelectWithPrinterCol(db: Awaited<ReturnType<typeof getDb>>
 }
 
 /** Если type — числовая строка (ID продукта с сайта), подставляем имя из products. */
-async function enrichItemsWithProductNames(items: Item[]): Promise<Item[]> {
+async function enrichItemsWithProductNames(
+  items: Item[],
+  dbOverride?: Awaited<ReturnType<typeof getDb>>,
+): Promise<Item[]> {
   const numericTypes = [...new Set(
     items
       .map((i) => i.type != null ? String(i.type).trim() : '')
@@ -97,7 +101,7 @@ async function enrichItemsWithProductNames(items: Item[]): Promise<Item[]> {
   )].map((t) => parseInt(t, 10))
   if (numericTypes.length === 0) return items
 
-  const db = await getDb()
+  const db = dbOverride ?? (await getDb())
   let idToName: Map<number, string>
   try {
     const placeholders = numericTypes.map(() => '?').join(',')
@@ -130,7 +134,7 @@ export const OrderRepository = {
         orderId
       )
       const items = Array.isArray(rows) ? rows.map(mapItemRowToItem) : []
-      return enrichItemsWithProductNames(items)
+      return enrichItemsWithProductNames(items, db)
     } catch (e: any) {
       // On fresh/partial DB some tables may be missing; don't break /api/orders
       console.warn('[OrderRepository] getItemsByOrderId failed:', e?.message || e)
@@ -171,7 +175,7 @@ export const OrderRepository = {
         }
       }
       const allItems = [...map.values()].flat()
-      const enriched = await enrichItemsWithProductNames(allItems)
+      const enriched = await enrichItemsWithProductNames(allItems, db)
       let idx = 0
       for (const orderId of map.keys()) {
         const count = map.get(orderId)!.length
@@ -562,7 +566,10 @@ export const OrderRepository = {
 
   /** Все заказы (для пула): без фильтра по userId. Номер заказа — всегда из БД (ORD-XXXX). */
   async listAllOrders(options: ListAllOrdersOptions = {}): Promise<Order[]> {
-    const db = await getDb()
+    const db =
+      options.useReadDb && typeof getReadDb === 'function'
+        ? await getReadDb()
+        : await getDb()
     let hasIsCancelled = false
     let hasPaymentChannel = false
     let hasIsInternal = false
@@ -574,26 +581,30 @@ export const OrderRepository = {
     let hasDepartmentsTable = false
     let hasDeptCode = false
     let hasUsersDepartmentId = false
+    let hasOpenedOn = false
+    let customerCols = new Set<string>()
     try {
-      hasIsCancelled = await hasColumn('orders', 'is_cancelled')
-      hasPaymentChannel = await hasColumn('orders', 'payment_channel')
-      hasIsInternal = await hasColumn('orders', 'is_internal')
-      hasNotes = await hasColumn('orders', 'notes')
-      hasContactUserId = await hasColumn('orders', 'contact_user_id')
-      hasResponsibleUserId = await hasColumn('orders', 'responsible_user_id')
-      hasDeliveryJson = await hasColumn('orders', 'delivery_json')
-      hasFulfillmentDept = await hasColumn('orders', 'fulfillment_department_id')
-      if (hasFulfillmentDept) {
-        const dbCheck = await getDb()
-        const deptTable = await dbCheck.get<{ name?: string }>(
-          `SELECT name FROM sqlite_master WHERE type='table' AND name='departments' LIMIT 1`,
-        )
-        hasDepartmentsTable = Boolean(deptTable?.name)
-        if (hasDepartmentsTable) {
-          hasDeptCode = await hasColumn('departments', 'code')
-        }
+      const [orderCols, custCols, deptCols, userCols] = await Promise.all([
+        getTableColumns('orders').catch(() => new Set<string>()),
+        getTableColumns('customers').catch(() => new Set<string>()),
+        getTableColumns('departments').catch(() => new Set<string>()),
+        getTableColumns('users').catch(() => new Set<string>()),
+      ])
+      hasIsCancelled = orderCols.has('is_cancelled')
+      hasPaymentChannel = orderCols.has('payment_channel')
+      hasIsInternal = orderCols.has('is_internal')
+      hasNotes = orderCols.has('notes')
+      hasContactUserId = orderCols.has('contact_user_id')
+      hasResponsibleUserId = orderCols.has('responsible_user_id')
+      hasDeliveryJson = orderCols.has('delivery_json')
+      hasFulfillmentDept = orderCols.has('fulfillment_department_id')
+      hasOpenedOn = orderCols.has('opened_on')
+      customerCols = custCols
+      if (hasFulfillmentDept && deptCols.size > 0) {
+        hasDepartmentsTable = true
+        hasDeptCode = deptCols.has('code')
       }
-      hasUsersDepartmentId = await hasColumn('users', 'department_id')
+      hasUsersDepartmentId = userCols.has('department_id')
     } catch { /* ignore */ }
     const isCancelledSel = hasIsCancelled ? 'o.is_cancelled' : '0 as is_cancelled'
     const bonusSpentSel = await bonusSpentSelectSql()
@@ -604,6 +615,9 @@ export const OrderRepository = {
     const deliverySel = hasDeliveryJson ? 'o.delivery_json' : 'NULL as delivery_json'
     const contactUserIdSel = hasContactUserId ? 'o.contact_user_id' : 'NULL as contact_user_id'
     const responsibleUserIdSel = hasResponsibleUserId ? 'o.responsible_user_id' : 'NULL as responsible_user_id'
+    const openedOnSel = hasOpenedOn ? 'o.opened_on' : 'NULL as opened_on'
+    const customerTypeSel = customerCols.has('type') ? 'c.type as customer__type' : 'NULL as customer__type'
+    const customerTaxIdSel = customerCols.has('tax_id') ? 'c.tax_id as customer__tax_id' : 'NULL as customer__tax_id'
     const canJoinDepartments = hasFulfillmentDept && hasDepartmentsTable
     const fulfillmentSel = canJoinDepartments
       ? `o.fulfillment_department_id, d.name as fulfillment_department_name, ${hasDeptCode ? 'd.code' : 'NULL'} as fulfillment_department_code`
@@ -615,7 +629,7 @@ export const OrderRepository = {
     const queryParams: number[] = []
     if (options.statuses?.length) {
       const placeholders = options.statuses.map(() => '?').join(',')
-      whereParts.push(`CAST(o.status AS INTEGER) IN (${placeholders})`)
+      whereParts.push(`o.status IN (${placeholders})`)
       queryParams.push(...options.statuses)
     }
     if (options.customerId != null && Number.isFinite(options.customerId)) {
@@ -646,6 +660,7 @@ export const OrderRepository = {
         o.prepaymentAmount, o.prepaymentStatus, o.paymentUrl, o.paymentId, o.paymentMethod, o.userId,
         ${contactUserIdSel},
         ${responsibleUserIdSel},
+        ${openedOnSel},
         o.source, o.customer_id, COALESCE(o.discount_percent, 0) as discount_percent,
         ${bonusSpentSel},
         ${paymentChannelSel},
@@ -654,6 +669,8 @@ export const OrderRepository = {
         ${fulfillmentSel},
         ${isCancelledSel},
         c.id as customer__id,
+        ${customerTypeSel},
+        ${customerTaxIdSel},
         c.first_name as customer__first_name,
         c.last_name as customer__last_name,
         c.middle_name as customer__middle_name,
@@ -671,7 +688,8 @@ export const OrderRepository = {
     )
     return orders.map((row: any) => {
       const {
-        customer__id, customer__first_name, customer__last_name, customer__middle_name,
+        customer__id, customer__type, customer__tax_id,
+        customer__first_name, customer__last_name, customer__middle_name,
         customer__company_name, customer__legal_name, customer__authorized_person,
         customer__phone, customer__email,
         ...order
@@ -679,6 +697,8 @@ export const OrderRepository = {
       if (customer__id) {
         order.customer = {
           id: customer__id,
+          ...(customer__type != null ? { type: customer__type } : {}),
+          ...(customer__tax_id != null ? { tax_id: customer__tax_id } : {}),
           first_name: customer__first_name,
           last_name: customer__last_name,
           middle_name: customer__middle_name,
@@ -693,12 +713,148 @@ export const OrderRepository = {
     }) as unknown as Order[]
   },
 
+  async getOrderById(id: number, options?: { useReadDb?: boolean }): Promise<Order | null> {
+    const db =
+      options?.useReadDb && typeof getReadDb === 'function'
+        ? await getReadDb()
+        : await getDb()
+    let hasIsCancelled = false
+    let hasPaymentChannel = false
+    let hasIsInternal = false
+    let hasNotes = false
+    let hasContactUserId = false
+    let hasResponsibleUserId = false
+    let hasDeliveryJson = false
+    let hasFulfillmentDept = false
+    let hasDepartmentsTable = false
+    let hasDeptCode = false
+    let hasOpenedOn = false
+    let hasPrepaymentUpdatedAt = false
+    let hasDiscountSource = false
+    let hasDiscountLocked = false
+    let hasActualCompletion = false
+    let customerCols = new Set<string>()
+    try {
+      const [orderCols, custCols, deptCols] = await Promise.all([
+        getTableColumns('orders').catch(() => new Set<string>()),
+        getTableColumns('customers').catch(() => new Set<string>()),
+        getTableColumns('departments').catch(() => new Set<string>()),
+      ])
+      hasIsCancelled = orderCols.has('is_cancelled')
+      hasPaymentChannel = orderCols.has('payment_channel')
+      hasIsInternal = orderCols.has('is_internal')
+      hasNotes = orderCols.has('notes')
+      hasContactUserId = orderCols.has('contact_user_id')
+      hasResponsibleUserId = orderCols.has('responsible_user_id')
+      hasDeliveryJson = orderCols.has('delivery_json')
+      hasFulfillmentDept = orderCols.has('fulfillment_department_id')
+      hasOpenedOn = orderCols.has('opened_on')
+      hasPrepaymentUpdatedAt = orderCols.has('prepaymentUpdatedAt')
+      hasDiscountSource = orderCols.has('discount_source')
+      hasDiscountLocked = orderCols.has('discount_locked')
+      hasActualCompletion = orderCols.has('actualCompletion')
+      customerCols = custCols
+      if (hasFulfillmentDept && deptCols.size > 0) {
+        hasDepartmentsTable = true
+        hasDeptCode = deptCols.has('code')
+      }
+    } catch { /* ignore */ }
+    const isCancelledSel = hasIsCancelled ? 'o.is_cancelled' : '0 as is_cancelled'
+    const bonusSpentSel = await bonusSpentSelectSql()
+    const paymentChannelSel = hasPaymentChannel
+      ? (hasIsInternal ? "CASE WHEN COALESCE(o.is_internal,0)=1 THEN 'internal' ELSE COALESCE(o.payment_channel, 'cash') END as payment_channel" : "COALESCE(o.payment_channel, 'cash') as payment_channel")
+      : "'cash' as payment_channel"
+    const notesSel = hasNotes ? 'o.notes' : 'NULL as notes'
+    const deliverySel = hasDeliveryJson ? 'o.delivery_json' : 'NULL as delivery_json'
+    const contactUserIdSel = hasContactUserId ? 'o.contact_user_id' : 'NULL as contact_user_id'
+    const responsibleUserIdSel = hasResponsibleUserId ? 'o.responsible_user_id' : 'NULL as responsible_user_id'
+    const openedOnSel = hasOpenedOn ? 'o.opened_on' : 'NULL as opened_on'
+    const prepayUpdatedSel = hasPrepaymentUpdatedAt ? 'o.prepaymentUpdatedAt' : 'NULL as prepaymentUpdatedAt'
+    const discountSourceSel = hasDiscountSource ? 'o.discount_source' : 'NULL as discount_source'
+    const discountLockedSel = hasDiscountLocked ? 'o.discount_locked' : '0 as discount_locked'
+    const actualCompletionSel = hasActualCompletion ? 'o.actualCompletion' : 'NULL as actualCompletion'
+    const customerTypeSel = customerCols.has('type') ? 'c.type as customer__type' : 'NULL as customer__type'
+    const customerTaxIdSel = customerCols.has('tax_id') ? 'c.tax_id as customer__tax_id' : 'NULL as customer__tax_id'
+    const canJoinDepartments = hasFulfillmentDept && hasDepartmentsTable
+    const fulfillmentSel = canJoinDepartments
+      ? `o.fulfillment_department_id, d.name as fulfillment_department_name, ${hasDeptCode ? 'd.code' : 'NULL'} as fulfillment_department_code`
+      : hasFulfillmentDept
+        ? `o.fulfillment_department_id, NULL as fulfillment_department_name, NULL as fulfillment_department_code`
+        : `NULL as fulfillment_department_id, NULL as fulfillment_department_name, NULL as fulfillment_department_code`
+    const deptJoin = canJoinDepartments ? 'LEFT JOIN departments d ON d.id = o.fulfillment_department_id' : ''
+
+    const row = await db.get<any>(
+      `SELECT
+        o.id,
+        o.number,
+        o.status, COALESCE(o.created_at, o.createdAt) as created_at, o.customerName, o.customerPhone, o.customerEmail,
+        o.prepaymentAmount, o.prepaymentStatus, ${prepayUpdatedSel}, o.paymentUrl, o.paymentId, o.paymentMethod, o.userId,
+        ${contactUserIdSel},
+        ${responsibleUserIdSel},
+        ${openedOnSel},
+        ${actualCompletionSel},
+        o.source, o.customer_id, COALESCE(o.discount_percent, 0) as discount_percent,
+        ${discountSourceSel},
+        ${discountLockedSel},
+        ${bonusSpentSel},
+        ${paymentChannelSel},
+        ${notesSel},
+        ${deliverySel},
+        ${fulfillmentSel},
+        ${isCancelledSel},
+        c.id as customer__id,
+        ${customerTypeSel},
+        ${customerTaxIdSel},
+        c.first_name as customer__first_name,
+        c.last_name as customer__last_name,
+        c.middle_name as customer__middle_name,
+        c.company_name as customer__company_name,
+        c.legal_name as customer__legal_name,
+        c.authorized_person as customer__authorized_person,
+        c.phone as customer__phone,
+        c.email as customer__email
+      FROM orders o
+      LEFT JOIN customers c ON o.customer_id = c.id
+      ${deptJoin}
+      WHERE o.id = ?
+      LIMIT 1`,
+      id,
+    )
+    if (!row) return null
+    const {
+      customer__id, customer__type, customer__tax_id,
+      customer__first_name, customer__last_name, customer__middle_name,
+      customer__company_name, customer__legal_name, customer__authorized_person,
+      customer__phone, customer__email,
+      ...order
+    } = row
+    if (customer__id) {
+      order.customer = {
+        id: customer__id,
+        ...(customer__type != null ? { type: customer__type } : {}),
+        ...(customer__tax_id != null ? { tax_id: customer__tax_id } : {}),
+        first_name: customer__first_name,
+        last_name: customer__last_name,
+        middle_name: customer__middle_name,
+        company_name: customer__company_name,
+        legal_name: customer__legal_name,
+        authorized_person: customer__authorized_person,
+        phone: customer__phone,
+        email: customer__email,
+      }
+    }
+    return attachDeliveryFromRow(order) as unknown as Order
+  },
+
   /**
    * Фото-заказы Telegram-бота (photo_orders) — в общем пуле наравне с orders, без отдельного сценария.
    * Исключаем только завершённые/отклонённые; назначенные (userId) тоже в списке, как у CRM-заказов.
    */
-  async listPhotoOrdersForPool(limit = 150): Promise<PhotoOrderRow[]> {
-    const db = await getDb()
+  async listPhotoOrdersForPool(limit = 150, options?: { useReadDb?: boolean }): Promise<PhotoOrderRow[]> {
+    const db =
+      options?.useReadDb && typeof getReadDb === 'function'
+        ? await getReadDb()
+        : await getDb()
     const hasUserId = await hasColumn('photo_orders', 'userId')
     const uidSel = hasUserId ? 'userId' : 'NULL as userId'
     const lim = Math.min(Math.max(1, Math.floor(limit)), 500)
@@ -849,10 +1005,16 @@ export const OrderRepository = {
   },
 
   /** Загружает photo_orders для нескольких id одним запросом (устранение N+1). */
-  async getPhotoOrdersByIds(ids: number[]): Promise<Map<number, PhotoOrderRow>> {
+  async getPhotoOrdersByIds(
+    ids: number[],
+    options?: { useReadDb?: boolean },
+  ): Promise<Map<number, PhotoOrderRow>> {
     const map = new Map<number, PhotoOrderRow>()
     if (ids.length === 0) return map
-    const db = await getDb()
+    const db =
+      options?.useReadDb && typeof getReadDb === 'function'
+        ? await getReadDb()
+        : await getDb()
     try {
       const hasUid = await hasColumn('photo_orders', 'userId')
       const uidSel = hasUid ? 'userId' : 'NULL as userId'
@@ -958,9 +1120,18 @@ export const OrderRepository = {
       }
     }
 
+    const [orderCols, deptCols] = await Promise.all([
+      getTableColumns('orders').catch(() => new Set<string>()),
+      getTableColumns('departments').catch(() => new Set<string>()),
+    ])
+    const hasDeptJoin = orderCols.has('fulfillment_department_id') && deptCols.size > 0
+    const deptCodeExpr = deptCols.has('code') ? 'd.code' : 'NULL'
+    const deptSelectSql = hasDeptJoin
+      ? `, d.name as fulfillment_department_name, ${deptCodeExpr} as fulfillment_department_code`
+      : ''
+
     if (rawQuery) {
-      const [orderCols, customerCols, itemCols] = await Promise.all([
-        getTableColumns('orders').catch(() => new Set<string>()),
+      const [customerCols, itemCols] = await Promise.all([
         getTableColumns('customers').catch(() => new Set<string>()),
         getTableColumns('items').catch(() => new Set<string>()),
       ])
@@ -1072,11 +1243,12 @@ export const OrderRepository = {
           WHERE i.orderId IN (SELECT id FROM paged_orders)
           GROUP BY i.orderId
         )`)
+      const pagedDeptJoin = hasDeptJoin ? '\n        LEFT JOIN departments d ON d.id = p.fulfillment_department_id' : ''
       query = `
         WITH ${cteParts.join(',\n')}
-        SELECT p.*, COALESCE(t.totalAmount, 0) as totalAmount
+        SELECT p.*, COALESCE(t.totalAmount, 0) as totalAmount${deptSelectSql}
         FROM paged_orders p
-        LEFT JOIN order_totals t ON t.orderId = p.id
+        LEFT JOIN order_totals t ON t.orderId = p.id${pagedDeptJoin}
         ORDER BY ${outerSort.sql}
       `
       finalParams.push(...outerSort.params)
@@ -1088,14 +1260,15 @@ export const OrderRepository = {
       if (matchedCteSql) {
         finalParams.push(...matchedCteParams)
       }
+      const innerDeptJoin = hasDeptJoin ? '\n        LEFT JOIN departments d ON d.id = o.fulfillment_department_id' : ''
       const innerQuery = `
         SELECT
           o.*,
-          COALESCE(agg.totalAmount, 0) as totalAmount
+          COALESCE(agg.totalAmount, 0) as totalAmount${deptSelectSql}
         FROM orders o
         LEFT JOIN (
           ${SQL_ITEMS_SUBTOTAL_BY_ORDER}
-        ) agg ON agg.orderId = o.id
+        ) agg ON agg.orderId = o.id${innerDeptJoin}
         WHERE ${whereClause}
       `
       finalParams.push(...whereParams)
