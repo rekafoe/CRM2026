@@ -1,4 +1,4 @@
-import { initDB } from '../db'
+import { initDB, getReadDb as initReadDb } from '../db'
 import { Database } from 'sqlite'
 
 export { initDB }
@@ -11,6 +11,8 @@ export const getDb = async (): Promise<Database> => {
   }
   return dbInstance
 }
+
+export const getReadDb = async (): Promise<Database> => initReadDb()
 
 export const db = {
   get: async <T = any>(sql: string, ...params: any[]): Promise<T | undefined> => {

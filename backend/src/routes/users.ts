@@ -1,6 +1,8 @@
 import { Router } from 'express'
 import { asyncHandler, AuthenticatedRequest } from '../middleware'
+import { invalidateAuthTokenCache } from '../middleware/auth'
 import { getDb } from '../config/database'
+import { invalidateCurrentUserCache } from '../services/authService'
 import { hashPassword } from '../utils'
 
 const router = Router()
@@ -193,6 +195,12 @@ router.put('/:id', requireAdmin, asyncHandler(async (req, res) => {
     id,
   ])
 
+  const numericId = Number(id)
+  if (Number.isFinite(numericId)) {
+    invalidateCurrentUserCache(numericId)
+    invalidateAuthTokenCache(numericId)
+  }
+
   res.json({ message: 'Пользователь обновлен' })
 }))
 
@@ -220,6 +228,9 @@ router.put('/:id/password', requireAdmin, asyncHandler(async (req, res) => {
   const hashedPassword = hashPassword(password)
   await db.run('UPDATE users SET password_hash = ? WHERE id = ?', [hashedPassword, targetId])
 
+  invalidateCurrentUserCache(targetId)
+  invalidateAuthTokenCache(targetId)
+
   res.json({ message: 'Пароль успешно обновлён' })
 }))
 
@@ -236,6 +247,11 @@ router.delete('/:id', requireAdmin, asyncHandler(async (req, res) => {
   }
 
   await db.run('DELETE FROM users WHERE id = ?', [id])
+  const numericId = Number(id)
+  if (Number.isFinite(numericId)) {
+    invalidateCurrentUserCache(numericId)
+    invalidateAuthTokenCache(numericId)
+  }
   res.json({ message: 'Пользователь удален' })
 }))
 
@@ -266,6 +282,8 @@ router.post('/:id/reset-token', asyncHandler(async (req, res) => {
   const newToken = require('crypto').randomBytes(32).toString('hex')
 
   await db.run('UPDATE users SET api_token = ? WHERE id = ?', [newToken, id])
+  invalidateCurrentUserCache(targetId)
+  invalidateAuthTokenCache(targetId)
 
   res.json({ api_token: newToken })
 }))

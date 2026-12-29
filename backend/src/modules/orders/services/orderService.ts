@@ -2413,10 +2413,11 @@ export class OrderService {
     offset?: number;
     all?: boolean;
     light?: boolean;
-  }) {
+  }, options?: { shouldCancel?: () => boolean }) {
     const orders = await OrderRepository.searchOrders(userId, searchParams)
+    if (options?.shouldCancel?.()) return []
     const orderIds = (orders as Order[]).map((o) => o.id)
-    const itemsByOrderId = await OrderRepository.getItemsByOrderIds(orderIds)
+    const itemsByOrderId = await OrderRepository.getItemsByOrderIds(orderIds, { useReadDb: true })
     for (const order of orders as Order[]) {
       order.items = itemsByOrderId.get(order.id) ?? []
     }

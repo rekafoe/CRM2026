@@ -3,6 +3,7 @@ import { getDb } from '../config/database'
 import { invalidateTableSchemaCache } from '../utils/tableSchemaCache'
 import {
   buildOrderQuerySearchClause,
+  buildOrderSearchMatchIdsSubquery,
   digitsOnly,
   isExactOrderNumberSearch,
   isExplicitOrderNumberQuery,
@@ -60,20 +61,50 @@ describe('orderSearchQuery', () => {
     expect(digitsOnly('+375 (29) 123-45-67')).toBe('375291234567')
   })
 
-  it('поиск по типу и параметрам позиции остаётся включённым в light-режиме пула', async () => {
+  it('поиск по позициям использует matched_ids CTE (search_text или type), никогда не items.params LIKE', async () => {
     invalidateTableSchemaCache()
-    const all = jest.fn(async () => [])
-    ;(getDb as jest.Mock).mockResolvedValue({ all, get: jest.fn(async () => null), run: jest.fn() })
+    const allWithSearchText = jest.fn(async (sql: string) => {
+      if (String(sql).includes('PRAGMA table_info(items)')) {
+        return [{ name: 'search_text' }]
+      }
+      return []
+    })
+    ;(getDb as jest.Mock).mockResolvedValue({
+      all: allWithSearchText,
+      get: jest.fn(async () => null),
+      run: jest.fn(),
+    })
 
     await OrderRepository.searchOrders(1, { query: 'Дипломы сертификаты', all: true, light: true })
 
-    const selectCall = (all.mock.calls as unknown as Array<[string, ...unknown[]]>).find((c) =>
+    const selectCallWithIndex = (allWithSearchText.mock.calls as unknown as Array<[string, ...unknown[]]>).find((c) =>
       String(c[0]).includes('FROM orders'),
     )
-    expect(selectCall).toBeDefined()
-    const sql = String(selectCall![0])
-    expect(sql).toContain('i.type LIKE ? ESCAPE')
-    expect(sql).toContain('i.params LIKE ? ESCAPE')
+    expect(selectCallWithIndex).toBeDefined()
+    const sqlWithIndex = String(selectCallWithIndex![0])
+    expect(sqlWithIndex).toContain('matched_ids AS (')
+    expect(sqlWithIndex).toContain("search_text LIKE ? ESCAPE '#'")
+    expect(sqlWithIndex).not.toContain('params LIKE')
+
+    invalidateTableSchemaCache()
+    const allFallback = jest.fn(async () => [])
+    ;(getDb as jest.Mock).mockResolvedValue({
+      all: allFallback,
+      get: jest.fn(async () => null),
+      run: jest.fn(),
+    })
+
+    await OrderRepository.searchOrders(1, { query: 'Дипломы сертификаты', all: true, light: true })
+
+    const selectCallFallback = (allFallback.mock.calls as unknown as Array<[string, ...unknown[]]>).find((c) =>
+      String(c[0]).includes('FROM orders'),
+    )
+    expect(selectCallFallback).toBeDefined()
+    const sqlFallback = String(selectCallFallback![0])
+    expect(sqlFallback).toContain('matched_ids AS (')
+    expect(sqlFallback).toContain("type LIKE ? ESCAPE '#'")
+    expect(sqlFallback).not.toContain('search_text LIKE')
+    expect(sqlFallback).not.toContain('params LIKE')
   })
 
   it('имя клиента остаётся текстовым LIKE с вариантами регистра', () => {
@@ -91,6 +122,7 @@ describe('orderSearchQuery', () => {
 
     for (const prefix of ['ORD-', 'WEB-', 'MAP-', 'TG-', 'site-ord-', 'tg-ord-', '#', 'ORD-abc']) {
       expect(buildOrderQuerySearchClause(prefix)).toBeNull()
+      expect(buildOrderSearchMatchIdsSubquery(prefix)).toBeNull()
       const res = await OrderRepository.searchOrders(1, { query: prefix, all: true, light: true, limit: 500 })
       expect(res).toEqual([])
     }
@@ -108,6 +140,7 @@ describe('orderSearchQuery', () => {
     for (const partial of ['+375 29', '375-29', '123-456', '---', '+++']) {
       expect(isIncompletePhoneQuery(partial)).toBe(true)
       expect(buildOrderQuerySearchClause(partial)).toBeNull()
+      expect(buildOrderSearchMatchIdsSubquery(partial)).toBeNull()
       const res = await OrderRepository.searchOrders(1, { query: partial, all: true, light: true, limit: 500 })
       expect(res).toEqual([])
     }
@@ -172,8 +205,88 @@ describe('orderSearchQuery', () => {
       String(c[0]).includes('FROM orders'),
     )
     expect(selectCall).toBeDefined()
+    expect(String(selectCall![0])).toContain('matched_ids AS (')
     expect(String(selectCall![0])).toContain('LIMIT ? OFFSET ?')
-    expect(String(selectCall![0])).not.toContain('i.params LIKE')
+    expect(String(selectCall![0])).not.toContain('params LIKE')
+  })
+
+  it('buildOrderSearchMatchIdsSubquery строит UNION по индексам и согласованные ?-параметры', () => {
+    const schema = {
+      useNormalizedOrderPhone: true,
+      useNormalizedCustomerPhone: true,
+      useNormalizedTaxId: true,
+      useItemSearchText: true,
+    }
+
+    const assertParamsMatch = (clause: NonNullable<ReturnType<typeof buildOrderSearchMatchIdsSubquery>>) => {
+      const placeholders = (clause.sql.match(/\?/g) || []).length
+      expect(placeholders).toBe(clause.params.length)
+      expect(clause.sql).not.toContain('params LIKE')
+    }
+
+    const exact = buildOrderSearchMatchIdsSubquery('ORD-10104', schema)!
+    expect(exact).not.toBeNull()
+    expect(exact.sql).toContain('SELECT id FROM orders WHERE id = ?')
+    expect(exact.sql).toContain('SELECT id FROM orders WHERE number IN')
+    expect(exact.sql).toContain('\nUNION\n')
+    expect(exact.sql).not.toContain('LIKE')
+    assertParamsMatch(exact)
+
+    const shortNum = buildOrderSearchMatchIdsSubquery('2112', schema)!
+    expect(shortNum.sql).not.toContain('LIKE')
+    expect(shortNum.params[0]).toBe(2112)
+    assertParamsMatch(shortNum)
+
+    const phone = buildOrderSearchMatchIdsSubquery('+375 (29) 123-45-67', schema)!
+    expect(phone.sql).toContain('customer_phone_last9 = ?')
+    expect(phone.sql).toContain('c.phone_last9 = ?')
+    expect(phone.sql).toContain('customer_phone_digits >= ? AND customer_phone_digits < ?')
+    expect(phone.sql).not.toContain('REPLACE(')
+    assertParamsMatch(phone)
+
+    const phone8 = buildOrderSearchMatchIdsSubquery('9123-45-67', schema)!
+    expect(phone8.sql).toContain("customer_phone_last7 = ? AND customer_phone_last9 LIKE ? ESCAPE '#'")
+    expect(phone8.sql).toContain("c.phone_last7 = ? AND c.phone_last9 LIKE ? ESCAPE '#'")
+    assertParamsMatch(phone8)
+
+    const tax9 = buildOrderSearchMatchIdsSubquery('100582333', schema)!
+    expect(tax9.sql).toContain('c.tax_id_digits = ?')
+    expect(tax9.sql).toContain('SELECT id FROM orders WHERE id = ?')
+    expect(tax9.sql).not.toContain('REPLACE(')
+    assertParamsMatch(tax9)
+
+    const tax8 = buildOrderSearchMatchIdsSubquery('10058233', schema)!
+    expect(tax8.sql).toContain('c.tax_id_digits >= ? AND c.tax_id_digits < ?')
+    assertParamsMatch(tax8)
+
+    const taxLegacy = buildOrderSearchMatchIdsSubquery('100582333', {})!
+    expect(taxLegacy.sql).toContain('REPLACE(REPLACE(TRIM(COALESCE(c.tax_id')
+    assertParamsMatch(taxLegacy)
+
+    const email = buildOrderSearchMatchIdsSubquery('user@example.com', schema)!
+    expect(email.sql).toContain("customerEmail LIKE ? ESCAPE '#'")
+    expect(email.sql).toContain("c.email LIKE ? ESCAPE '#'")
+    assertParamsMatch(email)
+
+    const textIndexed = buildOrderSearchMatchIdsSubquery('Иванов', schema)!
+    expect(textIndexed.sql).toContain('o.customer_id IN (SELECT id FROM customers WHERE')
+    expect(textIndexed.sql).toContain("SELECT orderId AS id FROM items WHERE (search_text LIKE ? ESCAPE '#'")
+    assertParamsMatch(textIndexed)
+
+    const textFallback = buildOrderSearchMatchIdsSubquery('Иванов', { ...schema, useItemSearchText: false })!
+    expect(textFallback.sql).toContain("SELECT orderId AS id FROM items WHERE (type LIKE ? ESCAPE '#'")
+    expect(textFallback.sql).not.toContain('search_text LIKE')
+    assertParamsMatch(textFallback)
+
+    const mixed = buildOrderSearchMatchIdsSubquery('ИП 100582333', schema)!
+    expect(mixed.sql).toContain('o.customer_id IN (SELECT id FROM customers WHERE')
+    expect(mixed.sql).toContain('c.tax_id_digits = ?')
+    expect(mixed.sql).toContain('customer_phone_last9 = ?')
+    assertParamsMatch(mixed)
+
+    for (const emptyOrBad of ['', '   ', 'ORD-', 'WEB-', 'site-ord-', '#', 'ORD-abc', '+375 29', '---']) {
+      expect(buildOrderSearchMatchIdsSubquery(emptyOrBad, schema)).toBeNull()
+    }
   })
 
   it('getItemsByOrderIds дробит IN (...) на чанки по 500 ID', async () => {

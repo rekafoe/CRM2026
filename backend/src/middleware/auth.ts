@@ -173,6 +173,22 @@ function setCachedAuthUser(token: string, user: { id: number; role: string }) {
   }
 }
 
+export function invalidateAuthTokenCache(userIdOrToken?: number | string): void {
+  if (userIdOrToken === undefined) {
+    tokenUserCache.clear()
+    return
+  }
+  if (typeof userIdOrToken === 'string') {
+    tokenUserCache.delete(userIdOrToken)
+    return
+  }
+  for (const [key, entry] of tokenUserCache) {
+    if (entry.user.id === userIdOrToken) {
+      tokenUserCache.delete(key)
+    }
+  }
+}
+
 async function resolveUserByApiToken(token: string): Promise<{ id: number; role: string } | null> {
   const cached = getCachedAuthUser(token)
   if (cached) return cached

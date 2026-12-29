@@ -39,6 +39,8 @@ const DB_FILE = resolveDatabasePath()
 
 let dbInstance: Database | null = null
 let initPromise: Promise<Database> | null = null
+let readDbInstance: Database | null = null
+let readInitPromise: Promise<Database> | null = null
 
 // Отключаем опасные миграции, которые удаляют данные
 const DISABLED_MIGRATIONS = new Set<string>([
@@ -95,6 +97,43 @@ export async function getDb(): Promise<Database> {
     throw new Error('Database not initialized. Call initDB() first.')
   }
   return dbInstance
+}
+
+/**
+ * Отдельное read-only соединение для тяжёлых поисковых запросов (в WAL-режиме не блокирует основное соединение).
+ */
+export async function getReadDb(): Promise<Database> {
+  const mainDb = await initDB()
+  if (!DB_FILE || DB_FILE === ':memory:') {
+    return mainDb
+  }
+  if (readDbInstance) {
+    return readDbInstance
+  }
+  if (!readInitPromise) {
+    readInitPromise = (async () => {
+      try {
+        const ro = await open({
+          filename: DB_FILE,
+          driver: sqlite3.Database,
+          mode: sqlite3.OPEN_READONLY,
+        })
+        await ro.exec('PRAGMA query_only = ON;')
+        await ro.exec('PRAGMA busy_timeout = 5000;')
+        await ro.exec('PRAGMA temp_store = MEMORY;')
+        readDbInstance = ro
+        return ro
+      } catch (error) {
+        readInitPromise = null
+        console.warn(
+          '[db] Failed to open read-only SQLite connection, falling back to main DB:',
+          (error as Error)?.message || error,
+        )
+        return mainDb
+      }
+    })()
+  }
+  return readInitPromise
 }
 
 /**

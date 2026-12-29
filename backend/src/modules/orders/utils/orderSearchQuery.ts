@@ -142,7 +142,21 @@ export type OrderSearchSchemaOptions = {
   useNormalizedOrderPhone?: boolean
   useNormalizedCustomerPhone?: boolean
   useNormalizedTaxId?: boolean
+  useItemSearchText?: boolean
 }
+
+const ORDERS_TEXT_COLUMNS = ['number', 'customerName', 'customerPhone', 'customerEmail'] as const
+const CUSTOMERS_TEXT_COLUMNS = [
+  'tax_id',
+  'company_name',
+  'legal_name',
+  'first_name',
+  'last_name',
+  'middle_name',
+  'authorized_person',
+  'phone',
+  'email',
+] as const
 
 function pushOrderLookup(parts: string[], params: unknown[], lookup: NonNullable<ReturnType<typeof parseOrderLookupId>>): void {
   const placeholders = lookup.candidates.map(() => '?').join(', ')
@@ -292,4 +306,193 @@ export function buildOrderQuerySearchClause(
   pushPhoneDigitsMatch(parts, params, digits, options)
   if (parts.length === 0) return null
   return { sql: `(${parts.join(' OR ')})`, params }
+}
+
+function pushLookupBranches(
+  branches: string[],
+  params: unknown[],
+  lookup: NonNullable<ReturnType<typeof parseOrderLookupId>>,
+): void {
+  branches.push('SELECT id FROM orders WHERE id = ?')
+  params.push(lookup.numericId)
+  const placeholders = lookup.candidates.map(() => '?').join(', ')
+  branches.push(`SELECT id FROM orders WHERE number IN (${placeholders})`)
+  params.push(...lookup.candidates)
+}
+
+function pushIdentifierBranches(
+  branches: string[],
+  params: unknown[],
+  trimmed: string,
+  digits: string,
+  options?: OrderSearchSchemaOptions,
+): void {
+  if (digits.length === 9 || (digits.length >= 7 && digits.length <= 12)) {
+    if (options?.useNormalizedTaxId) {
+      if (digits.length === 9) {
+        branches.push(
+          'SELECT o.id FROM customers c INNER JOIN orders o ON o.customer_id = c.id WHERE c.tax_id_digits = ?',
+        )
+        params.push(digits)
+      } else {
+        branches.push(
+          'SELECT o.id FROM customers c INNER JOIN orders o ON o.customer_id = c.id WHERE c.tax_id_digits >= ? AND c.tax_id_digits < ?',
+        )
+        params.push(digits, `${digits}:`)
+      }
+    } else {
+      const normalizedTax = `REPLACE(REPLACE(TRIM(COALESCE(c.tax_id, '')), ' ', ''), '-', '')`
+      if (digits.length === 9) {
+        branches.push(
+          `SELECT o.id FROM customers c INNER JOIN orders o ON o.customer_id = c.id WHERE ${normalizedTax} = ?`,
+        )
+        params.push(digits)
+      } else {
+        branches.push(
+          `SELECT o.id FROM customers c INNER JOIN orders o ON o.customer_id = c.id WHERE ${normalizedTax} LIKE ? ESCAPE '#'`,
+        )
+        params.push(`%${escapeLikePattern(digits)}%`)
+      }
+    }
+  }
+
+  if (digits.length >= 7) {
+    const needle = digits.length > 9 ? digits.slice(-9) : digits
+    const likeNeedle = `%${escapeLikePattern(needle)}%`
+
+    if (options?.useNormalizedOrderPhone) {
+      if (digits.length >= 9) {
+        branches.push('SELECT id FROM orders WHERE customer_phone_last9 = ?')
+        params.push(digits.slice(-9))
+      } else if (digits.length === 8) {
+        branches.push(
+          `SELECT id FROM orders WHERE customer_phone_last7 = ? AND customer_phone_last9 LIKE ? ESCAPE '#'`,
+        )
+        params.push(digits.slice(-7), `%${escapeLikePattern(digits)}`)
+      } else {
+        branches.push('SELECT id FROM orders WHERE customer_phone_last7 = ?')
+        params.push(digits)
+      }
+      branches.push(
+        'SELECT id FROM orders WHERE customer_phone_digits >= ? AND customer_phone_digits < ?',
+      )
+      params.push(digits, `${digits}:`)
+    } else {
+      branches.push(
+        `SELECT id FROM orders WHERE ${sqlPhoneDigits('customerPhone')} LIKE ? ESCAPE '#'`,
+      )
+      params.push(likeNeedle)
+    }
+
+    if (options?.useNormalizedCustomerPhone) {
+      if (digits.length >= 9) {
+        branches.push(
+          'SELECT o.id FROM customers c INNER JOIN orders o ON o.customer_id = c.id WHERE c.phone_last9 = ?',
+        )
+        params.push(digits.slice(-9))
+      } else if (digits.length === 8) {
+        branches.push(
+          `SELECT o.id FROM customers c INNER JOIN orders o ON o.customer_id = c.id WHERE c.phone_last7 = ? AND c.phone_last9 LIKE ? ESCAPE '#'`,
+        )
+        params.push(digits.slice(-7), `%${escapeLikePattern(digits)}`)
+      } else {
+        branches.push(
+          'SELECT o.id FROM customers c INNER JOIN orders o ON o.customer_id = c.id WHERE c.phone_last7 = ?',
+        )
+        params.push(digits)
+      }
+      branches.push(
+        'SELECT o.id FROM customers c INNER JOIN orders o ON o.customer_id = c.id WHERE c.phone_digits >= ? AND c.phone_digits < ?',
+      )
+      params.push(digits, `${digits}:`)
+    } else {
+      branches.push(
+        `SELECT o.id FROM customers c INNER JOIN orders o ON o.customer_id = c.id WHERE ${sqlPhoneDigits('c.phone')} LIKE ? ESCAPE '#'`,
+      )
+      params.push(likeNeedle)
+    }
+  }
+
+  if (trimmed.includes('@')) {
+    const emailPattern = `%${escapeLikePattern(trimmed)}%`
+    branches.push(`SELECT id FROM orders WHERE customerEmail LIKE ? ESCAPE '#'`)
+    params.push(emailPattern)
+    branches.push(
+      `SELECT o.id FROM customers c INNER JOIN orders o ON o.customer_id = c.id WHERE c.email LIKE ? ESCAPE '#'`,
+    )
+    params.push(emailPattern)
+  }
+}
+
+/**
+ * UNION-подзапрос для CTE matched_ids (возвращает id заказов):
+ * - каждую ветку SQLite выполняет по своему B-tree/covering-индексу (без OR между таблицами);
+ * - поиск по позициям идёт только по items.search_text (или items.type), никогда по тяжёлому items.params.
+ */
+export function buildOrderSearchMatchIdsSubquery(
+  rawQuery: string,
+  options?: OrderSearchSchemaOptions,
+): OrderSearchClause | null {
+  const trimmed = String(rawQuery || '').trim()
+  if (!trimmed) return null
+  if (isIncompletePhoneQuery(trimmed)) return null
+
+  const lookup = parseOrderLookupId(trimmed)
+  if (isExplicitOrderNumberQuery(trimmed) && !lookup) return null
+
+  const digits = digitsOnly(trimmed)
+  const identifier = isIdentifierQuery(trimmed)
+  const branches: string[] = []
+  const params: unknown[] = []
+
+  if (lookup && isExactOrderNumberSearch(trimmed)) {
+    pushLookupBranches(branches, params, lookup)
+    return { sql: branches.join('\nUNION\n'), params }
+  }
+
+  if (identifier) {
+    if (lookup) {
+      pushLookupBranches(branches, params, lookup)
+    }
+    pushIdentifierBranches(branches, params, trimmed, digits, options)
+    if (branches.length === 0) return null
+    return { sql: branches.join('\nUNION\n'), params }
+  }
+
+  const variants = likeCaseVariants(trimmed)
+  const variantPatterns = variants.map((variant) => `%${escapeLikePattern(variant)}%`)
+
+  const orderConds: string[] = []
+  for (const pattern of variantPatterns) {
+    for (const column of ORDERS_TEXT_COLUMNS) {
+      orderConds.push(`${column} LIKE ? ESCAPE '#'`)
+      params.push(pattern)
+    }
+  }
+  branches.push(`SELECT id FROM orders WHERE (${orderConds.join(' OR ')})`)
+
+  const customerConds: string[] = []
+  for (const pattern of variantPatterns) {
+    for (const column of CUSTOMERS_TEXT_COLUMNS) {
+      customerConds.push(`${column} LIKE ? ESCAPE '#'`)
+      params.push(pattern)
+    }
+  }
+  branches.push(
+    `SELECT o.id FROM orders o WHERE o.customer_id IN (SELECT id FROM customers WHERE (${customerConds.join(' OR ')}))`,
+  )
+
+  const itemCol = options?.useItemSearchText ? 'search_text' : 'type'
+  const itemConds: string[] = []
+  for (const pattern of variantPatterns) {
+    itemConds.push(`${itemCol} LIKE ? ESCAPE '#'`)
+    params.push(pattern)
+  }
+  branches.push(`SELECT orderId AS id FROM items WHERE (${itemConds.join(' OR ')})`)
+
+  if (digits.length >= 7) {
+    pushIdentifierBranches(branches, params, trimmed, digits, options)
+  }
+
+  return { sql: branches.join('\nUNION\n'), params }
 }

@@ -42,9 +42,22 @@ function isBinaryFileResponsePath(req: Request): boolean {
   )
 }
 
+function isLightweightOrStreamPath(req: Request): boolean {
+  return (
+    matchesPath(req, /^\/health\/?$/) ||
+    matchesPath(req, /^\/(?:api\/)?orders\/pool-sync\/?$/) ||
+    matchesPath(req, /^\/(?:api\/)?auth\/me\/?$/) ||
+    matchesPath(req, /^\/(?:api\/)?chats\/stream\/?$/)
+  )
+}
+
 export function compressionMiddleware(req: Request, res: Response, next: NextFunction) {
   // Исключаем Swagger UI из сжатия, чтобы избежать проблем с отображением
   if (req.path.startsWith('/api-docs')) {
+    return next()
+  }
+  // Не гоняем zlib/libuv для частых мелких эндпоинтов и SSE-потока
+  if (isLightweightOrStreamPath(req)) {
     return next()
   }
   // Не сжимаем изображения и файлы — PNG/JPEG уже сжаты; gzip + бинарники даёт сбои у HTTP/2/прокси

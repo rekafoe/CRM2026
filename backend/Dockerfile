@@ -16,6 +16,7 @@ RUN npm run build
 FROM node:20-bookworm-slim AS runner
 WORKDIR /usr/src/app
 ENV NODE_ENV=production
+ENV UV_THREADPOOL_SIZE=16
 ENV PUPPETEER_CACHE_DIR=/usr/src/app/.cache/puppeteer
 ENV PUPPETEER_EXECUTABLE_PATH_FILE=/usr/src/app/.chrome-path
 ENV npm_config_fetch_timeout=300000

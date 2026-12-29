@@ -83,6 +83,19 @@ describe('compressionMiddleware', () => {
       res.type('image/jpeg')
       res.send(JPEG)
     })
+    app.get('/health', (_req, res) => {
+      res.json({ status: 'ok' })
+    })
+    app.get('/api/orders/pool-sync', (_req, res) => {
+      res.json({ version: '1', ordersCount: 10 })
+    })
+    app.get('/api/auth/me', (_req, res) => {
+      res.json({ id: 1, name: 'Admin', role: 'admin' })
+    })
+    app.get('/api/chats/stream', (_req, res) => {
+      res.type('text/event-stream')
+      res.send('data: {"ok":true}\n\n')
+    })
 
     await new Promise<void>((resolve) => {
       server = app.listen(0, '127.0.0.1', () => resolve())
@@ -139,6 +152,14 @@ describe('compressionMiddleware', () => {
     expect(res.status).toBe(200)
     expect(res.headers['content-encoding']).toBe('gzip')
     expect(zlib.gunzipSync(res.body).equals(JPEG)).toBe(true)
+  })
+
+  it('не сжимает /health, /api/orders/pool-sync, /api/auth/me и SSE /api/chats/stream', async () => {
+    for (const urlPath of ['/health', '/api/orders/pool-sync', '/api/auth/me', '/api/chats/stream']) {
+      const res = await rawGet(port, urlPath)
+      expect(res.status).toBe(200)
+      expect(res.headers['content-encoding']).toBeUndefined()
+    }
   })
 
   it('без Accept-Encoding отдаёт JSON как есть', async () => {

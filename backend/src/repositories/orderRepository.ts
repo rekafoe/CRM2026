@@ -1,4 +1,4 @@
-import { getDb } from '../config/database'
+import { getDb, getReadDb } from '../config/database'
 import { getTableColumns, hasColumn } from '../utils/tableSchemaCache'
 import { itemRowSelect, mapItemRowToItem, ItemRow } from '../models/mappers/itemMapper'
 import { Item } from '../models/Item'
@@ -11,11 +11,9 @@ import { completedStatusSql } from '../utils/orderStatusCatalog'
 import { getTodayString } from '../utils/date'
 import { contactOnlyAnyDaySql, contactOnlyOnDaySql } from '../modules/orders/orderReportVisibility'
 import {
-  buildOrderQuerySearchClause,
+  buildOrderSearchMatchIdsSubquery,
   clampOrderSearchLimit,
-  escapeLikePattern,
   isExactOrderNumberSearch,
-  isIdentifierQuery,
   orderLookupSortSql,
   parseOrderLookupId,
 } from '../modules/orders/utils/orderSearchQuery'
@@ -144,11 +142,17 @@ export const OrderRepository = {
    * Загружает items для нескольких заказов одним запросом (устранение N+1).
    * Возвращает Map<orderId, Item[]>.
    */
-  async getItemsByOrderIds(orderIds: number[]): Promise<Map<number, Item[]>> {
+  async getItemsByOrderIds(
+    orderIds: number[],
+    options?: { useReadDb?: boolean },
+  ): Promise<Map<number, Item[]>> {
     const map = new Map<number, Item[]>()
     if (orderIds.length === 0) return map
 
-    const db = await getDb()
+    const db =
+      options?.useReadDb && typeof getReadDb === 'function'
+        ? await getReadDb()
+        : await getDb()
     try {
       const selectList = await getItemSelectWithPrinterCol(db)
       const CHUNK_SIZE = 500
@@ -888,10 +892,12 @@ export const OrderRepository = {
       light?: boolean;
     }
   ): Promise<Order[]> {
-    const db = await getDb()
+    const db = typeof getReadDb === 'function' ? await getReadDb() : await getDb()
 
     const whereConditions: string[] = []
-    const params: any[] = []
+    const whereParams: any[] = []
+    let matchedCteSql: string | null = null
+    let matchedCteParams: unknown[] = []
 
     if (!searchParams.all) {
       let hasExecutorUserId = false
@@ -899,7 +905,7 @@ export const OrderRepository = {
         hasExecutorUserId = await hasColumn('items', 'executor_user_id')
       } catch { /* ignore */ }
       const accessParts: string[] = ['o.userId = ?']
-      params.push(userId)
+      whereParams.push(userId)
       accessParts.push(
         `EXISTS (
           SELECT 1 FROM user_order_page_orders uopo
@@ -907,20 +913,20 @@ export const OrderRepository = {
           WHERE uopo.order_id = o.id AND uopo.order_type = 'website' AND uop.user_id = ?
         )`
       )
-      params.push(userId)
+      whereParams.push(userId)
       if (hasExecutorUserId) {
         try {
           const ids = await loadActiveExecutorOrderIds(db, userId)
           if (ids.length > 0) {
             accessParts.push(`o.id IN (${ids.map(() => '?').join(',')})`)
-            params.push(...ids)
+            whereParams.push(...ids)
           }
         } catch { /* ignore */ }
       }
       try {
         if (await hasColumn('orders', 'contact_user_id')) {
           accessParts.push(contactOnlyAnyDaySql())
-          params.push(userId)
+          whereParams.push(userId)
         }
       } catch { /* ignore */ }
       whereConditions.push(`(${accessParts.join(' OR ')})`)
@@ -945,19 +951,20 @@ export const OrderRepository = {
         whereConditions.push(
           `(o.fulfillment_department_id = ? OR (o.fulfillment_department_id IS NULL AND o.userId IN (SELECT id FROM users WHERE department_id = ?)))`
         )
-        params.push(searchParams.department_id, searchParams.department_id)
+        whereParams.push(searchParams.department_id, searchParams.department_id)
       } else if (hasFulfillment) {
         whereConditions.push(`o.fulfillment_department_id = ?`)
-        params.push(searchParams.department_id)
+        whereParams.push(searchParams.department_id)
       }
     }
 
     if (rawQuery) {
-      const [orderCols, customerCols] = await Promise.all([
+      const [orderCols, customerCols, itemCols] = await Promise.all([
         getTableColumns('orders').catch(() => new Set<string>()),
         getTableColumns('customers').catch(() => new Set<string>()),
+        getTableColumns('items').catch(() => new Set<string>()),
       ])
-      const clause = buildOrderQuerySearchClause(rawQuery, {
+      const matchClause = buildOrderSearchMatchIdsSubquery(rawQuery, {
         useNormalizedOrderPhone:
           orderCols.has('customer_phone_digits') &&
           orderCols.has('customer_phone_last9') &&
@@ -967,48 +974,41 @@ export const OrderRepository = {
           customerCols.has('phone_last9') &&
           customerCols.has('phone_last7'),
         useNormalizedTaxId: customerCols.has('tax_id_digits'),
+        useItemSearchText: itemCols.has('search_text'),
       })
-      if (!clause) {
+      if (!matchClause) {
         // Fail closed: неполный префикс (например «ORD-», «site-ord-», «#») или недописанный телефон («+375 29»)
-        // не должен превращаться в WHERE 1=1 или full scan по 52 LIKE + items.params.
+        // не должен превращаться в WHERE 1=1 или full scan.
         return []
       }
-      if (!isIdentifierQuery(rawQuery) && !exactOrderSearch) {
-        const itemPattern = `%${escapeLikePattern(rawQuery)}%`
-        clause.sql = `(${clause.sql} OR EXISTS (
-          SELECT 1 FROM items i
-          WHERE i.orderId = o.id
-          AND (i.type LIKE ? ESCAPE '#' OR i.params LIKE ? ESCAPE '#')
-        ))`
-        clause.params.push(itemPattern, itemPattern)
-      }
-      whereConditions.push(clause.sql)
-      params.push(...clause.params)
+      matchedCteSql = matchClause.sql
+      matchedCteParams = matchClause.params
+      whereConditions.push('o.id IN (SELECT id FROM matched_ids)')
     }
 
     if (searchParams.status !== undefined) {
       whereConditions.push('o.status = ?')
-      params.push(searchParams.status)
+      whereParams.push(searchParams.status)
     }
     if (searchParams.dateFrom) {
       whereConditions.push('DATE(o.created_at) >= ?')
-      params.push(searchParams.dateFrom)
+      whereParams.push(searchParams.dateFrom)
     }
     if (searchParams.dateTo) {
       whereConditions.push('DATE(o.created_at) <= ?')
-      params.push(searchParams.dateTo)
+      whereParams.push(searchParams.dateTo)
     }
     if (searchParams.customerName) {
       whereConditions.push('o.customerName LIKE ?')
-      params.push(`%${searchParams.customerName}%`)
+      whereParams.push(`%${searchParams.customerName}%`)
     }
     if (searchParams.customerPhone) {
       whereConditions.push('o.customerPhone LIKE ?')
-      params.push(`%${searchParams.customerPhone}%`)
+      whereParams.push(`%${searchParams.customerPhone}%`)
     }
     if (searchParams.customerEmail) {
       whereConditions.push('o.customerEmail LIKE ?')
-      params.push(`%${searchParams.customerEmail}%`)
+      whereParams.push(`%${searchParams.customerEmail}%`)
     }
     if (searchParams.hasPrepayment !== undefined) {
       if (searchParams.hasPrepayment) {
@@ -1019,7 +1019,7 @@ export const OrderRepository = {
     }
     if (searchParams.paymentMethod) {
       whereConditions.push('o.paymentMethod = ?')
-      params.push(searchParams.paymentMethod)
+      whereParams.push(searchParams.paymentMethod)
     }
 
     const whereClause = whereConditions.length > 0 ? whereConditions.join(' AND ') : '1=1'
@@ -1031,7 +1031,6 @@ export const OrderRepository = {
         : 0
     const hasPagination = searchLimit !== undefined || searchParams.offset !== undefined
     const applyListLimit = hasPagination
-    const customerJoin = 'LEFT JOIN customers c ON c.id = o.customer_id'
     const createdAtOrder = (alias: string) =>
       alias ? `COALESCE(${alias}.created_at, ${alias}.createdAt) DESC` : 'COALESCE(created_at, createdAt) DESC'
     const sortFor = (alias: string) => {
@@ -1044,77 +1043,93 @@ export const OrderRepository = {
     const plainSort = sortFor('')
 
     let query = ''
+    const finalParams: unknown[] = []
     if (!hasAmountFilter && hasPagination) {
       // Быстрый путь для UI-списка:
-      // 1) выбираем только текущую страницу заказов
-      // 2) считаем суммы только по orderId этой страницы (без full scan по items)
-      query = `
-        WITH paged_orders AS (
+      // 1) при поиске сначала собираем matched_ids через UNION по индексам
+      // 2) выбираем только текущую страницу заказов
+      // 3) считаем суммы только по orderId этой страницы (без full scan по items)
+      const cteParts: string[] = []
+      if (matchedCteSql) {
+        cteParts.push(`matched_ids AS (\n${matchedCteSql}\n)`)
+        finalParams.push(...matchedCteParams)
+      }
+      cteParts.push(`paged_orders AS (
           SELECT o.*
           FROM orders o
-          ${customerJoin}
           WHERE ${whereClause}
           ORDER BY ${innerSort.sql}
           ${applyListLimit ? 'LIMIT ? OFFSET ?' : ''}
-        ),
-        order_totals AS (
+        )`)
+      finalParams.push(...whereParams)
+      finalParams.push(...innerSort.params)
+      if (applyListLimit) {
+        finalParams.push(searchLimit ?? 500, searchOffset)
+      }
+      cteParts.push(`order_totals AS (
           SELECT i.orderId, SUM(i.price * i.quantity) as totalAmount
           FROM items i
           WHERE i.orderId IN (SELECT id FROM paged_orders)
           GROUP BY i.orderId
-        )
+        )`)
+      query = `
+        WITH ${cteParts.join(',\n')}
         SELECT p.*, COALESCE(t.totalAmount, 0) as totalAmount
         FROM paged_orders p
         LEFT JOIN order_totals t ON t.orderId = p.id
         ORDER BY ${outerSort.sql}
       `
-      params.push(...innerSort.params)
-      if (applyListLimit) {
-        params.push(searchLimit ?? 500, searchOffset)
-      }
-      params.push(...outerSort.params)
+      finalParams.push(...outerSort.params)
     } else {
       // Общий путь: один запрос с агрегацией totalAmount.
-      query = `
+      const withPrefix = matchedCteSql
+        ? `WITH matched_ids AS (\n${matchedCteSql}\n)\n`
+        : ''
+      if (matchedCteSql) {
+        finalParams.push(...matchedCteParams)
+      }
+      const innerQuery = `
         SELECT
           o.*,
           COALESCE(agg.totalAmount, 0) as totalAmount
         FROM orders o
-        ${customerJoin}
         LEFT JOIN (
           ${SQL_ITEMS_SUBTOTAL_BY_ORDER}
         ) agg ON agg.orderId = o.id
         WHERE ${whereClause}
       `
+      finalParams.push(...whereParams)
 
       if (hasAmountFilter) {
         query = `
-          SELECT * FROM (${query}) filtered_orders
+          ${withPrefix}SELECT * FROM (${innerQuery}) filtered_orders
           WHERE 1=1
         `
         if (searchParams.minAmount !== undefined) {
           query += ' AND totalAmount >= ?'
-          params.push(searchParams.minAmount)
+          finalParams.push(searchParams.minAmount)
         }
         if (searchParams.maxAmount !== undefined) {
           query += ' AND totalAmount <= ?'
-          params.push(searchParams.maxAmount)
+          finalParams.push(searchParams.maxAmount)
         }
+      } else {
+        query = `${withPrefix}${innerQuery}`
       }
 
       query += ` ORDER BY ${plainSort.sql}`
-      params.push(...plainSort.params)
+      finalParams.push(...plainSort.params)
       if (applyListLimit && searchLimit) {
         query += ' LIMIT ?'
-        params.push(searchLimit)
+        finalParams.push(searchLimit)
       }
       if (applyListLimit && searchParams.offset) {
         query += ' OFFSET ?'
-        params.push(searchOffset)
+        finalParams.push(searchOffset)
       }
     }
 
-    const orders = await db.all<any>(query, ...params)
+    const orders = await db.all<any>(query, ...finalParams)
     return OrderRepository.mapPaymentChannelForInternal(orders).map((row) =>
       attachDeliveryFromRow(row)
     ) as unknown as Order[]

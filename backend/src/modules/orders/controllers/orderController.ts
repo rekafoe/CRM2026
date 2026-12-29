@@ -60,6 +60,8 @@ function isEditorDraftOrderError(error: any): boolean {
   return message.includes('Editor draft') || message.includes('Draft ')
 }
 
+const latestSearchSeqByUser = new Map<number, number>()
+
 export class OrderController {
   static async getAllOrders(req: Request, res: Response) {
     try {
@@ -986,6 +988,18 @@ export class OrderController {
         res.status(401).json({ message: 'Unauthorized' })
         return 
       }
+
+      let aborted = false
+      res.on('close', () => {
+        if (!res.writableEnded) aborted = true
+      })
+
+      if (latestSearchSeqByUser.size > 1000) {
+        latestSearchSeqByUser.clear()
+      }
+      const seq = (latestSearchSeqByUser.get(authUser.id) || 0) + 1
+      latestSearchSeqByUser.set(authUser.id, seq)
+      const startedAt = Date.now()
       
       const q = req.query as Record<string, string | undefined>
       const departmentId = q.department_id != null ? parseInt(q.department_id, 10) : undefined
@@ -999,7 +1013,21 @@ export class OrderController {
         limit: Number.isFinite(limit) ? limit : undefined,
         offset: Number.isFinite(offset) ? offset : undefined,
       }
-      const orders = await OrderService.searchOrders(authUser.id, searchParams)
+      const orders = await OrderService.searchOrders(authUser.id, searchParams, {
+        shouldCancel: () =>
+          aborted || res.writableEnded || latestSearchSeqByUser.get(authUser.id) !== seq,
+      })
+      if (aborted || res.writableEnded) return
+      const durationMs = Date.now() - startedAt
+      if (durationMs > 1000) {
+        logger.warn('Slow order search', {
+          durationMs,
+          queryLength: (q.query || '').trim().length,
+          all: searchParams.all,
+          limit: searchParams.limit,
+          count: orders.length,
+        })
+      }
       res.json(orders)
     } catch (error: any) {
       logger.error('Error searching orders', error)

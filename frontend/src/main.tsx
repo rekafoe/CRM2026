@@ -106,13 +106,66 @@ function RequireAdmin({ children }: { children: JSX.Element }) {
 function OrderPoolPageWrapper() {
   const [user, setUser] = React.useState<{ id: number; name: string; role: string } | null>(null);
   const [loading, setLoading] = React.useState(true);
+  const [error, setError] = React.useState<string | null>(null);
+  const [isUnauthorized, setIsUnauthorized] = React.useState(false);
+  const retryTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = React.useRef(true);
+
+  const loadUser = React.useCallback((attempt = 0) => {
+    if (retryTimerRef.current) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+    setLoading(true);
+    setError(null);
+    setIsUnauthorized(false);
+
+    getCurrentUser()
+      .then((r) => {
+        if (!mountedRef.current) return;
+        setUser(r.data);
+        setLoading(false);
+      })
+      .catch((err: unknown) => {
+        if (!mountedRef.current) return;
+        const status = (err as { status?: number })?.status;
+        const message =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Не удалось связаться с сервером';
+        if (status === 401) {
+          setUser(null);
+          setIsUnauthorized(true);
+          setError(message);
+          setLoading(false);
+          return;
+        }
+        if (attempt < 1) {
+          retryTimerRef.current = setTimeout(() => {
+            retryTimerRef.current = null;
+            if (mountedRef.current) {
+              loadUser(attempt + 1);
+            }
+          }, 1200);
+          return;
+        }
+        setUser(null);
+        setError(message);
+        setLoading(false);
+      });
+  }, []);
 
   React.useEffect(() => {
-    getCurrentUser()
-      .then(r => setUser(r.data))
-      .catch(() => setUser(null))
-      .finally(() => setLoading(false));
-  }, []);
+    mountedRef.current = true;
+    loadUser(0);
+    return () => {
+      mountedRef.current = false;
+      if (retryTimerRef.current) {
+        clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = null;
+      }
+    };
+  }, [loadUser]);
 
   if (loading) {
     return (
@@ -121,7 +174,41 @@ function OrderPoolPageWrapper() {
       </div>
     );
   }
-  if (!user) return <div className="error-message">Ошибка загрузки пользователя</div>;
+  if (!user) {
+    return (
+      <div
+        className="error-message"
+        style={{
+          maxWidth: 460,
+          margin: '64px auto',
+          padding: 24,
+          textAlign: 'center',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 12,
+        }}
+      >
+        <div style={{ fontWeight: 700, fontSize: 16 }}>Ошибка загрузки пользователя</div>
+        {error ? <div style={{ fontSize: 13, opacity: 0.85 }}>{error}</div> : null}
+        <div style={{ display: 'flex', gap: 8, justifyContent: 'center', marginTop: 4 }}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => loadUser(0)}
+          >
+            Повторить
+          </button>
+          <a
+            href={isUnauthorized ? '/login' : '/'}
+            className="btn"
+            style={{ textDecoration: 'none' }}
+          >
+            {isUnauthorized ? 'Войти снова' : 'На главную'}
+          </a>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <React.Suspense fallback={<div className="order-pool-page order-pool-page--loading"><PoolLoader label="Загружаем пул заказов" /></div>}>
