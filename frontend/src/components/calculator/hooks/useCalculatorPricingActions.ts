@@ -11,6 +11,7 @@ import {
   type UvPrintState,
 } from '../utils/uvPrintConfig';
 import { blockIsUnprinted, isReadyLid } from '../../../utils/boundProductPreset';
+import { resolveCustomTrimAnchorSizeId } from '../utils/simplifiedConfig';
 
 interface BuildSummaryOptions {
   isCustomFormat: boolean;
@@ -479,7 +480,26 @@ export function useCalculatorPricingActions({
                 printColorMode: resolvedPrintColor,
               }),
           //  Для упрощённых продуктов передаем size_id, material_id и base_material_id
-          ...(specs.size_id ? { size_id: specs.size_id } : {}),
+          // При allow_custom_trim и произвольном формате используем единый якорь тарифов,
+          // чтобы цена не зависела от ранее выбранного каталожного размера.
+          ...((): Record<string, unknown> => {
+            const simp = backendProductSchema?.template?.simplified as
+              | { allow_custom_trim?: boolean; custom_trim_pricing_size_id?: number | string }
+              | undefined;
+            if (!uvFlatbed && simp?.allow_custom_trim === true && isCustomFormat && trimSize) {
+              const anchorId = resolveCustomTrimAnchorSizeId(effectiveSizes, simp) ?? specs.size_id;
+              return anchorId != null
+                ? { size_id: anchorId, pricing_size_id: anchorId }
+                : {};
+            }
+            if (uvFlatbed && trimSize && specs.size_id != null) {
+              return {
+                size_id: specs.size_id,
+                pricing_size_id: specs.size_id,
+              };
+            }
+            return specs.size_id ? { size_id: specs.size_id } : {};
+          })(),
           ...(specs.material_id ? { material_id: specs.material_id } : {}),
           ...(specs.cover_material_id ? { cover_material_id: specs.cover_material_id } : {}),
           ...(specs.base_material_id ? { base_material_id: specs.base_material_id } : {}),
@@ -491,17 +511,6 @@ export function useCalculatorPricingActions({
           ...(specs.selectedOperations && Array.isArray(specs.selectedOperations) && specs.selectedOperations.length > 0
             ? { selectedOperations: specs.selectedOperations }
             : {}),
-          // Для allow_custom_trim: якорь тарифов при кастомном trim (оба поля читает бэкенд)
-          ...((): Record<string, unknown> => {
-            const simp = backendProductSchema?.template?.simplified as { allow_custom_trim?: boolean } | undefined;
-            if (uvFlatbed && trimSize && specs.size_id != null) {
-              return { pricing_size_id: specs.size_id };
-            }
-            if (simp?.allow_custom_trim === true && isCustomFormat && trimSize && specs.size_id != null) {
-              return { pricing_size_id: specs.size_id };
-            }
-            return {};
-          })(),
           ...((): { bleed_mm?: number } => {
             const simp = backendProductSchema?.template?.simplified as
               | { default_bleed_mm?: number; prepress?: { bleedMm?: number } }

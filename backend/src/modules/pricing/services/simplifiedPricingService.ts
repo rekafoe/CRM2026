@@ -757,10 +757,25 @@ export class SimplifiedPricingService {
     let selectedSize: SimplifiedSizeConfig | null = null;
 
     if (allowCustomTrim && trimInput) {
+      const configuredAnchorId = simplifiedConfig.custom_trim_pricing_size_id;
+      const configuredAnchorExists =
+        configuredAnchorId != null &&
+        String(configuredAnchorId).trim() !== '' &&
+        sizesToUse.some((s) => String(s.id) === String(configuredAnchorId));
+      const requestedSize =
+        normalizedConfig.size_id != null
+          ? sizesToUse.find((s) => String(s.id) === String(normalizedConfig.size_id)) || null
+          : null;
+      const trimDiffersFromRequestedSize =
+        requestedSize != null &&
+        (Math.abs(trimInput.width - Number(requestedSize.width_mm)) > 1 ||
+          Math.abs(trimInput.height - Number(requestedSize.height_mm)) > 1);
       const anchorId =
         (normalizedConfig as any).pricing_size_id ??
-        normalizedConfig.size_id ??
-        simplifiedConfig.custom_trim_pricing_size_id;
+        (configuredAnchorExists && (normalizedConfig.size_id == null || trimDiffersFromRequestedSize)
+          ? configuredAnchorId
+          : normalizedConfig.size_id) ??
+        configuredAnchorId;
       if (anchorId == null || anchorId === '') {
         const err: any = new Error(
           'При allow_custom_trim укажите pricing_size_id или size_id (якорь тарифов) и trim_size.'

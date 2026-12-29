@@ -348,3 +348,23 @@ export function templateQuantityScopeForOperation(
   const scope = row?.quantity_scope;
   return scope === 'run' || scope === 'item' ? scope : undefined;
 }
+
+/**
+ * Единый якорь тарифов для произвольного размера (allow_custom_trim):
+ * сначала custom_trim_pricing_size_id из шаблона (если найден в списке размеров),
+ * иначе первый размер в списке — чтобы цена не зависела от ранее выбранной кнопки размера.
+ */
+export function resolveCustomTrimAnchorSizeId(
+  sizes: Array<{ id?: number | string }> | null | undefined,
+  simplifiedConfig?: { custom_trim_pricing_size_id?: number | string } | null
+): number | string | undefined {
+  const list = Array.isArray(sizes) ? sizes : [];
+  if (list.length === 0) return undefined;
+  const configuredId = simplifiedConfig?.custom_trim_pricing_size_id;
+  if (configuredId != null && String(configuredId).trim() !== '') {
+    const matched = list.find((s) => String(s?.id) === String(configuredId));
+    if (matched?.id != null) return matched.id;
+  }
+  return list[0]?.id;
+}
+
