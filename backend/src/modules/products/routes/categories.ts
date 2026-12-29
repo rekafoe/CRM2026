@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { getDb } from '../../../db';
+import { getDb, getReadDb } from '../../../db';
 import { logger } from '../../../utils/logger';
 import { getCachedData, invalidateCacheByPattern } from '../../../utils/dataCache';
 import { hasColumn } from '../../../utils/tableSchemaCache';
@@ -12,6 +12,8 @@ import {
 import { loadSiteCategoryCatalog } from '../services/siteCategoryCatalogService';
 
 const router = Router();
+const SITE_CATEGORY_CATALOG_CACHE_PREFIX = 'site_category_catalog:';
+const SITE_CATEGORY_CATALOG_NOT_FOUND = Symbol('SITE_CATEGORY_CATALOG_NOT_FOUND');
 
 /**
  * @swagger
@@ -39,7 +41,7 @@ const router = Router();
 router.get('/', async (req, res) => {
   try {
     logger.debug('Fetching product categories');
-    const db = await getDb();
+    const db = typeof getReadDb === 'function' ? await getReadDb() : await getDb();
     const { activeOnly, withMinPrice } = req.query;
     const wantMinPrice = withMinPrice === '1';
     const cacheKey = `product_categories_${activeOnly === 'true' ? 'active' : 'all'}${wantMinPrice ? '_mp' : ''}`;
@@ -115,14 +117,26 @@ router.get('/by-route-key/:routeKey/catalog', async (req, res) => {
       res.status(400).json({ error: 'Не указан ключ категории' });
       return;
     }
-    const db = await getDb();
-    const catalog = await loadSiteCategoryCatalog(db, routeKey, req.query.withMinPrice === '1');
-    if (!catalog) {
+    const wantMinPrice = req.query.withMinPrice === '1';
+    const cacheKey = `${SITE_CATEGORY_CATALOG_CACHE_PREFIX}${routeKey}:${wantMinPrice ? 'mp' : 'plain'}`;
+    const catalog = await getCachedData(
+      cacheKey,
+      async () => {
+        const db = typeof getReadDb === 'function' ? await getReadDb() : await getDb();
+        const loaded = await loadSiteCategoryCatalog(db, routeKey, wantMinPrice);
+        if (!loaded) {
+          throw SITE_CATEGORY_CATALOG_NOT_FOUND;
+        }
+        return loaded;
+      },
+      60_000,
+    );
+    res.json(catalog);
+  } catch (error) {
+    if (error === SITE_CATEGORY_CATALOG_NOT_FOUND) {
       res.status(404).json({ error: 'Категория не найдена или выключена' });
       return;
     }
-    res.json(catalog);
-  } catch (error) {
     logger.error('Error fetching site category catalog', { error });
     res.status(500).json({ error: 'Failed to fetch site category catalog' });
   }
@@ -182,6 +196,7 @@ router.post('/', async (req, res) => {
     );
 
     invalidateCacheByPattern('product_categories');
+    invalidateCacheByPattern('site_category_catalog:');
     res.json({
       id: result.lastID,
       name,
@@ -308,6 +323,7 @@ router.put('/:id', async (req, res) => {
     );
 
     invalidateCacheByPattern('product_categories');
+    invalidateCacheByPattern('site_category_catalog:');
     res.json({ success: true });
   } catch (error: any) {
     logger.error('Error updating product category', error);

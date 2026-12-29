@@ -1,10 +1,18 @@
-import { getDb } from '../config/database'
+import { getDb, getReadDb } from '../config/database'
+import { getCachedData, invalidateCacheByPattern } from '../utils/dataCache'
 import { resolveTemplateCategory } from './designTemplateCategoryResolve'
 import { enrichSpecWithRequiredFonts } from './designFontService'
 import {
   allocateNextDesignCode,
   isValidDesignCode,
 } from './designCodeService'
+
+const PUBLIC_DESIGN_TEMPLATES_CACHE_PREFIX = 'design_templates_public:'
+const PUBLIC_DESIGN_TEMPLATES_CACHE_TTL_MS = 60_000
+
+export function invalidatePublicDesignTemplatesCache(): void {
+  invalidateCacheByPattern(PUBLIC_DESIGN_TEMPLATES_CACHE_PREFIX)
+}
 
 export interface DesignTemplateRow {
   id: number
@@ -80,6 +88,24 @@ const PUBLIC_TEMPLATE_COLUMNS = `
   dt.is_active, dt.sort_order, dt.usage_fee, dt.created_at, dt.updated_at
 `.trim()
 
+const PUBLIC_TEMPLATE_LIGHT_COLUMNS = `
+  dt.id, dt.design_code, dt.name, dt.description, dt.category_id,
+  COALESCE(c.name, dt.category) AS category,
+  dt.preview_url, dt.site_preview_url,
+  dt.is_active, dt.sort_order, dt.usage_fee, dt.created_at, dt.updated_at,
+  CASE WHEN dt.spec IS NOT NULL AND json_valid(dt.spec) THEN json_extract(dt.spec, '$.productId') ELSE NULL END AS spec_product_id,
+  CASE WHEN dt.spec IS NOT NULL AND json_valid(dt.spec) THEN json_extract(dt.spec, '$.typeId') ELSE NULL END AS spec_type_id,
+  CASE WHEN dt.spec IS NOT NULL AND json_valid(dt.spec) THEN json_extract(dt.spec, '$.sizeId') ELSE NULL END AS spec_size_id,
+  CASE WHEN dt.spec IS NOT NULL AND json_valid(dt.spec) THEN json_extract(dt.spec, '$.width_mm') ELSE NULL END AS spec_width_mm,
+  CASE WHEN dt.spec IS NOT NULL AND json_valid(dt.spec) THEN json_extract(dt.spec, '$.height_mm') ELSE NULL END AS spec_height_mm,
+  CASE WHEN dt.spec IS NOT NULL AND json_valid(dt.spec) AND json_type(dt.spec, '$.designState.pages') = 'array' THEN json_array_length(dt.spec, '$.designState.pages') ELSE 0 END AS spec_ds_pages_len,
+  CASE WHEN dt.spec IS NOT NULL AND json_valid(dt.spec) THEN json_extract(dt.spec, '$.designState.pageCount') ELSE NULL END AS spec_ds_page_count,
+  CASE WHEN dt.spec IS NOT NULL AND json_valid(dt.spec) THEN json_extract(dt.spec, '$.page_count') ELSE NULL END AS spec_page_count,
+  CASE WHEN dt.spec IS NOT NULL AND json_valid(dt.spec) AND json_type(dt.spec, '$.import') = 'object' THEN 1 ELSE 0 END AS spec_has_import,
+  CASE WHEN dt.spec IS NOT NULL AND json_valid(dt.spec) THEN json_extract(dt.spec, '$.import.status') ELSE NULL END AS spec_import_status,
+  CASE WHEN dt.spec IS NOT NULL AND json_valid(dt.spec) AND json_type(dt.spec, '$.import.warnings') = 'array' THEN json_extract(dt.spec, '$.import.warnings') ELSE NULL END AS spec_import_warnings
+`.trim()
+
 const PUBLIC_TEMPLATE_JOIN = 'design_templates dt LEFT JOIN design_template_categories c ON c.id = dt.category_id'
 
 /** product_subtype_designs + шаблон + категория (нельзя JOIN PUBLIC_TEMPLATE_JOIN — там уже есть LEFT JOIN). */
@@ -139,11 +165,40 @@ async function enrichPublicTemplateSpec(spec: string | null): Promise<string | n
 
 type DesignTemplateRowWithLinkedSize = DesignTemplateRow & {
   linked_size_id?: string | null
+  spec_product_id?: unknown
+  spec_type_id?: unknown
+  spec_size_id?: unknown
+  spec_width_mm?: unknown
+  spec_height_mm?: unknown
+  spec_ds_pages_len?: unknown
+  spec_ds_page_count?: unknown
+  spec_page_count?: unknown
+  spec_has_import?: number | null
+  spec_import_status?: unknown
+  spec_import_warnings?: unknown
+}
+
+function hasExtractedSpecFields(row: DesignTemplateRowWithLinkedSize): boolean {
+  return (
+    'spec_product_id' in row ||
+    'spec_type_id' in row ||
+    'spec_size_id' in row ||
+    'spec_width_mm' in row ||
+    'spec_height_mm' in row ||
+    'spec_ds_pages_len' in row ||
+    'spec_ds_page_count' in row ||
+    'spec_page_count' in row ||
+    'spec_has_import' in row
+  )
 }
 
 function extractRowSizeId(row: DesignTemplateRowWithLinkedSize): string {
   const fromLink = row.linked_size_id != null ? String(row.linked_size_id).trim() : ''
   if (fromLink) return fromLink
+  if (row.spec_size_id != null) {
+    const fromExtracted = String(row.spec_size_id).trim()
+    if (fromExtracted) return fromExtracted
+  }
   if (!row.spec) return ''
   try {
     const parsed = JSON.parse(row.spec) as Record<string, unknown>
@@ -151,6 +206,54 @@ function extractRowSizeId(row: DesignTemplateRowWithLinkedSize): string {
   } catch {
     return ''
   }
+}
+
+/**
+ * Лёгкий spec для сетки каталога из уже извлечённых SQLite JSON1 полей.
+ */
+function buildPublicListSpecFromExtracted(
+  row: DesignTemplateRowWithLinkedSize,
+  fallbackSizeId?: string,
+): string | null {
+  const light: Record<string, unknown> = {}
+  if (row.spec_product_id != null) light.productId = row.spec_product_id
+  if (row.spec_type_id != null) light.typeId = row.spec_type_id
+  if (row.spec_size_id != null) light.sizeId = row.spec_size_id
+  if (row.spec_width_mm != null) light.width_mm = row.spec_width_mm
+  if (row.spec_height_mm != null) light.height_mm = row.spec_height_mm
+
+  if (light.sizeId == null && fallbackSizeId) {
+    light.sizeId = fallbackSizeId
+  }
+
+  const pageCount = Math.max(
+    Math.floor(Number(row.spec_ds_pages_len)) || 0,
+    Math.floor(Number(row.spec_ds_page_count)) || 0,
+    Math.floor(Number(row.spec_page_count)) || 0,
+  )
+  if (pageCount > 0) light.page_count = pageCount
+
+  if (Number(row.spec_has_import) === 1) {
+    const imp: Record<string, unknown> = {}
+    if (row.spec_import_status != null) {
+      imp.status = row.spec_import_status
+    }
+    if (typeof row.spec_import_warnings === 'string') {
+      try {
+        const parsedWarnings = JSON.parse(row.spec_import_warnings) as unknown
+        if (Array.isArray(parsedWarnings)) {
+          imp.warnings = parsedWarnings.slice(0, 5)
+        }
+      } catch {
+        // ignore invalid warnings JSON
+      }
+    } else if (Array.isArray(row.spec_import_warnings)) {
+      imp.warnings = row.spec_import_warnings.slice(0, 5)
+    }
+    light.import = imp
+  }
+
+  return Object.keys(light).length > 0 ? JSON.stringify(light) : null
 }
 
 /**
@@ -203,11 +306,28 @@ async function enrichPublicTemplateRow(row: DesignTemplateRow): Promise<DesignTe
 
 function mapPublicListRow(row: DesignTemplateRowWithLinkedSize): DesignTemplateRow {
   const fallbackSizeId = extractRowSizeId(row)
-  const { linked_size_id: _linkedSizeId, ...withoutLinked } = row
+  const useExtracted = hasExtractedSpecFields(row)
+  const {
+    linked_size_id: _linkedSizeId,
+    spec_product_id: _specProductId,
+    spec_type_id: _specTypeId,
+    spec_size_id: _specSizeId,
+    spec_width_mm: _specWidthMm,
+    spec_height_mm: _specHeightMm,
+    spec_ds_pages_len: _specDsPagesLen,
+    spec_ds_page_count: _specDsPageCount,
+    spec_page_count: _specPageCount,
+    spec_has_import: _specHasImport,
+    spec_import_status: _specImportStatus,
+    spec_import_warnings: _specImportWarnings,
+    ...withoutLinked
+  } = row
   const stripped = stripAuthorRoyaltyFields(withoutLinked)
   return {
     ...stripped,
-    spec: toPublicListSpec(stripped.spec, fallbackSizeId || undefined),
+    spec: useExtracted
+      ? buildPublicListSpecFromExtracted(row, fallbackSizeId || undefined)
+      : toPublicListSpec(stripped.spec, fallbackSizeId || undefined),
   }
 }
 
@@ -450,34 +570,64 @@ async function syncFamilySitePreviewUrl(
  * Размазать site_preview_url по семьям, где оно есть хотя бы у одного варианта.
  * Нужно для уже существующих данных до введения общей превью.
  */
-let familySitePreviewBackfillDone = false
+let familySitePreviewBackfillPromise: Promise<void> | null = null
 async function ensureFamilySitePreviewBackfill(): Promise<void> {
-  if (familySitePreviewBackfillDone) return
-  familySitePreviewBackfillDone = true
-  const db = await getDb()
-  const donors = await db.all(
-    `SELECT design_code, site_preview_url
-     FROM design_templates
-     WHERE design_code IS NOT NULL
-       AND TRIM(design_code) != ''
-       AND site_preview_url IS NOT NULL
-       AND TRIM(site_preview_url) != ''
-     GROUP BY design_code
-     HAVING COUNT(*) >= 1`,
-  ) as Array<{ design_code: string; site_preview_url: string }>
+  if (!familySitePreviewBackfillPromise) {
+    familySitePreviewBackfillPromise = (async () => {
+      const readDb = typeof getReadDb === 'function' ? await getReadDb() : await getDb()
+      const needsBackfill = await readDb.get(
+        `SELECT 1
+         FROM design_templates dt
+         WHERE (dt.site_preview_url IS NULL OR TRIM(dt.site_preview_url) = '')
+           AND dt.design_code IS NOT NULL
+           AND TRIM(dt.design_code) != ''
+           AND EXISTS (
+             SELECT 1
+             FROM design_templates d2
+             WHERE d2.design_code = dt.design_code
+               AND d2.site_preview_url IS NOT NULL
+               AND TRIM(d2.site_preview_url) != ''
+           )
+         LIMIT 1`,
+      )
+      if (!needsBackfill) return
 
-  for (const donor of donors) {
-    const code = String(donor.design_code ?? '').trim()
-    const url = String(donor.site_preview_url ?? '').trim()
-    if (!isValidDesignCode(code) || !url) continue
-    await db.run(
-      `UPDATE design_templates SET
-        site_preview_url = ?, updated_at = datetime('now')
-       WHERE design_code = ?
-         AND (site_preview_url IS NULL OR TRIM(site_preview_url) = '')`,
-      [url, code],
-    )
+      const db = await getDb()
+      await db.exec('BEGIN IMMEDIATE')
+      try {
+        await db.run(
+          `UPDATE design_templates
+           SET site_preview_url = (
+                 SELECT d2.site_preview_url
+                 FROM design_templates d2
+                 WHERE d2.design_code = design_templates.design_code
+                   AND d2.site_preview_url IS NOT NULL
+                   AND TRIM(d2.site_preview_url) != ''
+                 LIMIT 1
+               ),
+               updated_at = datetime('now')
+           WHERE (site_preview_url IS NULL OR TRIM(site_preview_url) = '')
+             AND design_code IS NOT NULL
+             AND TRIM(design_code) != ''
+             AND EXISTS (
+               SELECT 1
+               FROM design_templates d2
+               WHERE d2.design_code = design_templates.design_code
+                 AND d2.site_preview_url IS NOT NULL
+                 AND TRIM(d2.site_preview_url) != ''
+             )`,
+        )
+        await db.exec('COMMIT')
+      } catch (err) {
+        try { await db.exec('ROLLBACK') } catch { /* already rolled back */ }
+        throw err
+      }
+    })().catch((err) => {
+      familySitePreviewBackfillPromise = null
+      throw err
+    })
   }
+  return familySitePreviewBackfillPromise
 }
 
 export async function getAllDesignTemplates(): Promise<DesignTemplateListRow[]> {
@@ -539,7 +689,7 @@ export async function getDesignTemplate(id: number): Promise<DesignTemplateListR
 }
 
 export async function getPublicDesignTemplate(id: number): Promise<DesignTemplateRow | null> {
-  const db = await getDb()
+  const db = typeof getReadDb === 'function' ? await getReadDb() : await getDb()
   const row = await db.get(
     `SELECT ${PUBLIC_TEMPLATE_COLUMNS}
      FROM ${PUBLIC_TEMPLATE_JOIN}
@@ -554,74 +704,79 @@ export async function getPublicDesignTemplates(params: {
   typeId?: number
   sizeId?: string
 }): Promise<DesignTemplateRow[]> {
-  await ensureFamilySitePreviewBackfill()
-  const db = await getDb()
-  let rows: DesignTemplateRowWithLinkedSize[]
-  if (params.productId && params.productId > 0) {
-    const hasTypeFilter = params.typeId != null && Number.isFinite(params.typeId) && params.typeId > 0
-    const sizeId = params.sizeId != null ? String(params.sizeId).trim() : ''
-    const typeClause = hasTypeFilter ? 'AND psd.type_id = ?' : ''
-    const baseArgs = hasTypeFilter ? [params.productId, params.typeId] : [params.productId]
+  const normalizedSizeId = params.sizeId != null ? String(params.sizeId).trim() : ''
+  const cacheKey = `${PUBLIC_DESIGN_TEMPLATES_CACHE_PREFIX}${params.productId ?? 'all'}:${params.typeId ?? 'all'}:${normalizedSizeId || 'all'}`
 
-    if (sizeId) {
-      rows = await db.all(
-        `SELECT ${PUBLIC_TEMPLATE_COLUMNS}, psd.size_id AS linked_size_id
-         FROM ${PUBLIC_TEMPLATE_FROM_SUBTYPE_LINK}
-         WHERE psd.product_id = ? ${typeClause} AND psd.size_id = ? AND dt.is_active = 1
-         ORDER BY psd.sort_order ASC, dt.sort_order ASC, dt.name ASC`,
-        [...baseArgs, sizeId],
-      ) as DesignTemplateRowWithLinkedSize[]
-      const legacy = await db.all(
-        `SELECT ${PUBLIC_TEMPLATE_COLUMNS}, psd.size_id AS linked_size_id
-         FROM ${PUBLIC_TEMPLATE_FROM_SUBTYPE_LINK}
-         WHERE psd.product_id = ? ${typeClause} AND (psd.size_id IS NULL OR psd.size_id = '') AND dt.is_active = 1`,
-        baseArgs,
-      ) as DesignTemplateRowWithLinkedSize[]
-      // Legacy-линки без size_id: только если в spec явно указан тот же sizeId.
-      // Раньше `spec.sizeId == null` попадал в ответ для ЛЮБОГО размера →
-      // на сайте размер без sibling семьи ошибочно считался доступным.
-      const legacyFiltered = legacy.filter((row) => {
-        try {
-          const spec = row.spec ? JSON.parse(row.spec) as Record<string, unknown> : {}
-          return spec.sizeId != null && String(spec.sizeId) === sizeId
-        } catch {
-          return false
+  return getCachedData(
+    cacheKey,
+    async () => {
+      await ensureFamilySitePreviewBackfill()
+      const db = typeof getReadDb === 'function' ? await getReadDb() : await getDb()
+      let rows: DesignTemplateRowWithLinkedSize[]
+      if (params.productId && params.productId > 0) {
+        const hasTypeFilter = params.typeId != null && Number.isFinite(params.typeId) && params.typeId > 0
+        const typeClause = hasTypeFilter ? 'AND psd.type_id = ?' : ''
+        const baseArgs = hasTypeFilter ? [params.productId, params.typeId] : [params.productId]
+
+        if (normalizedSizeId) {
+          rows = await db.all(
+            `SELECT ${PUBLIC_TEMPLATE_LIGHT_COLUMNS}, psd.size_id AS linked_size_id
+             FROM ${PUBLIC_TEMPLATE_FROM_SUBTYPE_LINK}
+             WHERE psd.product_id = ? ${typeClause} AND psd.size_id = ? AND dt.is_active = 1
+             ORDER BY psd.sort_order ASC, dt.sort_order ASC, dt.name ASC`,
+            [...baseArgs, normalizedSizeId],
+          ) as DesignTemplateRowWithLinkedSize[]
+          // Legacy-линки без size_id: только если в spec явно указан тот же sizeId.
+          // Раньше `spec.sizeId == null` попадал в ответ для ЛЮБОГО размера →
+          // на сайте размер без sibling семьи ошибочно считался доступным.
+          const legacyFiltered = await db.all(
+            `SELECT ${PUBLIC_TEMPLATE_LIGHT_COLUMNS}, psd.size_id AS linked_size_id
+             FROM ${PUBLIC_TEMPLATE_FROM_SUBTYPE_LINK}
+             WHERE psd.product_id = ? ${typeClause}
+               AND (psd.size_id IS NULL OR psd.size_id = '')
+               AND dt.is_active = 1
+               AND dt.spec IS NOT NULL
+               AND json_valid(dt.spec)
+               AND CAST(json_extract(dt.spec, '$.sizeId') AS TEXT) = ?`,
+            [...baseArgs, normalizedSizeId],
+          ) as DesignTemplateRowWithLinkedSize[]
+          const seen = new Set(rows.map((r) => r.id))
+          for (const row of legacyFiltered) {
+            if (!seen.has(row.id)) rows.push(row)
+          }
+          rows = rows.map((row) => ({
+            ...row,
+            available_size_ids: [normalizedSizeId],
+            variant_by_size: { [normalizedSizeId]: Number(row.id) },
+          }))
+        } else {
+          rows = await db.all(
+            `SELECT ${PUBLIC_TEMPLATE_LIGHT_COLUMNS}, psd.size_id AS linked_size_id
+             FROM ${PUBLIC_TEMPLATE_FROM_SUBTYPE_LINK}
+             WHERE psd.product_id = ? ${typeClause} AND dt.is_active = 1
+             ORDER BY psd.size_id ASC, psd.sort_order ASC, dt.sort_order ASC, dt.name ASC`,
+            baseArgs,
+          ) as DesignTemplateRowWithLinkedSize[]
         }
-      })
-      const seen = new Set(rows.map((r) => r.id))
-      for (const row of legacyFiltered) {
-        if (!seen.has(row.id)) rows.push(row)
+      } else {
+        rows = await db.all(
+          `SELECT ${PUBLIC_TEMPLATE_LIGHT_COLUMNS}
+           FROM ${PUBLIC_TEMPLATE_JOIN}
+           WHERE dt.is_active = 1
+           ORDER BY dt.sort_order ASC, dt.design_code ASC, dt.name ASC`,
+        ) as DesignTemplateRowWithLinkedSize[]
       }
-      rows = rows.map((row) => ({
-        ...row,
-        available_size_ids: [sizeId],
-        variant_by_size: { [sizeId]: Number(row.id) },
-      }))
-    } else {
-      rows = await db.all(
-        `SELECT ${PUBLIC_TEMPLATE_COLUMNS}, psd.size_id AS linked_size_id
-         FROM ${PUBLIC_TEMPLATE_FROM_SUBTYPE_LINK}
-         WHERE psd.product_id = ? ${typeClause} AND dt.is_active = 1
-         ORDER BY psd.size_id ASC, psd.sort_order ASC, dt.sort_order ASC, dt.name ASC`,
-        baseArgs,
-      ) as DesignTemplateRowWithLinkedSize[]
-    }
-  } else {
-    rows = await db.all(
-      `SELECT ${PUBLIC_TEMPLATE_COLUMNS}
-       FROM ${PUBLIC_TEMPLATE_JOIN}
-       WHERE dt.is_active = 1
-       ORDER BY dt.sort_order ASC, dt.design_code ASC, dt.name ASC`,
-    ) as DesignTemplateRowWithLinkedSize[]
-  }
 
-  // Без sizeId — одна карточка на семью; с sizeId уже отфильтрованы варианты размера.
-  const prepared = params.sizeId
-    ? rows
-    : dedupePublicByDesignCode(rows)
+      // Без sizeId — одна карточка на семью; с sizeId уже отфильтрованы варианты размера.
+      const prepared = normalizedSizeId
+        ? rows
+        : dedupePublicByDesignCode(rows)
 
-  // List: без designState и без enrich шрифтов (иначе N× listDesignFonts на каждый макет).
-  return prepared.map((row) => mapPublicListRow(row))
+      // List: без designState и без enrich шрифтов (иначе N× listDesignFonts на каждый макет).
+      return prepared.map((row) => mapPublicListRow(row))
+    },
+    PUBLIC_DESIGN_TEMPLATES_CACHE_TTL_MS,
+  )
 }
 
 /**
@@ -636,7 +791,7 @@ export async function getPublicAvailableSizeIdsForDesignCode(params: {
   if (!designCode || !Number.isFinite(params.productId) || !Number.isFinite(params.typeId)) {
     return []
   }
-  const db = await getDb()
+  const db = typeof getReadDb === 'function' ? await getReadDb() : await getDb()
   const rows = await db.all(
     `SELECT DISTINCT psd.size_id AS size_id
      FROM product_subtype_designs psd
@@ -667,9 +822,9 @@ export async function getPublicDesignTemplateByCodeAndSize(params: {
   const designCode = params.designCode.trim()
   const sizeId = String(params.sizeId ?? '').trim()
   if (!designCode || !sizeId) return null
-  const db = await getDb()
+  const db = typeof getReadDb === 'function' ? await getReadDb() : await getDb()
   const row = await db.get(
-    `SELECT ${PUBLIC_TEMPLATE_COLUMNS}
+    `SELECT ${PUBLIC_TEMPLATE_LIGHT_COLUMNS}
      FROM ${PUBLIC_TEMPLATE_FROM_SUBTYPE_LINK}
      WHERE psd.product_id = ?
        AND psd.type_id = ?
@@ -679,7 +834,7 @@ export async function getPublicDesignTemplateByCodeAndSize(params: {
      ORDER BY psd.sort_order ASC, dt.sort_order ASC, dt.id ASC
      LIMIT 1`,
     [params.productId, params.typeId, sizeId, designCode],
-  ) as DesignTemplateRow | undefined
+  ) as DesignTemplateRowWithLinkedSize | undefined
   return row ? mapPublicListRow(row) : null
 }
 
@@ -769,6 +924,7 @@ export async function createDesignTemplate(input: DesignTemplateInput): Promise<
     await syncFamilySitePreviewUrl(designCode, siblingSitePreview.site_preview_url)
   }
 
+  invalidatePublicDesignTemplatesCache()
   const created = await getDesignTemplate(id)
   if (!created) throw new Error('Failed to fetch created template')
   return created
@@ -854,6 +1010,7 @@ export async function updateDesignTemplate(
     await syncFamilySitePreviewUrl(design_code, site_preview_url ?? null)
   }
 
+  invalidatePublicDesignTemplatesCache()
   return getDesignTemplate(id)
 }
 
@@ -867,5 +1024,6 @@ export async function deleteDesignTemplate(id: number): Promise<boolean> {
   const db = await getDb()
   await db.run('DELETE FROM design_template_delete_requests WHERE design_template_id = ?', [id])
   await db.run('DELETE FROM design_templates WHERE id = ?', [id])
+  invalidatePublicDesignTemplatesCache()
   return true
 }

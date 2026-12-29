@@ -46,6 +46,7 @@ function isLightweightOrStreamPath(req: Request): boolean {
   return (
     matchesPath(req, /^\/health\/?$/) ||
     matchesPath(req, /^\/(?:api\/)?orders\/pool-sync\/?$/) ||
+    matchesPath(req, /^\/(?:api\/)?orders\/from-website\/[0-9]+\/status\/?$/) ||
     matchesPath(req, /^\/(?:api\/)?auth\/me\/?$/) ||
     matchesPath(req, /^\/(?:api\/)?chats\/stream\/?$/)
   )

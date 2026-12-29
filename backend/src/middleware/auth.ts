@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from 'express'
-import { getDb } from '../config/database'
+import { getDb, getReadDb } from '../config/database'
 import { isWebsiteOrderApiKeyValid } from './websiteOrderApiKey'
 import { isMiniAppBearerToken, verifyMiniAppSession } from '../utils/miniAppSession'
 
@@ -84,6 +84,8 @@ const PUBLIC_ROUTE_RULES: PublicRouteRule[] = [
   { method: 'POST', path: /^\/api\/orders\/from-website\/confirm-prepayment$/ },
   { method: 'POST', path: /^\/api\/orders\/from-website\/[0-9]+\/confirm-prepayment$/ },
   { method: 'GET', path: /^\/api\/orders\/from-website\/[0-9]+\/status$/ },
+  { method: 'GET', path: /^\/api\/orders\/from-website\/statuses\/?$/ },
+  { method: 'POST', path: /^\/api\/orders\/from-website\/statuses\/?$/ },
   { method: 'GET', path: /^\/api\/orders\/from-website\/taxpayers\/[^/]+$/ },
   // Только timestamp в памяти — без SQLite. Иначе poll CRM (5с) встаёт в очередь auth при нагрузке.
   { method: 'GET', path: /^\/api\/orders\/pool-sync\/?$/ },
@@ -192,7 +194,7 @@ export function invalidateAuthTokenCache(userIdOrToken?: number | string): void 
 async function resolveUserByApiToken(token: string): Promise<{ id: number; role: string } | null> {
   const cached = getCachedAuthUser(token)
   if (cached) return cached
-  const db = await getDb()
+  const db = typeof getReadDb === 'function' ? await getReadDb() : await getDb()
   const user = await db.get<{ id: number; role: string }>(
     'SELECT id, role FROM users WHERE api_token = ?',
     token,

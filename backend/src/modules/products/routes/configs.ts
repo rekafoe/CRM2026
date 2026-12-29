@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { getDb } from '../../../db';
 import { asyncHandler } from '../../../middleware';
 import { logger } from '../../../utils/logger';
+import { invalidateCacheByPattern } from '../../../utils/dataCache';
 import { getTableColumns } from '../../../utils/tableSchemaCache';
 import {
   TemplateConfigRow,
@@ -278,6 +279,10 @@ router.post('/:productId/configs', asyncHandler(async (req, res) => {
     }
   }
 
+  invalidateCacheByPattern(`product_schema:${productId}:`);
+  invalidateCacheByPattern('site_category_catalog:');
+  invalidateCacheByPattern('product_categories');
+
   res.status(201).json(created ? mapTemplateConfig(created) : null);
 }));
 
@@ -357,6 +362,10 @@ router.put('/:productId/configs/:configId', asyncHandler(async (req, res) => {
     }
   }
 
+  invalidateCacheByPattern(`product_schema:${productId}:`);
+  invalidateCacheByPattern('site_category_catalog:');
+  invalidateCacheByPattern('product_categories');
+
   res.json(mapTemplateConfig(updated));
 }));
 
@@ -390,6 +399,9 @@ router.delete('/:productId/configs/:configId', asyncHandler(async (req, res) => 
     res.status(404).json({ error: 'Config not found' });
     return;
   }
+  invalidateCacheByPattern(`product_schema:${productId}:`);
+  invalidateCacheByPattern('site_category_catalog:');
+  invalidateCacheByPattern('product_categories');
   res.json({ success: true });
 }));
 

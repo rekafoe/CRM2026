@@ -1,5 +1,9 @@
 import { getDb } from '../config/database'
-import { getDesignTemplate, updateDesignTemplate } from './designTemplateService'
+import {
+  getDesignTemplate,
+  invalidatePublicDesignTemplatesCache,
+  updateDesignTemplate,
+} from './designTemplateService'
 
 export interface SubtypeDesignRow {
   id: number
@@ -126,6 +130,7 @@ export async function addSubtypeDesign(
     result.lastID,
   )
   if (!row) throw new Error('Не удалось добавить дизайн к размеру подтипа')
+  invalidatePublicDesignTemplatesCache()
   return row
 }
 
@@ -136,6 +141,7 @@ export async function removeSubtypeDesign(productId: number, linkId: number): Pr
     linkId,
     productId,
   )
+  invalidatePublicDesignTemplatesCache()
 }
 
 export async function reorderSubtypeDesigns(
@@ -157,6 +163,7 @@ export async function reorderSubtypeDesigns(
       normalizedSize,
     )
   }
+  invalidatePublicDesignTemplatesCache()
 }
 
 export async function getSubtypeDesignTemplateId(productId: number, linkId: number): Promise<number | null> {

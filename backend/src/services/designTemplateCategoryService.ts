@@ -1,4 +1,5 @@
 import { getDb } from '../config/database'
+import { invalidatePublicDesignTemplatesCache } from './designTemplateService'
 
 export interface DesignTemplateCategoryRow {
   id: number
@@ -82,6 +83,7 @@ export async function updateDesignTemplateCategory(
       [newName, sortOrder, id],
     )
     await db.run('COMMIT')
+    invalidatePublicDesignTemplatesCache()
   } catch (err) {
     await db.run('ROLLBACK')
     const msg = String((err as Error)?.message ?? err)
@@ -111,6 +113,7 @@ export async function deleteDesignTemplateCategory(id: number): Promise<boolean>
     )
     await db.run('DELETE FROM design_template_categories WHERE id = ?', [id])
     await db.run('COMMIT')
+    invalidatePublicDesignTemplatesCache()
     return true
   } catch {
     await db.run('ROLLBACK')

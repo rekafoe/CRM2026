@@ -1,4 +1,15 @@
 import { logger } from '../utils/logger';
+import { invalidateCache, invalidateCacheByPattern } from '../utils/dataCache';
+
+export const WEBSITE_ORDER_STATUS_CACHE_PREFIX = 'website_order_status:';
+
+export function invalidateWebsiteOrderStatusCache(orderId?: number): void {
+  if (orderId != null && Number.isFinite(Number(orderId))) {
+    invalidateCache(`${WEBSITE_ORDER_STATUS_CACHE_PREFIX}${Number(orderId)}`);
+    return;
+  }
+  invalidateCacheByPattern(WEBSITE_ORDER_STATUS_CACHE_PREFIX);
+}
 
 type WebsiteOrderStatus = 'pending' | 'processing' | 'ready' | 'completed' | 'issued' | 'cancelled';
 
@@ -66,6 +77,7 @@ function statusSyncApiKey(): string | null {
 }
 
 export async function trySyncWebsiteOrderStatusFromCrm(db: DbLike, orderId: number): Promise<void> {
+  invalidateWebsiteOrderStatusCache(orderId);
   const endpoint = statusSyncEndpoint();
   const apiKey = statusSyncApiKey();
   if (!endpoint || !apiKey) {

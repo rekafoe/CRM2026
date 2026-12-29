@@ -2,9 +2,10 @@ import { Request, Response } from 'express'
 import { OrderService } from '../services/orderService'
 import { asyncHandler } from '../../../middleware'
 import { logger } from '../../../utils/logger'
-import { getDb } from '../../../config/database'
+import { getDb, getReadDb } from '../../../config/database'
 import { saveBufferToOrderFiles } from '../../../config/upload'
 import { setLastWebsiteOrderAt } from '../../../utils/poolSync'
+import { getCachedData, peekCachedData, setCachedData } from '../../../utils/dataCache'
 import { normalizeWebsiteItems } from '../utils/websiteOrderNormalize'
 import {
   attachEditorDraftsToOrderItems,
@@ -15,7 +16,11 @@ import {
   ensureWebsiteCustomer,
   ensureWebsiteLegalCustomer,
 } from '../../../services/editorDraftOwnerService'
-import { mapCrmStatusToWebsiteStatus } from '../../../services/websiteOrderStatusSyncService'
+import {
+  WEBSITE_ORDER_STATUS_CACHE_PREFIX,
+  invalidateWebsiteOrderStatusCache,
+  mapCrmStatusToWebsiteStatus,
+} from '../../../services/websiteOrderStatusSyncService'
 import { resolveOrderReadyAtMs } from '../../../utils/orderReadySla'
 import { parseWebsiteOrderDelivery } from '../../../types/websiteOrderDelivery'
 import { hasColumn } from '../../../utils/tableSchemaCache'
@@ -31,6 +36,202 @@ import {
   CustomerBonusError,
   CustomerBonusService,
 } from '../../customers/services/customerBonusService'
+
+const WEBSITE_ACTIVE_STATUS_TTL_MS = 30_000
+const WEBSITE_TERMINAL_STATUS_TTL_MS = 5 * 60_000
+const WEBSITE_STATUS_BATCH_MAX_IDS = 200
+
+type WebsiteOrderStatusRow = {
+  id: number
+  number?: string | null
+  source?: string | null
+  status?: number | null
+  statusName?: string | null
+  createdAt?: string | null
+}
+
+type WebsiteOrderStatusPayload = {
+  id: number
+  number?: string | null
+  crmStatusId: number
+  crmStatusName: string | null
+  websiteStatus: ReturnType<typeof mapCrmStatusToWebsiteStatus>
+  readyAt: string | null
+}
+
+type WebsiteOrderSlaExtractedRow = {
+  orderId: number
+  type?: string | null
+  readyDate?: unknown
+  priceType?: unknown
+  price_type?: unknown
+  pricingType?: unknown
+  urgency?: unknown
+  productId?: unknown
+  productType?: unknown
+  photoType?: unknown
+  productName?: unknown
+  description?: unknown
+  spec_printType?: unknown
+  spec_productId?: unknown
+  spec_productType?: unknown
+  spec_photoType?: unknown
+  spec_paperType?: unknown
+  spec_withWhiteBorders?: unknown
+  has_spec_with_white_borders?: number | null
+  spec_priceType?: unknown
+  spec_price_type?: unknown
+  spec_pricingType?: unknown
+  spec_urgency?: unknown
+  cfg_priceType?: unknown
+  cfg_price_type?: unknown
+  cfg_pricingType?: unknown
+  cfg_urgency?: unknown
+}
+
+function isTerminalWebsiteOrderStatus(status: string): boolean {
+  return status === 'issued' || status === 'cancelled'
+}
+
+function websiteOrderStatusTtlMs(status: string): number {
+  return isTerminalWebsiteOrderStatus(status)
+    ? WEBSITE_TERMINAL_STATUS_TTL_MS
+    : WEBSITE_ACTIVE_STATUS_TTL_MS
+}
+
+function buildCompactSlaParamsFromRow(row: WebsiteOrderSlaExtractedRow): Record<string, unknown> {
+  const params: Record<string, unknown> = {}
+  const topKeys: Array<keyof WebsiteOrderSlaExtractedRow> = [
+    'readyDate',
+    'priceType',
+    'price_type',
+    'pricingType',
+    'urgency',
+    'productId',
+    'productType',
+    'photoType',
+    'productName',
+    'description',
+  ]
+  for (const key of topKeys) {
+    if (row[key] != null) {
+      params[key] = row[key]
+    }
+  }
+
+  const specs: Record<string, unknown> = {}
+  if (row.spec_printType != null) specs.printType = row.spec_printType
+  if (row.spec_productId != null) specs.productId = row.spec_productId
+  if (row.spec_productType != null) specs.productType = row.spec_productType
+  if (row.spec_photoType != null) specs.photoType = row.spec_photoType
+  if (row.spec_paperType != null) specs.paperType = row.spec_paperType
+  if (Number(row.has_spec_with_white_borders) === 1) {
+    specs.withWhiteBorders = row.spec_withWhiteBorders ?? null
+  }
+  if (row.spec_priceType != null) specs.priceType = row.spec_priceType
+  if (row.spec_price_type != null) specs.price_type = row.spec_price_type
+  if (row.spec_pricingType != null) specs.pricingType = row.spec_pricingType
+  if (row.spec_urgency != null) specs.urgency = row.spec_urgency
+  if (Object.keys(specs).length > 0) {
+    params.specifications = specs
+  }
+
+  const config: Record<string, unknown> = {}
+  if (row.cfg_priceType != null) config.priceType = row.cfg_priceType
+  if (row.cfg_price_type != null) config.price_type = row.cfg_price_type
+  if (row.cfg_pricingType != null) config.pricingType = row.cfg_pricingType
+  if (row.cfg_urgency != null) config.urgency = row.cfg_urgency
+  if (Object.keys(config).length > 0) {
+    params.configuration = config
+  }
+
+  return params
+}
+
+async function loadWebsiteOrderSlaItems(
+  db: Awaited<ReturnType<typeof getDb>>,
+  orderIds: number[],
+): Promise<Map<number, Array<{ type?: string | null; params?: unknown }>>> {
+  const byOrder = new Map<number, Array<{ type?: string | null; params?: unknown }>>()
+  if (orderIds.length === 0) return byOrder
+
+  const placeholders = orderIds.map(() => '?').join(',')
+  try {
+    const rows = (await db.all<WebsiteOrderSlaExtractedRow[]>(
+      `SELECT
+         orderId,
+         type,
+         CASE WHEN params IS NOT NULL AND json_valid(params) THEN json_extract(params, '$.readyDate') ELSE NULL END AS readyDate,
+         CASE WHEN params IS NOT NULL AND json_valid(params) THEN json_extract(params, '$.priceType') ELSE NULL END AS priceType,
+         CASE WHEN params IS NOT NULL AND json_valid(params) THEN json_extract(params, '$.price_type') ELSE NULL END AS price_type,
+         CASE WHEN params IS NOT NULL AND json_valid(params) THEN json_extract(params, '$.pricingType') ELSE NULL END AS pricingType,
+         CASE WHEN params IS NOT NULL AND json_valid(params) THEN json_extract(params, '$.urgency') ELSE NULL END AS urgency,
+         CASE WHEN params IS NOT NULL AND json_valid(params) THEN json_extract(params, '$.productId') ELSE NULL END AS productId,
+         CASE WHEN params IS NOT NULL AND json_valid(params) THEN json_extract(params, '$.productType') ELSE NULL END AS productType,
+         CASE WHEN params IS NOT NULL AND json_valid(params) THEN json_extract(params, '$.photoType') ELSE NULL END AS photoType,
+         CASE WHEN params IS NOT NULL AND json_valid(params) THEN json_extract(params, '$.productName') ELSE NULL END AS productName,
+         CASE WHEN params IS NOT NULL AND json_valid(params) THEN json_extract(params, '$.description') ELSE NULL END AS description,
+         CASE WHEN params IS NOT NULL AND json_valid(params) THEN json_extract(params, '$.specifications.printType') ELSE NULL END AS spec_printType,
+         CASE WHEN params IS NOT NULL AND json_valid(params) THEN json_extract(params, '$.specifications.productId') ELSE NULL END AS spec_productId,
+         CASE WHEN params IS NOT NULL AND json_valid(params) THEN json_extract(params, '$.specifications.productType') ELSE NULL END AS spec_productType,
+         CASE WHEN params IS NOT NULL AND json_valid(params) THEN json_extract(params, '$.specifications.photoType') ELSE NULL END AS spec_photoType,
+         CASE WHEN params IS NOT NULL AND json_valid(params) THEN json_extract(params, '$.specifications.paperType') ELSE NULL END AS spec_paperType,
+         CASE WHEN params IS NOT NULL AND json_valid(params) THEN json_extract(params, '$.specifications.withWhiteBorders') ELSE NULL END AS spec_withWhiteBorders,
+         CASE WHEN params IS NOT NULL AND json_valid(params) AND json_type(params, '$.specifications.withWhiteBorders') IS NOT NULL THEN 1 ELSE 0 END AS has_spec_with_white_borders,
+         CASE WHEN params IS NOT NULL AND json_valid(params) THEN json_extract(params, '$.specifications.priceType') ELSE NULL END AS spec_priceType,
+         CASE WHEN params IS NOT NULL AND json_valid(params) THEN json_extract(params, '$.specifications.price_type') ELSE NULL END AS spec_price_type,
+         CASE WHEN params IS NOT NULL AND json_valid(params) THEN json_extract(params, '$.specifications.pricingType') ELSE NULL END AS spec_pricingType,
+         CASE WHEN params IS NOT NULL AND json_valid(params) THEN json_extract(params, '$.specifications.urgency') ELSE NULL END AS spec_urgency,
+         CASE WHEN params IS NOT NULL AND json_valid(params) THEN json_extract(params, '$.configuration.priceType') ELSE NULL END AS cfg_priceType,
+         CASE WHEN params IS NOT NULL AND json_valid(params) THEN json_extract(params, '$.configuration.price_type') ELSE NULL END AS cfg_price_type,
+         CASE WHEN params IS NOT NULL AND json_valid(params) THEN json_extract(params, '$.configuration.pricingType') ELSE NULL END AS cfg_pricingType,
+         CASE WHEN params IS NOT NULL AND json_valid(params) THEN json_extract(params, '$.configuration.urgency') ELSE NULL END AS cfg_urgency
+       FROM items
+       WHERE orderId IN (${placeholders})
+       ORDER BY id ASC`,
+      orderIds,
+    )) as WebsiteOrderSlaExtractedRow[]
+
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const list = byOrder.get(row.orderId) ?? []
+      list.push({ type: row.type, params: buildCompactSlaParamsFromRow(row) })
+      byOrder.set(row.orderId, list)
+    }
+    return byOrder
+  } catch {
+    const fallbackRows = (await db.all<Array<{ orderId: number; type?: string | null; params?: unknown }>>(
+      `SELECT orderId, type, params FROM items WHERE orderId IN (${placeholders}) ORDER BY id ASC`,
+      orderIds,
+    )) as Array<{ orderId: number; type?: string | null; params?: unknown }>
+
+    for (const row of Array.isArray(fallbackRows) ? fallbackRows : []) {
+      const list = byOrder.get(row.orderId) ?? []
+      list.push({ type: row.type, params: row.params })
+      byOrder.set(row.orderId, list)
+    }
+    return byOrder
+  }
+}
+
+function buildWebsiteOrderStatusPayload(
+  row: WebsiteOrderStatusRow,
+  items: Array<{ type?: string | null; params?: unknown }>,
+): WebsiteOrderStatusPayload {
+  const crmStatusId = Number(row.status ?? 0)
+  const readyMs = resolveOrderReadyAtMs({
+    createdAt: row.createdAt,
+    source: row.source,
+    items,
+  })
+  return {
+    id: row.id,
+    number: row.number,
+    crmStatusId,
+    crmStatusName: row.statusName ?? null,
+    websiteStatus: mapCrmStatusToWebsiteStatus(crmStatusId, row.statusName),
+    readyAt: readyMs != null ? new Date(readyMs).toISOString() : null,
+  }
+}
 
 function readWebsiteDeliveryFromBody(body: Record<string, unknown>) {
   if (!Object.prototype.hasOwnProperty.call(body, 'delivery')) {
@@ -375,50 +576,130 @@ export class OrderController {
       return
     }
 
-    const db = await getDb()
-    const row = await db.get<{
-      id: number
-      number?: string | null
-      source?: string | null
-      status?: number | null
-      statusName?: string | null
-      createdAt?: string | null
-    }>(
-      `SELECT o.id, o.number, o.source, o.status, os.name as statusName,
-              COALESCE(o.createdAt, o.created_at) as createdAt
-       FROM orders o
-       LEFT JOIN order_statuses os ON os.id = o.status
-       WHERE o.id = ?`,
-      [orderId]
-    )
+    const cacheKey = `${WEBSITE_ORDER_STATUS_CACHE_PREFIX}${orderId}`
+    try {
+      const payload = await getCachedData<WebsiteOrderStatusPayload>(
+        cacheKey,
+        async () => {
+          const db = typeof getReadDb === 'function' ? await getReadDb() : await getDb()
+          const row = await db.get<WebsiteOrderStatusRow>(
+            `SELECT o.id, o.number, o.source, o.status, os.name as statusName,
+                    COALESCE(o.createdAt, o.created_at) as createdAt
+             FROM orders o
+             LEFT JOIN order_statuses os ON os.id = o.status
+             WHERE o.id = ?`,
+            [orderId]
+          )
 
-    if (!row) {
-      res.status(404).json({ error: 'Заказ не найден' })
+          if (!row) {
+            throw { statusCode: 404, error: 'Заказ не найден' }
+          }
+          if (row.source !== 'website') {
+            throw { statusCode: 403, error: 'Статус доступен только для заказов с сайта' }
+          }
+
+          const itemsByOrder = await loadWebsiteOrderSlaItems(db, [orderId])
+          return buildWebsiteOrderStatusPayload(row, itemsByOrder.get(orderId) ?? [])
+        },
+        WEBSITE_ACTIVE_STATUS_TTL_MS,
+      )
+
+      if (isTerminalWebsiteOrderStatus(payload.websiteStatus)) {
+        setCachedData(cacheKey, payload, WEBSITE_TERMINAL_STATUS_TTL_MS)
+      }
+
+      res.json(payload)
+    } catch (err: any) {
+      if (err && (err.statusCode === 404 || err.statusCode === 403) && typeof err.error === 'string') {
+        res.status(err.statusCode).json({ error: err.error })
+        return
+      }
+      throw err
+    }
+  }
+
+  /**
+   * GET /api/orders/from-website/statuses?ids=1,2,3
+   * POST /api/orders/from-website/statuses { orderIds: number[] }
+   * Пакетное получение статусов заказов с сайта (до 200 ID за один запрос).
+   */
+  static async getWebsiteOrderStatusesBatch(req: Request, res: Response) {
+    const rawIds: unknown[] = []
+    if (req.method === 'GET') {
+      const q = req.query.ids ?? req.query.orderIds
+      const parts = Array.isArray(q) ? q : q != null ? [q] : []
+      for (const part of parts) {
+        for (const token of String(part).split(',')) {
+          rawIds.push(token.trim())
+        }
+      }
+    } else {
+      const body = (req.body ?? {}) as { orderIds?: unknown; ids?: unknown }
+      const list = Array.isArray(body.orderIds)
+        ? body.orderIds
+        : Array.isArray(body.ids)
+          ? body.ids
+          : []
+      rawIds.push(...list)
+    }
+
+    const orderIds = Array.from(
+      new Set(
+        rawIds
+          .map((value) => Number(value))
+          .filter((id) => Number.isFinite(id) && id > 0)
+          .map((id) => Math.trunc(id)),
+      ),
+    ).slice(0, WEBSITE_STATUS_BATCH_MAX_IDS)
+
+    if (orderIds.length === 0) {
+      res.status(400).json({ error: 'Передайте список ID заказов (orderIds или ids)' })
       return
     }
-    if (row.source !== 'website') {
-      res.status(403).json({ error: 'Статус доступен только для заказов с сайта' })
-      return
+
+    const statuses: Record<string, WebsiteOrderStatusPayload> = {}
+    const items: WebsiteOrderStatusPayload[] = []
+    const missingIds: number[] = []
+
+    for (const id of orderIds) {
+      const cached = peekCachedData<WebsiteOrderStatusPayload>(`${WEBSITE_ORDER_STATUS_CACHE_PREFIX}${id}`)
+      if (cached) {
+        statuses[String(id)] = cached
+        items.push(cached)
+      } else {
+        missingIds.push(id)
+      }
     }
 
-    const crmStatusId = Number(row.status ?? 0)
-    const itemRows = await db.all<{ type?: string | null; params?: unknown; priceType?: unknown }>(
-      'SELECT type, params FROM items WHERE orderId = ? ORDER BY id ASC',
-      [orderId]
-    )
-    const readyMs = resolveOrderReadyAtMs({
-      createdAt: row.createdAt,
-      source: row.source,
-      items: Array.isArray(itemRows) ? itemRows : [],
-    })
-    res.json({
-      id: row.id,
-      number: row.number,
-      crmStatusId,
-      crmStatusName: row.statusName ?? null,
-      websiteStatus: mapCrmStatusToWebsiteStatus(crmStatusId, row.statusName),
-      readyAt: readyMs != null ? new Date(readyMs).toISOString() : null,
-    })
+    if (missingIds.length > 0) {
+      const db = typeof getReadDb === 'function' ? await getReadDb() : await getDb()
+      const placeholders = missingIds.map(() => '?').join(',')
+      const rows = (await db.all<WebsiteOrderStatusRow[]>(
+        `SELECT o.id, o.number, o.source, o.status, os.name as statusName,
+                COALESCE(o.createdAt, o.created_at) as createdAt
+         FROM orders o
+         LEFT JOIN order_statuses os ON os.id = o.status
+         WHERE o.id IN (${placeholders}) AND o.source = 'website'`,
+        missingIds,
+      )) as WebsiteOrderStatusRow[]
+
+      const foundRows = Array.isArray(rows) ? rows : []
+      const foundIds = foundRows.map((row) => row.id)
+      const itemsByOrder = await loadWebsiteOrderSlaItems(db, foundIds)
+
+      for (const row of foundRows) {
+        const payload = buildWebsiteOrderStatusPayload(row, itemsByOrder.get(row.id) ?? [])
+        setCachedData(
+          `${WEBSITE_ORDER_STATUS_CACHE_PREFIX}${row.id}`,
+          payload,
+          websiteOrderStatusTtlMs(payload.websiteStatus),
+        )
+        statuses[String(row.id)] = payload
+        items.push(payload)
+      }
+    }
+
+    res.json({ statuses, items })
   }
 
   /**
@@ -489,6 +770,7 @@ export class OrderController {
         : `UPDATE orders SET prepaymentAmount = ?, prepaymentStatus = 'paid', paymentMethod = 'online',
            paymentUrl = NULL, paymentId = ?, updated_at = datetime('now','localtime') WHERE id = ?`
       await db.run(updateSql, amount, paymentId, orderId)
+      invalidateWebsiteOrderStatusCache(orderId)
       const updated = await db.get('SELECT * FROM orders WHERE id = ?', orderId)
       res.json({ ok: true, order: OrderService.toApiOrder({ ...(updated as Record<string, unknown>), items: [] }) })
       return
@@ -501,6 +783,7 @@ export class OrderController {
         : `UPDATE orders SET prepaymentAmount = 0, prepaymentStatus = 'failed', paymentMethod = 'online',
            paymentId = ?, updated_at = datetime('now','localtime') WHERE id = ?`
       await db.run(updateSql, paymentId, orderId)
+      invalidateWebsiteOrderStatusCache(orderId)
       res.json({ ok: true, skipped: false, paymentStatus: 'failed' })
       return
     }
