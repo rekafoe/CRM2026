@@ -62,6 +62,7 @@ export const CustomerDetailView: React.FC<{
   const [ordersTo, setOrdersTo] = useState('');
   const [legalForm, setLegalForm] = useState<CustomerLegalFormState>(emptyLegalForm);
   const [executorSigner, setExecutorSigner] = useState({ name: '', name_genitive: '', signing_basis: '' });
+  const [isAdmin, setIsAdmin] = useState(false);
   const [crmUsers, setCrmUsers] = useState<Array<{ id: number; name: string }>>([]);
   const [savingLegal, setSavingLegal] = useState(false);
   const [editForm, setEditForm] = useState<{
@@ -75,10 +76,11 @@ export const CustomerDetailView: React.FC<{
     email: string;
     address: string;
     notes: string;
+    discount_percent: number;
     marketing_opt_in: boolean;
   }>({
     first_name: '', last_name: '', middle_name: '', company_name: '', legal_name: '', tax_id: '',
-    phone: '', email: '', address: '', notes: '', marketing_opt_in: true,
+    phone: '', email: '', address: '', notes: '', discount_percent: 0, marketing_opt_in: true,
   });
   const [savingCustomer, setSavingCustomer] = useState(false);
   const [generatingDocument, setGeneratingDocument] = useState<string | null>(null);
@@ -89,6 +91,7 @@ export const CustomerDetailView: React.FC<{
     getCurrentUser()
       .then((res) => {
         if (cancelled) return;
+        setIsAdmin(res.data?.role === 'admin');
         setExecutorSigner({
           name: res.data?.name || '',
           name_genitive: res.data?.name_genitive || '',
@@ -96,7 +99,10 @@ export const CustomerDetailView: React.FC<{
         });
       })
       .catch(() => {
-        if (!cancelled) setExecutorSigner({ name: '', name_genitive: '', signing_basis: '' });
+        if (!cancelled) {
+          setIsAdmin(false);
+          setExecutorSigner({ name: '', name_genitive: '', signing_basis: '' });
+        }
       });
     return () => {
       cancelled = true;
@@ -186,7 +192,7 @@ export const CustomerDetailView: React.FC<{
     if (!customer) {
       setEditForm({
         first_name: '', last_name: '', middle_name: '', company_name: '', legal_name: '', tax_id: '',
-        phone: '', email: '', address: '', notes: '', marketing_opt_in: true,
+        phone: '', email: '', address: '', notes: '', discount_percent: 0, marketing_opt_in: true,
       });
       return;
     }
@@ -201,6 +207,7 @@ export const CustomerDetailView: React.FC<{
       email: customer.email ?? '',
       address: customer.address ?? '',
       notes: customer.notes ?? '',
+      discount_percent: Number(customer.discount_percent ?? 0),
       marketing_opt_in: customer.marketing_opt_in !== 0,
     });
   }, [customer]);
@@ -360,9 +367,12 @@ export const CustomerDetailView: React.FC<{
         phone: editForm.phone.trim() || undefined,
         email: editForm.email.trim() || undefined,
         address: editForm.address.trim() || undefined,
-        notes: editForm.notes.trim() || undefined,
+        notes: editForm.notes.trim(),
         marketing_opt_in: editForm.marketing_opt_in ? 1 : 0,
       };
+      if (isAdmin) {
+        payload.discount_percent = editForm.discount_percent;
+      }
       if (customer.type === 'individual') {
         payload.first_name = editForm.first_name.trim();
         payload.last_name = editForm.last_name.trim();
@@ -380,7 +390,7 @@ export const CustomerDetailView: React.FC<{
     } finally {
       setSavingCustomer(false);
     }
-  }, [customer, editForm, refreshCustomer]);
+  }, [customer, editForm, isAdmin, refreshCustomer]);
 
   const buildOrdersTableRows = useCallback(
     (list: Order[]) =>
@@ -1078,6 +1088,7 @@ export const CustomerDetailView: React.FC<{
               setEditForm={setEditForm}
               onSaveDetails={handleSaveCustomerDetails}
               savingCustomer={savingCustomer}
+              isAdmin={isAdmin}
               legalForm={legalForm}
               setLegalForm={setLegalForm}
               onSaveLegal={handleSaveLegalDetails}

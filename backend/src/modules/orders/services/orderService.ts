@@ -1,14 +1,18 @@
 import { buildOrderNumberFromSourceAndId } from '../../../utils/orderNumberGenerator'
 import { getDb } from '../../../config/database'
 import { getCurrentTimestamp, getTodayString } from '../../../utils/date'
-import { hasColumn, invalidateTableSchemaCache } from '../../../utils/tableSchemaCache'
+import { getTableColumns, hasColumn, invalidateTableSchemaCache } from '../../../utils/tableSchemaCache'
 import { getCachedData } from '../../../utils/dataCache'
 import { Order } from '../../../models/Order'
 import { UnifiedWarehouseService } from '../../warehouse/services/unifiedWarehouseService'
 import { MaterialTransactionService } from '../../warehouse/services/materialTransactionService'
 import { AutoMaterialDeductionService } from '../../warehouse/services/autoMaterialDeductionService'
 import { OrderRepository } from '../../../repositories/orderRepository'
-import { itemRowSelect, mapItemRowToItem } from '../../../models/mappers/itemMapper'
+import {
+  itemRowSelect,
+  mapItemRowToItem,
+  stripHeavyItemParamsForLightList,
+} from '../../../models/mappers/itemMapper'
 import { EarningsService } from '../../../services/earningsService'
 import {
   mapPhotoOrderToOrder,
@@ -21,6 +25,7 @@ import { tryScheduleOrderStatusSms } from '../../../services/orderStatusSmsServi
 import { tryNotifyTelegramOrderStatusForMiniappOrder } from '../../../services/miniappOrderStatusTelegramService'
 import { trySyncWebsiteOrderStatusFromCrm } from '../../../services/websiteOrderStatusSyncService'
 import { CustomerBonusService } from '../../customers/services/customerBonusService'
+import { ALLOWED_CUSTOMER_DISCOUNT_PERCENTS } from '../../customers/services/customerService'
 import { LegalDiscountOrderService } from '../../legal-discounts/legalDiscountOrderService'
 import { LegalDiscountRepository } from '../../legal-discounts/legalDiscountRepository'
 import { isPoolStatusId } from '../../../utils/orderStatusCatalog'
@@ -275,12 +280,16 @@ export class OrderService {
     })
   }
 
-  private static async attachItemsToOrders(orders: Order[]) {
+  private static async attachItemsToOrders(
+    orders: Order[],
+    options?: { useReadDb?: boolean; light?: boolean },
+  ) {
     const telegramIds = orders.filter((o) => o.paymentMethod === 'telegram').map((o) => o.id)
     const websiteIds = orders.filter((o) => o.paymentMethod !== 'telegram').map((o) => o.id)
+    const readOpts = options?.useReadDb ? { useReadDb: true } : undefined
     const [itemsByOrderId, photoOrdersById] = await Promise.all([
-      OrderRepository.getItemsByOrderIds(websiteIds),
-      OrderRepository.getPhotoOrdersByIds(telegramIds),
+      OrderRepository.getItemsByOrderIds(websiteIds, readOpts),
+      OrderRepository.getPhotoOrdersByIds(telegramIds, readOpts),
     ])
     for (const order of orders) {
       if (order.paymentMethod === 'telegram') {
@@ -290,7 +299,27 @@ export class OrderService {
         order.items = itemsByOrderId.get(order.id) ?? []
       }
     }
-    return orders.map((o) => attachAmountsToOrder(o as Parameters<typeof attachAmountsToOrder>[0]) as unknown as Order)
+    const withAmounts = orders.map(
+      (o) => attachAmountsToOrder(o as Parameters<typeof attachAmountsToOrder>[0]) as unknown as Order,
+    )
+    if (options?.light) {
+      return withAmounts.map((o) => ({
+        ...o,
+        items: (o.items ?? []).map(stripHeavyItemParamsForLightList),
+      }))
+    }
+    return withAmounts
+  }
+
+  /** Полная карточка одного заказа (с designState/photoBatch, данными клиента и точки выдачи). */
+  static async getOrderById(id: number): Promise<Order | null> {
+    const order = await OrderRepository.getOrderById(id, { useReadDb: true })
+    if (!order) return null
+    const [withItems] = await OrderService.attachItemsToOrders([order], {
+      useReadDb: true,
+      light: false,
+    })
+    return OrderService.orderForApi(withItems as any) as Order
   }
 
   /** Подытог заказа по позициям (storedTotalCost ?? price×qty). */
@@ -353,9 +382,10 @@ export class OrderService {
       ...(poolStatuses ? { statuses: poolStatuses } : {}),
       ...(options.departmentId != null ? { departmentId: options.departmentId } : {}),
       limit: poolLimit,
+      useReadDb: true,
     })) as Order[]
     const orderIds = new Set(fromOrders.map((o) => o.id))
-    const photoRows = await OrderRepository.listPhotoOrdersForPool(poolLimit)
+    const photoRows = await OrderRepository.listPhotoOrdersForPool(poolLimit, { useReadDb: true })
     const fromPhoto: Order[] = []
     for (const row of photoRows) {
       if (orderIds.has(row.id)) {
@@ -373,10 +403,10 @@ export class OrderService {
       return tb - ta
     }).slice(0, poolLimit)
 
-    // Всегда items для пула (готово/суммы), но только для ограниченного списка.
-    // options.light зарезервирован: раньше без attach — ломало UI; сейчас = «короткий список».
-    void options.light
-    return OrderService.attachItemsToOrders(orders)
+    return OrderService.attachItemsToOrders(orders, {
+      useReadDb: true,
+      light: Boolean(options.light),
+    })
   }
 
   static async createOrder(
@@ -391,6 +421,7 @@ export class OrderService {
     paymentChannel?: 'cash' | 'invoice' | 'not_cashed' | 'internal',
     /** Сайт: online (BePaid) → pending при нулевой предоплате */
     paymentMethodHint?: 'online' | 'offline' | null,
+    options?: { skipPersonalDiscount?: boolean; hasBonusSpent?: boolean },
   ) {
     const dateOnly = date ? String(date).trim().slice(0, 10) : null
     const isToday = dateOnly && dateOnly === getTodayString()
@@ -525,6 +556,20 @@ export class OrderService {
       }
     } catch {
       /* колонка/юзер могут отсутствовать — заказ уже создан, точку не ставим */
+    }
+
+    if (!options?.skipPersonalDiscount && customerId) {
+      try {
+        await this.applyCustomerPersonalDiscount(id, {
+          hasBonusSpent: options?.hasBonusSpent,
+          paymentMethodHint: paymentMethodHint ?? null,
+        })
+      } catch (err) {
+        logger.warn('[createOrder] применение персональной скидки клиента не выполнено', {
+          orderId: id,
+          error: (err as Error).message,
+        })
+      }
     }
 
     const raw = await db.get<any>('SELECT * FROM orders WHERE id = ?', [id])
@@ -849,6 +894,7 @@ export class OrderService {
       orderData.customer_id,
       orderData.paymentChannel,
       orderData.paymentMethod ?? null,
+      { skipPersonalDiscount: true },
     );
     await this.applyMiniappOrderMetadata(db, {
       orderId: createdOrder.id,
@@ -958,6 +1004,7 @@ export class OrderService {
       delivery?: WebsiteOrderDelivery | null;
       paymentMethod?: 'online' | 'offline' | null;
       paymentChannel?: 'cash' | 'invoice' | 'not_cashed' | 'internal';
+      hasBonusSpent?: boolean;
       items: Array<{
         type: string;
         params: string | Record<string, unknown>;
@@ -1001,6 +1048,17 @@ export class OrderService {
           error: (discountErr as Error).message,
         });
       }
+      try {
+        await this.applyCustomerPersonalDiscount(order.id, {
+          hasBonusSpent: orderData.hasBonusSpent,
+          paymentMethodHint: orderData.paymentMethod ?? null,
+        });
+      } catch (personalErr) {
+        logger.warn('[createOrderWithAutoDeduction] применение персональной скидки не выполнено', {
+          orderId: order.id,
+          error: (personalErr as Error).message,
+        });
+      }
       const refreshedItems = await OrderRepository.getItemsByOrderId(order.id).catch(() => order.items ?? []);
       const refreshedOrderRow = await db.get<any>('SELECT * FROM orders WHERE id = ?', [order.id]).catch(() => order);
       const finalOrder = OrderService.orderForApi(
@@ -1015,6 +1073,150 @@ export class OrderService {
       await db.run('ROLLBACK');
       throw error;
     }
+  }
+
+  /**
+   * Автоприменение персональной скидки клиента (customers.discount_percent -> orders.discount_percent,
+   * discount_source = 'customer_personal').
+   * Не перезаписывает ручные, согласованные, зафиксированные и auto_legal скидки, а также не применяется
+   * при списанных бонусах или онлайн-оплате/предоплате заказов с сайта.
+   */
+  static async applyCustomerPersonalDiscount(
+    orderId: number,
+    options?: {
+      hasBonusSpent?: boolean;
+      resetIfZero?: boolean;
+      paymentMethodHint?: 'online' | 'offline' | null;
+    },
+  ): Promise<{ applied: boolean; discountPercent: number; reason?: string }> {
+    const db = await getDb();
+    const [orderCols, customerCols] = await Promise.all([
+      getTableColumns('orders').catch(() => new Set<string>()),
+      getTableColumns('customers').catch(() => new Set<string>()),
+    ]);
+    if (!orderCols.has('discount_percent') || !customerCols.has('discount_percent')) {
+      return { applied: false, discountPercent: 0, reason: 'columns_missing' };
+    }
+
+    const hasDiscountSource = orderCols.has('discount_source');
+    const hasDiscountLocked = orderCols.has('discount_locked');
+    const hasBonusSpentCol = orderCols.has('bonus_spent');
+    const hasIsCancelled = orderCols.has('is_cancelled');
+    const hasIsInternal = orderCols.has('is_internal');
+    const hasPaymentChannel = orderCols.has('payment_channel');
+    const hasUpdatedAt = orderCols.has('updated_at');
+
+    const order = await db.get<Record<string, unknown>>(
+      `SELECT
+        id,
+        customer_id,
+        source,
+        paymentMethod,
+        prepaymentStatus,
+        COALESCE(prepaymentAmount, 0) AS prepaymentAmount,
+        COALESCE(discount_percent, 0) AS discount_percent,
+        ${hasDiscountSource ? "COALESCE(discount_source, 'none')" : "'none'"} AS discount_source,
+        ${hasDiscountLocked ? 'COALESCE(discount_locked, 0)' : '0'} AS discount_locked,
+        ${hasBonusSpentCol ? 'COALESCE(bonus_spent, 0)' : '0'} AS bonus_spent,
+        ${hasIsCancelled ? 'COALESCE(is_cancelled, 0)' : '0'} AS is_cancelled,
+        ${hasIsInternal ? 'COALESCE(is_internal, 0)' : '0'} AS is_internal,
+        ${hasPaymentChannel ? 'payment_channel' : 'NULL'} AS payment_channel
+      FROM orders
+      WHERE id = ?`,
+      [orderId],
+    );
+    if (!order) {
+      return { applied: false, discountPercent: 0, reason: 'order_not_found' };
+    }
+
+    const currentPct = Number(order.discount_percent || 0);
+    const currentSource = String(order.discount_source || 'none');
+
+    const resetPersonalDiscount = async () => {
+      const sets = ['discount_percent = 0'];
+      if (hasDiscountSource) sets.push("discount_source = 'none'");
+      if (hasUpdatedAt) sets.push("updated_at = datetime('now')");
+      await db.run(`UPDATE orders SET ${sets.join(', ')} WHERE id = ?`, [orderId]);
+    };
+
+    if (Number(order.discount_locked) === 1) {
+      return { applied: false, discountPercent: currentPct, reason: 'locked' };
+    }
+    if (
+      Number(order.is_cancelled) === 1 ||
+      Number(order.is_internal) === 1 ||
+      String(order.payment_channel || '').toLowerCase() === 'internal'
+    ) {
+      return { applied: false, discountPercent: currentPct, reason: 'excluded_order' };
+    }
+    if (
+      currentPct < 0 ||
+      currentSource === 'manual' ||
+      currentSource === 'approved_override' ||
+      currentSource === 'auto_legal'
+    ) {
+      return { applied: false, discountPercent: currentPct, reason: currentSource || 'manual' };
+    }
+    if (!hasDiscountSource && currentPct !== 0 && !options?.resetIfZero) {
+      return { applied: false, discountPercent: currentPct, reason: 'existing_discount' };
+    }
+
+    if (options?.hasBonusSpent || Number(order.bonus_spent || 0) > 0) {
+      if (currentSource === 'customer_personal' && currentPct > 0) {
+        await resetPersonalDiscount();
+      }
+      return { applied: false, discountPercent: 0, reason: 'bonus_spent_present' };
+    }
+
+    const isWebsite = String(order.source || '').toLowerCase() === 'website';
+    if (isWebsite) {
+      const prepay = Number(order.prepaymentAmount || 0);
+      const method = String(order.paymentMethod || '').toLowerCase();
+      const prepayStatus = String(order.prepaymentStatus || '').toLowerCase();
+      // orders.paymentMethod имеет DEFAULT 'online' в SQLite, поэтому без paymentMethodHint
+      // считаем заказ онлайн только при явном статусе оплаты/ожидания.
+      const isOnline =
+        options?.paymentMethodHint === 'online' ||
+        (options?.paymentMethodHint !== 'offline' &&
+          method === 'online' &&
+          (prepayStatus === 'pending' ||
+            prepayStatus === 'paid' ||
+            prepayStatus === 'succeeded' ||
+            prepayStatus === 'completed'));
+      if (isOnline || prepay > 0) {
+        return {
+          applied: false,
+          discountPercent: currentPct,
+          reason: isOnline ? 'website_online_payment' : 'website_prepayment',
+        };
+      }
+    }
+
+    const customerId = order.customer_id != null && Number(order.customer_id) > 0 ? Number(order.customer_id) : null;
+    if (!customerId) {
+      if (options?.resetIfZero && currentSource === 'customer_personal') {
+        await resetPersonalDiscount();
+      }
+      return { applied: false, discountPercent: 0, reason: 'no_customer' };
+    }
+
+    const customer = await db.get<{ discount_percent?: number | null }>(
+      'SELECT discount_percent FROM customers WHERE id = ?',
+      [customerId],
+    );
+    const custDiscount = Number(customer?.discount_percent || 0);
+    if (!ALLOWED_CUSTOMER_DISCOUNT_PERCENTS.has(custDiscount) || custDiscount <= 0) {
+      if (options?.resetIfZero && currentSource === 'customer_personal') {
+        await resetPersonalDiscount();
+      }
+      return { applied: false, discountPercent: 0, reason: 'no_customer_discount' };
+    }
+
+    const sets = ['discount_percent = ?'];
+    if (hasDiscountSource) sets.push("discount_source = 'customer_personal'");
+    if (hasUpdatedAt) sets.push("updated_at = datetime('now')");
+    await db.run(`UPDATE orders SET ${sets.join(', ')} WHERE id = ?`, [custDiscount, orderId]);
+    return { applied: true, discountPercent: custDiscount };
   }
 
   /**
@@ -1095,7 +1297,18 @@ export class OrderService {
       })
     }
 
-    const updated = await db.get<any>('SELECT * FROM orders WHERE id = ?', [id])
+    try {
+      await this.applyCustomerPersonalDiscount(id, { resetIfZero: true })
+    } catch (personalErr) {
+      logger.warn('[updateOrderCustomer] применение персональной скидки не выполнено', {
+        orderId: id,
+        error: (personalErr as Error).message,
+      })
+    }
+
+    const updated =
+      (await OrderRepository.getOrderById(id).catch(() => null)) ??
+      (await db.get<any>('SELECT * FROM orders WHERE id = ?', [id]))
     const refreshedItems = await OrderRepository.getItemsByOrderId(id)
     return OrderService.orderForApi(
       attachAmountsToOrder({ ...(updated as any), items: refreshedItems }) as Order
@@ -2413,14 +2626,24 @@ export class OrderService {
     offset?: number;
     all?: boolean;
     light?: boolean;
-  }) {
+  }, options?: { shouldCancel?: () => boolean }) {
     const orders = await OrderRepository.searchOrders(userId, searchParams)
+    if (options?.shouldCancel?.()) return []
     const orderIds = (orders as Order[]).map((o) => o.id)
-    const itemsByOrderId = await OrderRepository.getItemsByOrderIds(orderIds)
+    const itemsByOrderId = await OrderRepository.getItemsByOrderIds(orderIds, { useReadDb: true })
     for (const order of orders as Order[]) {
       order.items = itemsByOrderId.get(order.id) ?? []
     }
-    return (orders as Order[]).map((o) => OrderService.orderForApi(o as any) as Order)
+    const withAmounts = (orders as Order[]).map(
+      (o) => attachAmountsToOrder(o as Parameters<typeof attachAmountsToOrder>[0]) as unknown as Order,
+    )
+    const prepared = searchParams.light
+      ? withAmounts.map((o) => ({
+          ...o,
+          items: (o.items ?? []).map(stripHeavyItemParamsForLightList),
+        }))
+      : withAmounts
+    return prepared.map((o) => OrderService.orderForApi(o as any) as Order)
   }
 
   static async getOrdersStats(userId: number, dateFrom?: string, dateTo?: string) {

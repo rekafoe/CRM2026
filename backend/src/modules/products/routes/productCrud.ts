@@ -455,6 +455,9 @@ router.post('/setup', asyncHandler(async (req, res) => {
     );
 
     await db.exec('COMMIT');
+    invalidateCacheByPattern('product_schema:');
+    invalidateCacheByPattern('site_category_catalog:');
+    invalidateCacheByPattern('product_categories');
 
     res.status(201).json({ success: true, data: { id: productId, name: productPayload.name } });
   } catch (error: any) {
@@ -508,6 +511,9 @@ router.post('/:productId/duplicate', asyncHandler(async (req, res) => {
     await normalizeDuplicatedTemplateConfigs(db, newProductId);
 
     await db.exec('COMMIT');
+    invalidateCacheByPattern('product_schema:');
+    invalidateCacheByPattern('site_category_catalog:');
+    invalidateCacheByPattern('product_categories');
     logger.info('Product duplicated', { sourceId, newProductId, name: newName });
     res.status(201).json({ success: true, data: { id: newProductId, name: newName } });
   } catch (error: any) {
@@ -629,6 +635,10 @@ router.post('/', async (req, res) => {
       logger.info('Operations auto-attached', { productId: result.lastID, operationsAdded });
     }
 
+    invalidateCacheByPattern('product_schema:');
+    invalidateCacheByPattern('site_category_catalog:');
+    invalidateCacheByPattern('product_categories');
+
     res.json({
       id: result.lastID,
       category_id: resolvedCategoryId,
@@ -731,6 +741,9 @@ router.put('/:id', async (req, res) => {
     values.push(id);
 
     await db.run(`UPDATE products SET ${setFields.join(', ')} WHERE id = ?`, values);
+    invalidateCacheByPattern('product_schema:');
+    invalidateCacheByPattern('site_category_catalog:');
+    invalidateCacheByPattern('product_categories');
     logger.info('Product updated', { productId: id, fields: Object.keys(updates) });
     res.json({ success: true, updated: 1 });
   } catch (error) {
@@ -773,6 +786,9 @@ router.delete('/:id', asyncHandler(async (req, res) => {
     return;
   }
 
+  invalidateCacheByPattern('product_schema:');
+  invalidateCacheByPattern('site_category_catalog:');
+  invalidateCacheByPattern('product_categories');
   logger.info('Product deleted', { productId: id, productName: product.name });
   res.json({ success: true });
 }));

@@ -864,25 +864,31 @@ async function execSearchKnowledgeBase(args: Record<string, unknown>) {
     const rows = await db.all<Array<{
       id: number
       title: string
-      summary: string | null
+      excerpt: string | null
+      content_plain: string | null
       content_json: string | null
       category_name: string | null
     }>>(
-      `SELECT a.id, a.title, a.summary, a.content_json, c.name AS category_name
+      `SELECT a.id, a.title, a.excerpt, a.content_plain, a.content_json, c.name AS category_name
        FROM kb_articles a
        LEFT JOIN kb_categories c ON c.id = a.category_id
        WHERE a.status = 'published'
-         AND (LOWER(a.title) LIKE LOWER(?) OR LOWER(COALESCE(a.summary, '')) LIKE LOWER(?) OR LOWER(COALESCE(a.content_json, '')) LIKE LOWER(?))
+         AND (
+           LOWER(a.title) LIKE LOWER(?)
+           OR LOWER(COALESCE(a.excerpt, '')) LIKE LOWER(?)
+           OR LOWER(COALESCE(a.content_plain, '')) LIKE LOWER(?)
+           OR LOWER(COALESCE(a.content_json, '')) LIKE LOWER(?)
+         )
        ORDER BY a.updated_at DESC
        LIMIT 5`,
-      [like, like, like],
+      [like, like, like, like],
     )
 
     return {
       articles: rows.map((r) => {
-        let excerpt = r.summary || ''
-        let body = ''
-        if (r.content_json) {
+        let excerpt = r.excerpt || ''
+        let body = r.content_plain || ''
+        if (!body && r.content_json) {
           try {
             body = extractPlainTextFromTipTap(JSON.parse(r.content_json), 1200)
           } catch {}

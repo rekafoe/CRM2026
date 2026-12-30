@@ -126,6 +126,31 @@ describe('pricingGroupService', () => {
       expect(configuration.material_id).toBe(12);
       expect(configuration.priceType).toBe('online');
     });
+
+    it('восстанавливает finishing из selectedOperations и пробрасывает size_id/print_technology', () => {
+      const { productId, configuration } = configurationFromItemParams({
+        productId: 141,
+        size_id: '89x64',
+        print_technology: 'laser_prof',
+        specifications: {
+          material_id: 42,
+          print_color_mode: 'color',
+          sides: 1,
+          selectedOperations: [
+            { operationId: 0, operationType: 'print', quantity: 2 },
+            { operationId: 10, quantity: 2 },
+            { operationId: 11, variantId: 22, quantity: 3 },
+          ],
+        },
+      });
+      expect(productId).toBe(141);
+      expect(configuration.size_id).toBe('89x64');
+      expect(configuration.print_technology).toBe('laser_prof');
+      expect(configuration.finishing).toEqual([
+        { service_id: 10 },
+        { service_id: 11, variant_id: 22 },
+      ]);
+    });
   });
 
   describe('quoteLines', () => {

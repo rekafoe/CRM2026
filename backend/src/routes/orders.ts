@@ -261,6 +261,8 @@ router.get(
 router.post('/from-website/with-files', requireWebsiteOrderApiKey, uploadOrderFilesMemory.any(), asyncHandler(OrderController.createOrderFromWebsiteWithFiles))
 
 /** Актуальный статус website-заказа для личного кабинета (pull-синхронизация на localhost). */
+router.get('/from-website/statuses', requireWebsiteOrderApiKey, asyncHandler(OrderController.getWebsiteOrderStatusesBatch))
+router.post('/from-website/statuses', requireWebsiteOrderApiKey, asyncHandler(OrderController.getWebsiteOrderStatusesBatch))
 router.get('/from-website/:orderId/status', requireWebsiteOrderApiKey, asyncHandler(OrderController.getWebsiteOrderStatus))
 router.post(
   '/from-website/confirm-prepayment',
@@ -1873,5 +1875,11 @@ router.post('/:id/normalize-prices', asyncHandler(async (req, res) => {
   }
   res.json({ orderId, updated })
 }))
+
+/** Полная карточка одного заказа (с designState/photoBatch) — вызывается при открытии в OrderPool. */
+router.get('/:id', (req, res, next) => {
+  if (!/^\d+$/.test(req.params.id)) return next()
+  return asyncHandler(OrderController.getOrderById)(req, res, next)
+})
 
 export default router

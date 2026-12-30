@@ -19,6 +19,7 @@ import {
   springTotalPages,
   type CoverPrintChoice,
 } from '../../../utils/boundProductPreset';
+import { resolveCustomTrimAnchorSizeId } from '../utils/simplifiedConfig';
 
 export interface ParamsSectionSpecs {
   productType: string;
@@ -202,13 +203,20 @@ export const ParamsSection: React.FC<ParamsSectionProps> = ({
           const chooseCustomSize = () => {
             const fallbackWidth = customFormat.width || (selectedSize ? String(selectedSize.width_mm) : '');
             const fallbackHeight = customFormat.height || (selectedSize ? String(selectedSize.height_mm) : '');
+            const anchorSizeId = resolveCustomTrimAnchorSizeId(
+              simplifiedSizes,
+              schema?.template?.simplified as { custom_trim_pricing_size_id?: number | string } | undefined
+            );
             setIsCustomFormat(true);
             setCustomFormat(() => ({ width: fallbackWidth, height: fallbackHeight }));
             if (fallbackWidth && fallbackHeight) {
               updateSpecs({
+                ...(anchorSizeId != null ? { size_id: anchorSizeId } : {}),
                 format: `${fallbackWidth}×${fallbackHeight}`,
                 customFormat: { width: fallbackWidth, height: fallbackHeight },
               }, true);
+            } else if (anchorSizeId != null) {
+              updateSpecs({ size_id: anchorSizeId }, true);
             }
           };
           return (

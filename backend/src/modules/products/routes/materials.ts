@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { getDb } from '../../../db';
 import { logger } from '../../../utils/logger';
+import { invalidateCacheByPattern } from '../../../utils/dataCache';
 
 const router = Router();
 
@@ -46,6 +47,7 @@ router.post('/:productId/materials', async (req, res) => {
       [productId, material_id, qty_per_sheet || 1.0, is_required ? 1 : 0]
     );
 
+    invalidateCacheByPattern(`product_schema:${productId}:`);
     logger.info('Material added to product', { productId, material_id });
     res.json({ success: true });
   } catch (error) {
@@ -80,6 +82,7 @@ router.post('/:productId/materials/bulk', async (req, res) => {
         added.push(material.material_id);
       }
       await db.run('COMMIT');
+      invalidateCacheByPattern(`product_schema:${productId}:`);
       logger.info('Materials added to product (bulk)', { productId, count: added.length });
       res.json({ success: true, added: added.length, materials: added });
     } catch (error) {
@@ -98,6 +101,7 @@ router.delete('/:productId/materials/:materialId', async (req, res) => {
     const db = await getDb();
 
     await db.run(`DELETE FROM product_materials WHERE product_id = ? AND material_id = ?`, [productId, materialId]);
+    invalidateCacheByPattern(`product_schema:${productId}:`);
     logger.info('Material removed from product', { productId, materialId });
     res.json({ success: true });
   } catch (error) {

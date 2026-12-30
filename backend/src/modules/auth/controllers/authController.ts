@@ -25,7 +25,15 @@ export class AuthController {
       const user = await AuthService.getCurrentUser(token)
       res.json(user)
     } catch (error: any) {
-      res.status(401).json({ message: error.message })
+      if (error?.message === 'Неверный токен') {
+        res.status(401).json({ message: error.message })
+        return
+      }
+      if (error?.code === 'SQLITE_BUSY' || error?.code === 'SQLITE_LOCKED') {
+        res.status(503).json({ message: 'База временно занята, повторите запрос' })
+        return
+      }
+      res.status(500).json({ message: 'Ошибка загрузки пользователя' })
     }
   }
 }

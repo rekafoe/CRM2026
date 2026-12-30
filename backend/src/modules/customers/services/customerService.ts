@@ -7,6 +7,20 @@ import { hasColumn } from '../../../utils/tableSchemaCache'
 
 const CUSTOMER_SOURCE_VALUES = new Set(['crm', 'website', 'telegram', 'mini_app'])
 
+export const ALLOWED_CUSTOMER_DISCOUNT_PERCENTS = new Set([0, 5, 10, 15, 20, 25])
+
+export function normalizeCustomerDiscountPercent(value: unknown): number {
+  if (value === null || value === undefined || value === '') return 0
+  if (typeof value === 'boolean') {
+    throw new Error('Персональная скидка клиента должна быть 0, 5, 10, 15, 20 или 25%')
+  }
+  const n = Number(value)
+  if (!Number.isFinite(n) || !ALLOWED_CUSTOMER_DISCOUNT_PERCENTS.has(n)) {
+    throw new Error('Персональная скидка клиента должна быть 0, 5, 10, 15, 20 или 25%')
+  }
+  return n
+}
+
 function normalizeCustomerSource(input?: string | null): 'crm' | 'website' | 'telegram' | 'mini_app' {
   const s = input != null && String(input).trim() ? String(input).trim() : 'crm'
   return (CUSTOMER_SOURCE_VALUES.has(s) ? s : 'crm') as 'crm' | 'website' | 'telegram' | 'mini_app'
@@ -45,6 +59,8 @@ export interface Customer {
   email?: string;
   address?: string;
   notes?: string;
+  /** Персональная скидка клиента (%): 0, 5, 10, 15, 20, 25 (только админ) */
+  discount_percent?: number;
   /** 1 = рассылки разрешены; учитывается вместе с email_unsubscribed_at */
   marketing_opt_in?: number;
   email_unsubscribed_at?: string | null;
@@ -302,6 +318,7 @@ export class CustomerService {
     email?: string
     address?: string
     notes?: string
+    discount_percent?: number | null
     /** По умолчанию crm (ручное создание в CRM) */
     source?: string
     /** По умолчанию рассылки разрешены, пока клиент не отказался */
@@ -332,6 +349,9 @@ export class CustomerService {
     if (managerUserId) await this.assertManagerUser(managerUserId)
     const hasLegalGroupCol = await hasColumn('customers', 'legal_group_id').catch(() => false)
     const legalGroupId = data.type === 'legal' && data.legal_group_id ? Number(data.legal_group_id) : null
+    const hasDiscountCol = await hasColumn('customers', 'discount_percent').catch(() => false)
+    const discountPercent = normalizeCustomerDiscountPercent(data.discount_percent)
+    const normalizedNotes = data.notes !== undefined ? (String(data.notes ?? '').trim() || null) : null
     const insertCols = [
       'type', 'first_name', 'last_name', 'middle_name',
       'company_name', 'legal_name', 'tax_id',
@@ -339,6 +359,7 @@ export class CustomerService {
       'signer_position', 'signer_position_genitive', 'signer_name', 'signer_name_genitive', 'authority_basis',
       'manager_user_id',
       ...(hasLegalGroupCol ? ['legal_group_id'] : []),
+      ...(hasDiscountCol ? ['discount_percent'] : []),
       'phone', 'email', 'address', 'notes',
       'source',
       'marketing_opt_in', 'unsubscribe_token',
@@ -361,10 +382,11 @@ export class CustomerService {
       data.authority_basis || null,
       managerUserId,
       ...(hasLegalGroupCol ? [legalGroupId] : []),
+      ...(hasDiscountCol ? [discountPercent] : []),
       data.phone || null,
       data.email || null,
       data.address || null,
-      data.notes || null,
+      normalizedNotes,
       src,
       marketingOptIn,
       unsubToken,
@@ -411,6 +433,7 @@ export class CustomerService {
       email?: string
       address?: string
       notes?: string
+      discount_percent?: number | null
       marketing_opt_in?: 0 | 1
     }
   ): Promise<Customer> {
@@ -463,6 +486,16 @@ export class CustomerService {
       legalGroupId = data.legal_group_id ? Number(data.legal_group_id) : null
     }
 
+    const hasDiscountCol = await hasColumn('customers', 'discount_percent').catch(() => false)
+    const discountPercent =
+      data.discount_percent !== undefined
+        ? normalizeCustomerDiscountPercent(data.discount_percent)
+        : (existing.discount_percent ?? 0)
+    const nextNotes =
+      data.notes !== undefined
+        ? (String(data.notes ?? '').trim() || null)
+        : existing.notes
+
     await db.run(
       `UPDATE customers SET
         type = ?,
@@ -481,6 +514,7 @@ export class CustomerService {
         authority_basis = ?,
         manager_user_id = ?,
         ${hasLegalGroupCol ? 'legal_group_id = ?,' : ''}
+        ${hasDiscountCol ? 'discount_percent = ?,' : ''}
         phone = ?,
         email = ?,
         address = ?,
@@ -506,10 +540,11 @@ export class CustomerService {
         data.authority_basis !== undefined ? data.authority_basis : existing.authority_basis,
         managerUserId,
         ...(hasLegalGroupCol ? [legalGroupId] : []),
+        ...(hasDiscountCol ? [discountPercent] : []),
         data.phone !== undefined ? data.phone : existing.phone,
         data.email !== undefined ? data.email : existing.email,
         data.address !== undefined ? data.address : existing.address,
-        data.notes !== undefined ? data.notes : existing.notes,
+        nextNotes,
         mOptIn,
         unsubscribedAt,
         now,
@@ -593,6 +628,7 @@ export class CustomerService {
       email: row.email || undefined,
       address: row.address || undefined,
       notes: row.notes || undefined,
+      discount_percent: Number(row.discount_percent) > 0 ? Number(row.discount_percent) : 0,
       source: normalizeCustomerSource(row.source),
       marketing_opt_in: row.marketing_opt_in == null ? 1 : Number(row.marketing_opt_in),
       email_unsubscribed_at: row.email_unsubscribed_at ?? null,

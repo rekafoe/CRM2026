@@ -21,12 +21,27 @@ export const CustomerDetailOverviewPanel: React.FC<CustomerDetailOverviewPanelPr
   customerMetrics,
 }) => {
   const typeLabel = customer.type === 'legal' ? 'Юридическое лицо' : 'Физическое лицо';
+  const personalDiscount = Number(customer.discount_percent ?? 0);
+  const customerNotes = (customer.notes || '').trim();
 
   return (
     <div>
       <div className="customer-detail-view__section-head">
         <h2 className="customer-detail-view__title">{displayName}</h2>
-        <p className="customer-detail-view__subtitle">{typeLabel}</p>
+        <p className="customer-detail-view__subtitle">
+          {typeLabel}
+          {personalDiscount > 0 ? (
+            <span className="customer-overview-discount-pill">
+              Персональная скидка: −{personalDiscount}%
+            </span>
+          ) : null}
+        </p>
+        {customerNotes ? (
+          <div className="customer-overview-note">
+            <div className="customer-overview-note__title">Заметка по клиенту</div>
+            <div className="customer-overview-note__text">{customerNotes}</div>
+          </div>
+        ) : null}
         {customer.type === 'legal' && (
           <LegalCustomerLedgerCard customerId={customer.id} />
         )}

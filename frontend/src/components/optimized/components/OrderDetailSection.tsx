@@ -505,7 +505,13 @@ export const OrderDetailSection: React.FC<OrderDetailSectionProps> = React.memo(
                     setDiscountMenuOpen((v) => !v);
                   }}
                   className="pc-btn pc-btn--quiet"
-                  title={selectedOrder.discount_locked ? 'Скидка зафиксирована после выпуска документа или завершения' : 'Скидка или наценка на итог заказа'}
+                  title={
+                    selectedOrder.discount_locked
+                      ? 'Скидка зафиксирована после выпуска документа или завершения'
+                      : selectedOrder.discount_source === 'customer_personal' && discountPercent > 0
+                        ? `Персональная скидка клиента ${discountPercent}%`
+                        : 'Скидка или наценка на итог заказа'
+                  }
                 >
                   <AppIcon name="tag" size="xs" /> {selectedOrder.discount_locked ? '🔒 ' : ''}{discountPercent > 0 ? `Скидка ${discountPercent}%` : discountPercent < 0 ? `Наценка ${-discountPercent}%` : 'Скидка'}
                 </button>
@@ -572,6 +578,39 @@ export const OrderDetailSection: React.FC<OrderDetailSectionProps> = React.memo(
             orderPrepayment={selectedOrder.prepaymentAmount}
             orderStatus={selectedOrder.status}
           />
+          {(() => {
+            const custDiscount = Number(selectedOrder.customer?.discount_percent ?? 0);
+            if (
+              custDiscount <= 0 ||
+              discountPercent !== 0 ||
+              selectedOrder.discount_source === 'auto_legal' ||
+              selectedOrder.is_cancelled === 1
+            ) {
+              return null;
+            }
+            const bonus = Number(orderAmounts.bonusSpent ?? 0);
+            const prepay = Number(selectedOrder.prepaymentAmount ?? 0);
+            const method = String(selectedOrder.paymentMethod ?? '').toLowerCase();
+            const prepayStatus = String(selectedOrder.prepaymentStatus ?? '').toLowerCase();
+            const isOnline =
+              method === 'online' &&
+              (prepayStatus === 'pending' || prepayStatus === 'paid' || prepayStatus === 'succeeded' || prepayStatus === 'completed');
+            const reason =
+              bonus > 0
+                ? 'списаны бонусы'
+                : isOnline
+                  ? 'онлайн-оплата'
+                  : prepay > 0
+                    ? 'внесена предоплата'
+                    : selectedOrder.discount_locked
+                      ? 'скидка зафиксирована'
+                      : 'скидка не применена или сброшена';
+            return (
+              <div className="order-detail-personal-discount-notice">
+                У клиента закреплена скидка {custDiscount}% — не применена автоматически ({reason}).
+              </div>
+            );
+          })()}
         </div>
         <div className="pc-order-work">
           <h3>Работа по заказу</h3>

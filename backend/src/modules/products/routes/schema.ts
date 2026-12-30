@@ -1,6 +1,7 @@
 import { Router } from 'express';
-import { getDb } from '../../../db';
+import { getDb, getReadDb } from '../../../db';
 import { logger } from '../../../utils/logger';
+import { getCachedData } from '../../../utils/dataCache';
 import { getTableColumns } from '../../../utils/tableSchemaCache';
 import {
   normalizeConfigDataForPersistence,
@@ -18,7 +19,6 @@ import {
   loadPrintTechnologies,
   DEFAULT_COLOR_MODE_OPTIONS,
 } from './helpers';
-import { syncSimplifiedOperations } from './configs';
 import { PricingServiceRepository } from '../../pricing/repositories/serviceRepository';
 import { PriceTypeRepository } from '../../pricing/repositories/priceTypeRepository';
 import {
@@ -197,7 +197,7 @@ async function loadClientPrintTechnologyNames(
 router.get('/:productId/tier-prices', async (req, res) => {
   try {
     const { productId } = req.params;
-    const db = await getDb();
+    const db = typeof getReadDb === 'function' ? await getReadDb() : await getDb();
 
     const product = await db.get('SELECT id, name FROM products WHERE id = ?', [productId]);
     if (!product) {
@@ -275,70 +275,68 @@ router.get('/:productId/tier-prices', async (req, res) => {
   }
 });
 
+const PRODUCT_SCHEMA_NOT_FOUND = Symbol('PRODUCT_SCHEMA_NOT_FOUND');
+
 router.get('/:productId/schema', async (req, res) => {
   try {
     const { productId } = req.params;
     const compactMode = String(req.query.compact || '').toLowerCase();
     const isCompact = compactMode === '1' || compactMode === 'true' || compactMode === 'yes';
+    const compactChannel: PriceTypeChannel = req.query.channel === 'mini_app' ? 'mini_app' : 'website';
+    const cacheKey = `product_schema:${productId}:${isCompact ? `compact:${compactChannel}` : 'full'}`;
 
-    logger.info('[GET /products/:id/schema] Эндпоинт вызван', { productId });
-    const db = await getDb();
+    const responseBody = await getCachedData(
+      cacheKey,
+      async () => {
+        logger.info('[GET /products/:id/schema] Эндпоинт вызван', { productId });
+        const db = typeof getReadDb === 'function' ? await getReadDb() : await getDb();
 
-    const product = await db.get('SELECT * FROM products WHERE id = ?', [productId]);
-    if (!product) {
-      return res.status(404).json({ error: 'Product not found' });
-    }
-
-    let productPrintSettings: any = null;
-    try {
-      const raw = (product as any)?.print_settings;
-      if (raw) productPrintSettings = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    } catch { productPrintSettings = null; }
-
-    let allowedPaperTypes: string[] | null = null;
-    let templateConfigData: any = null;
-    let templateConstraints: any = null;
-
-    try {
-      const templateConfig = await db.get(`
-        SELECT constraints, config_data FROM product_template_configs 
-        WHERE product_id = ? AND name = 'template' AND is_active = 1
-        ORDER BY id DESC LIMIT 1
-      `, [productId]);
-
-      if (templateConfig) {
-        if (templateConfig.constraints) {
-          templateConstraints = typeof templateConfig.constraints === 'string'
-            ? JSON.parse(templateConfig.constraints)
-            : templateConfig.constraints;
-
-          const rawAllowedPaperTypes = templateConstraints?.overrides?.allowed_paper_types;
-          if (Array.isArray(rawAllowedPaperTypes) && rawAllowedPaperTypes.length === 0) {
-            allowedPaperTypes = null;
-          } else if (rawAllowedPaperTypes) {
-            allowedPaperTypes = rawAllowedPaperTypes;
-          }
+        const product = await db.get('SELECT * FROM products WHERE id = ?', [productId]);
+        if (!product) {
+          throw PRODUCT_SCHEMA_NOT_FOUND;
         }
 
-        if (templateConfig.config_data) {
-          templateConfigData = typeof templateConfig.config_data === 'string'
-            ? JSON.parse(templateConfig.config_data)
-            : templateConfig.config_data;
-          templateConfigData = normalizeConfigDataForPersistence(templateConfigData);
-          // Запись связей операций нужна CRM-калькулятору (полная схема).
-          // Compact для сайта — чтение: синхронизация на каждом просчёте тормозит первый ответ.
-          if (!isCompact && templateConfigData?.simplified) {
-            try {
-              await syncSimplifiedOperations(db, Number(productId), templateConfigData);
-            } catch (syncErr) {
-              logger.warn('[schema] Ошибка синхронизации операций', { productId, error: (syncErr as Error).message });
+        let productPrintSettings: any = null;
+        try {
+          const raw = (product as any)?.print_settings;
+          if (raw) productPrintSettings = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        } catch { productPrintSettings = null; }
+
+        let allowedPaperTypes: string[] | null = null;
+        let templateConfigData: any = null;
+        let templateConstraints: any = null;
+
+        try {
+          const templateConfig = await db.get(`
+            SELECT constraints, config_data FROM product_template_configs 
+            WHERE product_id = ? AND name = 'template' AND is_active = 1
+            ORDER BY id DESC LIMIT 1
+          `, [productId]);
+
+          if (templateConfig) {
+            if (templateConfig.constraints) {
+              templateConstraints = typeof templateConfig.constraints === 'string'
+                ? JSON.parse(templateConfig.constraints)
+                : templateConfig.constraints;
+
+              const rawAllowedPaperTypes = templateConstraints?.overrides?.allowed_paper_types;
+              if (Array.isArray(rawAllowedPaperTypes) && rawAllowedPaperTypes.length === 0) {
+                allowedPaperTypes = null;
+              } else if (rawAllowedPaperTypes) {
+                allowedPaperTypes = rawAllowedPaperTypes;
+              }
+            }
+
+            if (templateConfig.config_data) {
+              templateConfigData = typeof templateConfig.config_data === 'string'
+                ? JSON.parse(templateConfig.config_data)
+                : templateConfig.config_data;
+              templateConfigData = normalizeConfigDataForPersistence(templateConfigData);
             }
           }
+        } catch (error) {
+          logger.warn('Failed to load template config', error);
         }
-      }
-    } catch (error) {
-      logger.warn('Failed to load template config', error);
-    }
 
     let productMaterialsQuery = `
       SELECT 
@@ -702,7 +700,6 @@ router.get('/:productId/schema', async (req, res) => {
         }
       }
       const tierBoundaries = collectTierBoundariesFromSimplified(schema.template.simplified);
-      const compactChannel: PriceTypeChannel = req.query.channel === 'mini_app' ? 'mini_app' : 'website';
       let channelCatalog: PriceTypeDTO[] | null = null;
       try {
         channelCatalog = await PriceTypeRepository.list(true);
@@ -766,11 +763,19 @@ router.get('/:productId/schema', async (req, res) => {
         ...(tierBoundaries.length > 0 ? { tier_boundaries: tierBoundaries } : {}),
         ...(Object.keys(priceTypeInfo).length > 0 ? { price_type_info: priceTypeInfo } : {}),
       };
-      return res.json({ data: compactSchema, meta: { compact: true } });
+      return { data: compactSchema, meta: { compact: true } };
     }
 
-    res.json({ data: schema });
+    return { data: schema };
+      },
+      45_000,
+    );
+
+    res.json(responseBody);
   } catch (error) {
+    if (error === PRODUCT_SCHEMA_NOT_FOUND) {
+      return res.status(404).json({ error: 'Product not found' });
+    }
     logger.error('Error fetching product schema', error);
     res.status(500).json({ error: 'Failed to fetch product schema' });
   }

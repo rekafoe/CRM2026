@@ -101,6 +101,8 @@ export interface Customer {
   email?: string;
   address?: string;
   notes?: string;
+  /** Персональная скидка клиента (%): 0, 5, 10, 15, 20, 25 (только админ) */
+  discount_percent?: number;
   /** 1 = рассылки разрешены, 0 = клиент отказался */
   marketing_opt_in?: number;
   email_unsubscribed_at?: string | null;

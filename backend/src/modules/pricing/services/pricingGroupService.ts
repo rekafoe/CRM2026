@@ -73,6 +73,26 @@ export function buildGroupKey(configuration: Record<string, unknown>): string | 
   return `${Number(materialId)}|${normStr(tech)}|${normStr(color)}|${normStr(sides)}`;
 }
 
+function finishingFromSelectedOperations(
+  rawOps: unknown
+): Array<{ service_id: number; variant_id?: number }> | null {
+  if (!Array.isArray(rawOps) || rawOps.length === 0) return null;
+  const mapped: Array<{ service_id: number; variant_id?: number }> = [];
+  for (const raw of rawOps) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const op = raw as Record<string, unknown>;
+    if (String(op.operationType ?? op.operation_type ?? '').toLowerCase() === 'print') continue;
+    const serviceId = Number(op.service_id ?? op.serviceId ?? op.operationId ?? op.operation_id);
+    if (!Number.isFinite(serviceId) || serviceId <= 0) continue;
+    const variantId = Number(op.variant_id ?? op.variantId);
+    mapped.push({
+      service_id: serviceId,
+      ...(Number.isFinite(variantId) && variantId > 0 ? { variant_id: variantId } : {}),
+    });
+  }
+  return mapped.length > 0 ? mapped : null;
+}
+
 export function configurationFromItemParams(params: Record<string, unknown>): {
   productId: number | null;
   configuration: Record<string, unknown>;
@@ -83,14 +103,55 @@ export function configurationFromItemParams(params: Record<string, unknown>): {
       ? (params.specifications as Record<string, unknown>)
       : {};
 
+  const calcConfigRaw =
+    params.crmCalculateConfiguration &&
+    typeof params.crmCalculateConfiguration === 'object' &&
+    !Array.isArray(params.crmCalculateConfiguration)
+      ? (params.crmCalculateConfiguration as Record<string, unknown>)
+      : null;
+
+  const calcConfigBase: Record<string, unknown> = {};
+  if (calcConfigRaw) {
+    for (const [k, v] of Object.entries(calcConfigRaw)) {
+      if (
+        v === undefined ||
+        k === 'print_without_material' ||
+        k === 'orderPricingContext' ||
+        k === 'quantity' ||
+        k === 'product_id' ||
+        k === 'productId' ||
+        k === 'pricingType'
+      ) {
+        continue;
+      }
+      calcConfigBase[k] = v;
+    }
+  }
+
   const productIdRaw = params.productId ?? params.product_id ?? specs.productId;
   const productId =
     productIdRaw != null && Number.isFinite(Number(productIdRaw)) && Number(productIdRaw) > 0
       ? Number(productIdRaw)
       : null;
 
+  const topSizeId = params.size_id ?? params.sizeId;
+  const topPrintTech = params.print_technology ?? params.printTechnology;
+  const topPrintColor = params.print_color_mode ?? params.printColorMode;
+  const topPrintSides = params.print_sides_mode ?? params.printSidesMode;
+
   const configuration: Record<string, unknown> = {
+    ...calcConfigBase,
     ...specs,
+    ...(specs.size_id == null && calcConfigBase.size_id == null && topSizeId != null ? { size_id: topSizeId } : {}),
+    ...(specs.print_technology == null && calcConfigBase.print_technology == null && topPrintTech != null
+      ? { print_technology: topPrintTech }
+      : {}),
+    ...(specs.print_color_mode == null && calcConfigBase.print_color_mode == null && topPrintColor != null
+      ? { print_color_mode: topPrintColor }
+      : {}),
+    ...(specs.print_sides_mode == null && calcConfigBase.print_sides_mode == null && topPrintSides != null
+      ? { print_sides_mode: topPrintSides }
+      : {}),
     ...(params.priceType != null ? { priceType: params.priceType } : {}),
     ...(params.price_type != null ? { price_type: params.price_type } : {}),
     ...(params.urgency != null ? { urgency: params.urgency } : {}),
@@ -99,6 +160,15 @@ export function configurationFromItemParams(params: Record<string, unknown>): {
     ...(params.pages != null ? { pages: params.pages } : {}),
     ...(specs.pages != null ? { pages: specs.pages } : {}),
   };
+
+  if (!Array.isArray(configuration.finishing)) {
+    const derivedFinishing = finishingFromSelectedOperations(
+      specs.selectedOperations ?? params.selectedOperations
+    );
+    if (derivedFinishing) {
+      configuration.finishing = derivedFinishing;
+    }
+  }
 
   const sheetsRaw =
     params.sheetsNeeded ??

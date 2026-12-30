@@ -39,10 +39,15 @@ const DB_FILE = resolveDatabasePath()
 
 let dbInstance: Database | null = null
 let initPromise: Promise<Database> | null = null
+let readDbInstance: Database | null = null
+let readInitPromise: Promise<Database> | null = null
 
-// Отключаем опасные миграции, которые удаляют данные
+// Отключаем опасные миграции, которые удаляют или портят данные
 const DISABLED_MIGRATIONS = new Set<string>([
   '20250201000001_remove_legacy_pricing_tables',  // Удаляет product_operations_link!
+  '20260323000000_force_recreate_items_fk',  // Синтаксическая ошибка (DEFAULT datetime('now') без скобок); пересоздание items снесёт новые индексы (idx_items_search_text_order и др.)
+  '20260508130000_plotter_cut_per_meter_extend_services',  // Синтаксическая ошибка (DEFAULT datetime('now') без скобок) и DROP TABLE post_processing_services без foreign_keys = OFF при 10+ ON DELETE CASCADE
+  '20260805203000_laminate_per_m2_to_per_meter',  // Падает на CHECK(price_unit) ПОСЛЕ UPDATE price = price * widthM без транзакции на каждом рестарте
 ])
 
 export async function initDB(): Promise<Database> {
@@ -62,6 +67,9 @@ export async function initDB(): Promise<Database> {
     try {
       await db.exec('PRAGMA journal_mode = WAL;')
       await db.exec('PRAGMA busy_timeout = 30000;')
+      await db.exec('PRAGMA synchronous = NORMAL;')
+      await db.exec('PRAGMA cache_size = -64000;')
+      await db.exec('PRAGMA temp_store = MEMORY;')
     } catch (e) {
       console.log('PRAGMA WAL/busy_timeout не применены:', e)
     }
@@ -95,6 +103,44 @@ export async function getDb(): Promise<Database> {
     throw new Error('Database not initialized. Call initDB() first.')
   }
   return dbInstance
+}
+
+/**
+ * Отдельное read-only соединение для тяжёлых поисковых запросов (в WAL-режиме не блокирует основное соединение).
+ */
+export async function getReadDb(): Promise<Database> {
+  const mainDb = await initDB()
+  if (!DB_FILE || DB_FILE === ':memory:') {
+    return mainDb
+  }
+  if (readDbInstance) {
+    return readDbInstance
+  }
+  if (!readInitPromise) {
+    readInitPromise = (async () => {
+      try {
+        const ro = await open({
+          filename: DB_FILE,
+          driver: sqlite3.Database,
+          mode: sqlite3.OPEN_READONLY,
+        })
+        await ro.exec('PRAGMA query_only = ON;')
+        await ro.exec('PRAGMA busy_timeout = 5000;')
+        await ro.exec('PRAGMA cache_size = -32000;')
+        await ro.exec('PRAGMA temp_store = MEMORY;')
+        readDbInstance = ro
+        return ro
+      } catch (error) {
+        readInitPromise = null
+        console.warn(
+          '[db] Failed to open read-only SQLite connection, falling back to main DB:',
+          (error as Error)?.message || error,
+        )
+        return mainDb
+      }
+    })()
+  }
+  return readInitPromise
 }
 
 /**

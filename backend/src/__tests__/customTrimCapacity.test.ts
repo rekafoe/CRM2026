@@ -145,4 +145,98 @@ describe('SimplifiedPricingService: свой обрез не подменяет 
     // 1 лист × 8 шт × 1 — каталожная норма не меняется
     expect(result.finalPrice).toBeCloseTo(8, 2);
   });
+
+  it('при заданном custom_trim_pricing_size_id произвольный обрез не зависит от случайного size_id', async () => {
+    mockedGetDb.mockResolvedValue({
+      get: jest.fn(async (query: string) => {
+        if (query.includes('FROM products WHERE id = ?')) {
+          return {
+            id: 1,
+            name: 'Наклейки',
+            calculator_type: 'simplified',
+            product_type: 'stickers',
+          };
+        }
+        if (query.includes('FROM product_template_configs')) {
+          return {
+            config_data: JSON.stringify({
+              simplified: {
+                allow_custom_trim: true,
+                custom_trim_pricing_size_id: 'a4',
+                include_material_cost: false,
+                sizes: [
+                  {
+                    id: '50x50',
+                    label: '50×50 мм',
+                    width_mm: 50,
+                    height_mm: 50,
+                    min_qty: 1,
+                    items_per_sheet_override: 24,
+                    print_prices: [
+                      {
+                        technology_code: 'laser_prof',
+                        color_mode: 'color',
+                        sides_mode: 'single',
+                        tiers: [{ min_qty: 1, unit_price: 1 }],
+                      },
+                    ],
+                    material_prices: [],
+                    finishing: [],
+                  },
+                  {
+                    id: 'a4',
+                    label: 'A4',
+                    width_mm: 210,
+                    height_mm: 297,
+                    min_qty: 1,
+                    items_per_sheet_override: 2,
+                    print_prices: [
+                      {
+                        technology_code: 'laser_prof',
+                        color_mode: 'color',
+                        sides_mode: 'single',
+                        tiers: [{ min_qty: 1, unit_price: 5 }],
+                      },
+                    ],
+                    material_prices: [],
+                    finishing: [],
+                  },
+                ],
+              },
+            }),
+          };
+        }
+        return null;
+      }),
+      all: jest.fn(async () => []),
+      run: jest.fn(),
+    } as any);
+
+    const from50x50 = await SimplifiedPricingService.calculatePrice(
+      1,
+      {
+        size_id: '50x50',
+        trim_size: { width: 80, height: 80 },
+        print_technology: 'laser_prof',
+        print_color_mode: 'color',
+        print_sides_mode: 'single',
+      } as any,
+      2,
+    );
+    const fromA4 = await SimplifiedPricingService.calculatePrice(
+      1,
+      {
+        size_id: 'a4',
+        trim_size: { width: 80, height: 80 },
+        print_technology: 'laser_prof',
+        print_color_mode: 'color',
+        print_sides_mode: 'single',
+      } as any,
+      2,
+    );
+
+    // Оба расчёта идут по якорю a4 (1 лист × 2 шт × 5 = 10)
+    expect(from50x50.finalPrice).toBeCloseTo(10, 2);
+    expect(fromA4.finalPrice).toBeCloseTo(10, 2);
+  });
 });

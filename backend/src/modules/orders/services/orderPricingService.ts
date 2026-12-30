@@ -125,6 +125,7 @@ export class OrderPricingService {
 
     const quoted = await quoteLines(lines);
     let updatedCount = 0;
+    let effectiveCartTotal = 0;
 
     for (const q of quoted.lines) {
       if (q.skipped || q.error || q.finalPrice <= 0) {
@@ -150,36 +151,87 @@ export class OrderPricingService {
       }
 
       if (paramsObj.priceLockedByCalculator === true) {
+        const lockedTotal = Number(paramsObj.storedTotalCost);
+        effectiveCartTotal +=
+          Number.isFinite(lockedTotal) && lockedTotal > 0 ? lockedTotal : q.finalPrice;
         continue;
       }
+
+      const designUsageFee = await this.resolveAuthoritativeDesignUsageFee(db, paramsObj);
+      const qty = Math.max(1, Number(existing.quantity) || 1);
+      const lineTotal = Math.round((q.finalPrice + designUsageFee) * 100) / 100;
+      const unitPrice = Math.round((lineTotal / qty) * 10000) / 10000;
 
       paramsObj.pricingMeta = q.pricingMeta;
       paramsObj.sheetsNeeded = q.sheetsNeeded;
       if (paramsObj.specifications && typeof paramsObj.specifications === 'object') {
         (paramsObj.specifications as Record<string, unknown>).sheetsNeeded = q.sheetsNeeded;
       }
-      paramsObj.storedTotalCost = q.finalPrice;
+      if (Array.isArray(q.operations) && q.operations.length > 0) {
+        paramsObj.services = q.operations.map((op) => ({
+          operationId: Number(op.operationId) || 0,
+          operationName: String(op.operationName ?? ''),
+          operationType: op.operationType ?? 'print',
+          priceUnit: op.priceUnit ?? 'per_sheet',
+          unitPrice: Number(op.unitPrice) || 0,
+          quantity: Number(op.quantity) || 1,
+          totalCost: Number(op.totalCost) || 0,
+        }));
+      }
+      paramsObj.storedTotalCost = lineTotal;
+      effectiveCartTotal += lineTotal;
 
       await db.run(
         'UPDATE items SET price = ?, params = ? WHERE id = ? AND orderId = ?',
-        [q.pricePerUnit, JSON.stringify(paramsObj), itemId, orderId]
+        [unitPrice, JSON.stringify(paramsObj), itemId, orderId]
       );
       updatedCount += 1;
     }
 
     const groups = await this.getPricingGroupsForOrder(orderId);
+    const cartTotal = Math.round(effectiveCartTotal * 100) / 100;
 
     logger.info('[OrderPricingService] пересчёт завершён', {
       orderId,
       updatedCount,
-      cartTotal: quoted.cartTotal,
+      cartTotal,
       groupsCount: groups.length,
     });
 
     return {
       updatedCount,
-      cartTotal: quoted.cartTotal,
+      cartTotal,
       groups,
     };
+  }
+
+  /**
+   * Плата за шаблон редактора (Y — разово на позицию, не × qty).
+   * Берётся авторитетно из design_templates.usage_fee, fallback — params.designUsageFee.
+   */
+  private static async resolveAuthoritativeDesignUsageFee(
+    db: Awaited<ReturnType<typeof getDb>>,
+    paramsObj: Record<string, unknown>
+  ): Promise<number> {
+    const designTemplateId = Number(paramsObj.designTemplateId);
+    if (!Number.isFinite(designTemplateId) || designTemplateId <= 0) {
+      return 0;
+    }
+    try {
+      const row = (await db.get(
+        'SELECT usage_fee FROM design_templates WHERE id = ?',
+        designTemplateId
+      )) as { usage_fee?: number | null } | undefined;
+      if (row) {
+        const fee = Number(row.usage_fee);
+        return Number.isFinite(fee) && fee > 0 ? Math.round(fee * 100) / 100 : 0;
+      }
+    } catch {
+      // В облегчённой тестовой БД таблицы design_templates может не быть — используем params fallback.
+    }
+    const feeFromParams = Number(paramsObj.designUsageFee ?? paramsObj.usage_fee);
+    return Number.isFinite(feeFromParams) && feeFromParams > 0
+      ? Math.round(feeFromParams * 100) / 100
+      : 0;
   }
 }

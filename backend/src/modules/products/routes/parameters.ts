@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { getDb } from '../../../db';
 import { logger } from '../../../utils/logger';
+import { invalidateCacheByPattern } from '../../../utils/dataCache';
 import { parseParameterOptions } from './helpers';
 
 const router = Router();
@@ -17,6 +18,7 @@ router.post('/:productId/parameters', async (req, res) => {
     `, [productId, name, type, label, options, min_value, max_value, step, default_value, is_required, sort_order || 0, linked_operation_id || null]);
 
     const created = await db.get('SELECT * FROM product_parameters WHERE id = ?', [result.lastID]);
+    invalidateCacheByPattern(`product_schema:${productId}:`);
 
     res.json({ ...created, options: parseParameterOptions(created.options) });
   } catch (error) {
@@ -27,7 +29,7 @@ router.post('/:productId/parameters', async (req, res) => {
 
 router.put('/:productId/parameters/:id', async (req, res) => {
   try {
-    const { id } = req.params;
+    const { productId, id } = req.params;
     const { name, type, label, options, min_value, max_value, step, default_value, is_required, sort_order, linked_operation_id } = req.body;
     const db = await getDb();
 
@@ -38,6 +40,7 @@ router.put('/:productId/parameters/:id', async (req, res) => {
     `, [name, type, label, options, min_value, max_value, step, default_value, is_required, sort_order, linked_operation_id || null, id]);
 
     const updated = await db.get('SELECT * FROM product_parameters WHERE id = ?', [id]);
+    invalidateCacheByPattern(`product_schema:${productId}:`);
 
     res.json({ success: true, data: { ...updated, options: parseParameterOptions(updated.options) } });
   } catch (error) {
@@ -52,6 +55,7 @@ router.delete('/:productId/parameters/:id', async (req, res) => {
     const db = await getDb();
 
     await db.run('DELETE FROM product_parameters WHERE id = ? AND product_id = ?', [id, productId]);
+    invalidateCacheByPattern(`product_schema:${productId}:`);
     res.json({ success: true });
   } catch (error) {
     logger.error('Error deleting product parameter', error);

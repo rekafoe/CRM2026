@@ -119,6 +119,8 @@ export const getOrders = (params?: {
 /** Маркер «последний заказ с сайта»: при обращении к orderpool API с printcore.by бэкенд обновляет значение; при изменении — принудительно обновляем список в Order Pool */
 export const getOrderPoolSync = () =>
   api.get<{ lastWebsiteOrderAt: number }>('/orders/pool-sync');
+export const getOrderById = (id: number) =>
+  api.get<Order>(`/orders/${id}`);
 export const createOrder = (dateOrParams?: string | { date?: string; payment_channel?: 'cash' | 'invoice' | 'not_cashed' | 'internal' }) => {
   const body = typeof dateOrParams === 'string' ? { date: dateOrParams } : (dateOrParams ?? {});
   return api.post<Order>('/orders', body);

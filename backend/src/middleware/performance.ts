@@ -59,6 +59,11 @@ class PerformanceMonitor {
 
 const performanceMonitor = new PerformanceMonitor()
 
+function getLoggedPath(req: Request): string {
+  const raw = (req.originalUrl || '').split('?')[0]
+  return raw || `${req.baseUrl || ''}${req.path || ''}` || '/'
+}
+
 export function performanceMiddleware(req: Request, res: Response, next: NextFunction) {
   const startTime = Date.now()
   const originalSend = res.send
@@ -66,13 +71,14 @@ export function performanceMiddleware(req: Request, res: Response, next: NextFun
   // Переопределяем метод send для измерения времени ответа
   res.send = function(data: any) {
     const duration = Date.now() - startTime
+    const loggedPath = getLoggedPath(req)
     
     // Записываем метрики
-    performanceMonitor.recordRequest(req.method, req.path, duration)
+    performanceMonitor.recordRequest(req.method, loggedPath, duration)
     
     // Логируем медленные запросы
     if (duration > performanceMonitor['slowRequestThreshold']) {
-      console.warn(`Медленный запрос: ${req.method} ${req.path} - ${duration}ms`)
+      console.warn(`Медленный запрос: ${req.method} ${loggedPath} - ${duration}ms`)
     }
 
     // Добавляем заголовки производительности
@@ -99,9 +105,10 @@ export function performanceLoggingMiddleware(req: Request, res: Response, next: 
   
   res.on('finish', () => {
     const duration = Date.now() - startTime
+    const loggedPath = getLoggedPath(req)
     const statusColor = res.statusCode >= 400 ? '' : res.statusCode >= 300 ? '' : ''
     
-    console.log(`${statusColor} ${req.method} ${req.path} - ${res.statusCode} - ${duration}ms`)
+    console.log(`${statusColor} ${req.method} ${loggedPath} - ${res.statusCode} - ${duration}ms`)
   })
 
   next()

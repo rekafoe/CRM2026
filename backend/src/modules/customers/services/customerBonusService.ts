@@ -1,4 +1,4 @@
-import { getDb } from '../../../config/database'
+import { getDb, getReadDb } from '../../../config/database'
 import { hasColumn } from '../../../utils/tableSchemaCache'
 import { computeItemLineTotal } from '../../../utils/orderAmounts'
 import { logger } from '../../../utils/logger'
@@ -143,7 +143,7 @@ function calculateRawBalance(rows: Array<{ kind: CustomerBonusKind; amount: numb
 }
 
 async function isBonusTableReady(): Promise<boolean> {
-  const db = await getDb()
+  const db = typeof getReadDb === 'function' ? await getReadDb() : await getDb()
   const row = await db.get<{ name?: string }>(
     `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'customer_bonus_transactions' LIMIT 1`,
   )
@@ -208,7 +208,7 @@ async function loadBalanceForCustomer(customerId: number): Promise<number> {
 }
 
 async function computePendingEarn(customerId: number, currentBalance: number, earnedOrderIds: Set<number>): Promise<number> {
-  const db = await getDb()
+  const db = typeof getReadDb === 'function' ? await getReadDb() : await getDb()
   const [hasCancelled, hasInternal, hasChannel, hasDiscount, hasBonusSpent, hasStatusCode] =
     await Promise.all([
       hasColumn('orders', 'is_cancelled').catch(() => false),
@@ -303,7 +303,7 @@ export const CustomerBonusService = {
     if (!Number.isInteger(customerId) || customerId <= 0) {
       throw new CustomerBonusError(400, 'Некорректный ID клиента')
     }
-    const db = await getDb()
+    const db = typeof getReadDb === 'function' ? await getReadDb() : await getDb()
     const customer = await db.get<{ id: number; type: string | null }>(
       `SELECT id, type FROM customers WHERE id = ?`,
       customerId,
