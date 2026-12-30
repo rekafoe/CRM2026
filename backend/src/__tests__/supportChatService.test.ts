@@ -7,6 +7,8 @@ import { up as staffThreads } from '../migrations/20261022140000_support_staff_t
 import { up as deduplicateConversations } from '../migrations/20261221130000_deduplicate_support_conversations'
 import { up as renameTestuser } from '../migrations/20261221131000_rename_testuser_to_administrator'
 import { up as createTelegramAccounts } from '../migrations/20261222220000_create_telegram_accounts'
+import { up as addMessageAttachments } from '../migrations/20261222230000_support_message_attachments'
+import { up as addCustomerAvatar } from '../migrations/20261224000000_support_customer_avatar'
 import { keysMatch, readSupportCustomer } from '../modules/support/supportCustomerAuth'
 import { SupportError } from '../modules/support/supportErrors'
 import { assertOperatorRole, formatTelegramOperatorReply, SupportService } from '../modules/support/supportService'
@@ -43,9 +45,11 @@ function encode(user: { id: string; name: string; email: string; phone: string }
 describe('support chats', () => {
   let db: Database
   const previousKey = process.env.CRM_SUPPORT_API_KEY
+  const previousTgRoles = process.env.TELEGRAM_CHAT_ALLOWED_ROLES
 
   beforeEach(async () => {
     process.env.CRM_SUPPORT_API_KEY = 'support-test-key'
+    process.env.TELEGRAM_CHAT_ALLOWED_ROLES = 'admin,manager,user'
     db = await open({ filename: ':memory:', driver: sqlite3.Database })
     await db.exec(`
       PRAGMA foreign_keys = ON;
@@ -64,11 +68,18 @@ describe('support chats', () => {
     await linkOrders(db)
     await staffThreads(db)
     await createTelegramAccounts(db)
+    await addMessageAttachments(db)
+    await addCustomerAvatar(db)
     ;(getDb as jest.Mock).mockResolvedValue(db)
   })
 
   afterEach(async () => {
     process.env.CRM_SUPPORT_API_KEY = previousKey
+    if (previousTgRoles === undefined) {
+      delete process.env.TELEGRAM_CHAT_ALLOWED_ROLES
+    } else {
+      process.env.TELEGRAM_CHAT_ALLOWED_ROLES = previousTgRoles
+    }
     await db.close()
   })
 
@@ -133,7 +144,7 @@ describe('support chats', () => {
     )
     expect(takenEvent).toMatchObject({ type: 'taken_over', actor_user_id: ivan.id })
 
-    const reclaimed = await SupportService.claim(maria, id)
+    const reclaimed = await SupportService.claim(maria, id, { takeOver: true })
     expect(reclaimed.conversation.assignedUserId).toBe(maria.id)
     expect(reclaimed.conversation.mine).toBe(true)
 
@@ -707,5 +718,82 @@ describe('support chats', () => {
     expect(detail.messages).toHaveLength(3)
     expect(detail.messages[2].text).toBe('Отправила макет в почту')
     expect(detail.conversation.operatorUnread).toBe(0)
+  })
+
+  it('computes waitingSince as first unanswered client message and ignores internal notes', async () => {
+    const created = await SupportService.createForCustomer(anna, {
+      topic: 'other',
+      text: 'Первое сообщение клиента',
+    })
+    const convId = created.conversation.id
+    const convRow = await db.get<{ id: number }>(
+      'SELECT id FROM support_conversations WHERE public_id = ?',
+      convId,
+    )
+    const msg1 = await db.get<{ id: number }>(
+      `SELECT id FROM support_messages WHERE conversation_id = ? ORDER BY id ASC LIMIT 1`,
+      convRow!.id,
+    )
+    await db.run(
+      'UPDATE support_messages SET created_at = ? WHERE id = ?',
+      '2026-12-30T10:00:00.000Z',
+      msg1!.id,
+    )
+
+    // Второе сообщение клиента подряд — waitingSince должен остаться от первого
+    await SupportService.addCustomerMessage(anna, convId, 'Второе сообщение подряд')
+    const msg2 = await db.get<{ id: number }>(
+      `SELECT id FROM support_messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 1`,
+      convRow!.id,
+    )
+    await db.run(
+      'UPDATE support_messages SET created_at = ? WHERE id = ?',
+      '2026-12-30T10:10:00.000Z',
+      msg2!.id,
+    )
+
+    // Внутренняя заметка оператора НЕ должна сбрасывать waitingSince
+    await SupportService.addInternalNote(maria, convId, 'Уточнить наличие бумаги')
+
+    const list1 = await SupportService.listForOperator(maria, 'open')
+    const item1 = list1.conversations.find((item) => item.id === convId)
+    expect(item1?.awaitingReply).toBe(true)
+    expect(item1?.waitingSince).toBe('2026-12-30T10:00:00.000Z')
+
+    // Ответ оператора сбрасывает waitingSince в null
+    const replied = await SupportService.addOperatorMessage(maria, convId, 'Добрый день, проверяю!')
+    expect(replied.conversation.awaitingReply).toBe(false)
+    expect(replied.conversation.waitingSince).toBeNull()
+
+    // Новая серия сообщений клиента -> waitingSince = первое сообщение новой серии
+    await SupportService.addCustomerMessage(anna, convId, 'Спасибо, жду расчёт')
+    const msg3 = await db.get<{ id: number }>(
+      `SELECT id FROM support_messages WHERE conversation_id = ? AND direction = 'in' ORDER BY id DESC LIMIT 1`,
+      convRow!.id,
+    )
+    await db.run(
+      'UPDATE support_messages SET created_at = ? WHERE id = ?',
+      '2026-12-30T10:20:00.000Z',
+      msg3!.id,
+    )
+
+    await SupportService.addCustomerMessage(anna, convId, 'И ещё уточните срок')
+    const msg4 = await db.get<{ id: number }>(
+      `SELECT id FROM support_messages WHERE conversation_id = ? AND direction = 'in' ORDER BY id DESC LIMIT 1`,
+      convRow!.id,
+    )
+    await db.run(
+      'UPDATE support_messages SET created_at = ? WHERE id = ?',
+      '2026-12-30T10:25:00.000Z',
+      msg4!.id,
+    )
+
+    const detail2 = await SupportService.getForOperator(maria, convId)
+    expect(detail2.conversation.awaitingReply).toBe(true)
+    expect(detail2.conversation.waitingSince).toBe('2026-12-30T10:20:00.000Z')
+
+    // Закрытие чата сбрасывает waitingSince в null
+    const closed = await SupportService.close(maria, convId)
+    expect(closed.conversation.waitingSince).toBeNull()
   })
 })

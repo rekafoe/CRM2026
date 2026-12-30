@@ -20,6 +20,8 @@ export interface InstagramConversation {
   updatedAt: string
   /** Можно ли ответить в рамках 24-часового окна Meta */
   canReplyWindow: boolean
+  awaitingReply: boolean
+  waitingSince: string | null
 }
 
 export interface InstagramMessage {

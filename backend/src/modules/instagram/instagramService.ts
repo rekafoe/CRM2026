@@ -24,7 +24,46 @@ type ConversationRow = {
   status: 'open' | 'archived'
   created_at: string
   updated_at: string
+  last_direction?: 'in' | 'out' | null
+  waiting_since?: string | null
 }
+
+const INSTAGRAM_CONVERSATION_SELECT = `
+  SELECT
+    c.*,
+    m.direction AS last_direction,
+    CASE
+      WHEN c.status != 'archived' AND m.direction = 'in' THEN COALESCE(
+        (
+          SELECT im_in.created_at
+          FROM instagram_messages im_in
+          WHERE im_in.conversation_id = c.id
+            AND im_in.direction = 'in'
+            AND im_in.id > COALESCE(
+              (
+                SELECT MAX(im_out.id)
+                FROM instagram_messages im_out
+                WHERE im_out.conversation_id = c.id
+                  AND im_out.direction = 'out'
+              ),
+              0
+            )
+          ORDER BY im_in.id ASC
+          LIMIT 1
+        ),
+        c.last_incoming_at,
+        c.last_message_at
+      )
+      ELSE NULL
+    END AS waiting_since
+  FROM instagram_conversations c
+  LEFT JOIN instagram_messages m ON m.id = (
+    SELECT id FROM instagram_messages
+    WHERE conversation_id = c.id
+    ORDER BY id DESC
+    LIMIT 1
+  )
+`
 
 type MessageRow = {
   id: number
@@ -90,6 +129,11 @@ function isWithinReplyWindow(lastIncomingAt: string | null): boolean {
 }
 
 function toConversation(row: ConversationRow): InstagramConversation {
+  const isOpen = row.status !== 'archived'
+  const awaitingReply = isOpen && row.last_direction === 'in'
+  const waitingSince = awaitingReply
+    ? (row.waiting_since || row.last_incoming_at || row.last_message_at || null)
+    : null
   return {
     id: row.id,
     igUserId: row.ig_user_id,
@@ -105,6 +149,8 @@ function toConversation(row: ConversationRow): InstagramConversation {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     canReplyWindow: isWithinReplyWindow(row.last_incoming_at),
+    awaitingReply,
+    waitingSince,
   }
 }
 
@@ -455,12 +501,12 @@ export class InstagramService {
     const values: unknown[] = []
 
     if (status !== 'all') {
-      conditions.push('status = ?')
+      conditions.push('c.status = ?')
       values.push(status)
     }
     if (search) {
       conditions.push(
-        '(LOWER(COALESCE(username, \'\')) LIKE ? OR LOWER(COALESCE(full_name, \'\')) LIKE ? OR LOWER(ig_user_id) LIKE ? OR LOWER(last_message_preview) LIKE ?)',
+        '(LOWER(COALESCE(c.username, \'\')) LIKE ? OR LOWER(COALESCE(c.full_name, \'\')) LIKE ? OR LOWER(c.ig_user_id) LIKE ? OR LOWER(c.last_message_preview) LIKE ?)',
       )
       const like = `%${search}%`
       values.push(like, like, like, like)
@@ -468,7 +514,7 @@ export class InstagramService {
 
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : ''
     const rows = await db.all<ConversationRow[]>(
-      `SELECT * FROM instagram_conversations ${where} ORDER BY last_message_at DESC, id DESC LIMIT 200`,
+      `${INSTAGRAM_CONVERSATION_SELECT} ${where} ORDER BY c.last_message_at DESC, c.id DESC LIMIT 200`,
       ...values,
     )
 
@@ -517,7 +563,7 @@ export class InstagramService {
   ): Promise<{ conversation: InstagramConversation; messages: InstagramMessage[] }> {
     const db = await getDb()
     const row = await db.get<ConversationRow>(
-      'SELECT * FROM instagram_conversations WHERE id = ?',
+      `${INSTAGRAM_CONVERSATION_SELECT} WHERE c.id = ?`,
       conversationId,
     )
     if (!row) {
@@ -561,7 +607,7 @@ export class InstagramService {
 
     const db = await getDb()
     const row = await db.get<ConversationRow>(
-      'SELECT * FROM instagram_conversations WHERE id = ?',
+      `${INSTAGRAM_CONVERSATION_SELECT} WHERE c.id = ?`,
       conversationId,
     )
     if (!row) {
@@ -682,7 +728,7 @@ export class InstagramService {
     )
 
     const updatedConv = await db.get<ConversationRow>(
-      'SELECT * FROM instagram_conversations WHERE id = ?',
+      `${INSTAGRAM_CONVERSATION_SELECT} WHERE c.id = ?`,
       conversationId,
     )
     const createdMsg = await db.get<MessageRow>(
@@ -702,7 +748,7 @@ export class InstagramService {
   ): Promise<InstagramConversation> {
     const db = await getDb()
     const row = await db.get<ConversationRow>(
-      'SELECT * FROM instagram_conversations WHERE id = ?',
+      `${INSTAGRAM_CONVERSATION_SELECT} WHERE c.id = ?`,
       conversationId,
     )
     if (!row) {
@@ -719,7 +765,7 @@ export class InstagramService {
       conversationId,
     )
     const updated = await db.get<ConversationRow>(
-      'SELECT * FROM instagram_conversations WHERE id = ?',
+      `${INSTAGRAM_CONVERSATION_SELECT} WHERE c.id = ?`,
       conversationId,
     )
     return toConversation(updated!)
@@ -803,7 +849,7 @@ export class InstagramService {
     )
 
     const updatedConv = await db.get<ConversationRow>(
-      'SELECT * FROM instagram_conversations WHERE id = ?',
+      `${INSTAGRAM_CONVERSATION_SELECT} WHERE c.id = ?`,
       conv!.id,
     )
     const createdMsg = await db.get<MessageRow>(

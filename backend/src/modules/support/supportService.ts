@@ -137,6 +137,7 @@ interface ConversationRow {
   telegram_account_key?: string | null
   telegram_account_label?: string | null
   customer_avatar?: string | null
+  waiting_since?: string | null
 }
 
 interface MessageRow {
@@ -348,6 +349,7 @@ function presentCustomer(row: ConversationRow) {
 }
 
 function presentOperator(row: ConversationRow, staffId: number) {
+  const awaitingReply = row.status !== 'closed' && row.last_direction === 'in'
   return {
     id: row.public_id,
     customerName: row.customer_name,
@@ -371,7 +373,8 @@ function presentOperator(row: ConversationRow, staffId: number) {
     lastMessagePreview: row.last_message_preview || '',
     lastMessageAt: row.last_message_at,
     operatorUnread: Number(row.operator_unread || 0),
-    awaitingReply: row.status !== 'closed' && row.last_direction === 'in',
+    awaitingReply,
+    waitingSince: awaitingReply ? (row.waiting_since || row.last_message_at || null) : null,
   }
 }
 
@@ -400,6 +403,7 @@ function presentStaff(row: ConversationRow, staffId: number) {
     lastMessageAt: row.last_message_at,
     operatorUnread: unread,
     awaitingReply: unread > 0,
+    waitingSince: null,
   }
 }
 
@@ -425,7 +429,30 @@ const CONVERSATION_SELECT = `
     u.name AS assigned_name,
     lowu.name AS staff_low_name, highu.name AS staff_high_name,
     m.id AS last_id, m.body AS last_body, m.direction AS last_direction,
-    m.created_at AS last_created, m.operator_name AS last_operator_name
+    m.created_at AS last_created, m.operator_name AS last_operator_name,
+    CASE
+      WHEN c.status != 'closed' AND m.direction = 'in' THEN COALESCE(
+        (
+          SELECT sm_in.created_at
+          FROM support_messages sm_in
+          WHERE sm_in.conversation_id = c.id
+            AND sm_in.direction = 'in'
+            AND sm_in.id > COALESCE(
+              (
+                SELECT MAX(sm_out.id)
+                FROM support_messages sm_out
+                WHERE sm_out.conversation_id = c.id
+                  AND sm_out.direction = 'out'
+              ),
+              0
+            )
+          ORDER BY sm_in.id ASC
+          LIMIT 1
+        ),
+        c.last_message_at
+      )
+      ELSE NULL
+    END AS waiting_since
   FROM support_conversations c
   LEFT JOIN users u ON u.id = c.assigned_user_id
   LEFT JOIN users lowu ON lowu.id = c.staff_low_id

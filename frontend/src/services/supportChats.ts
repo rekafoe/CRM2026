@@ -26,6 +26,7 @@ export interface OperatorConversation {
   lastMessageAt: string;
   operatorUnread: number;
   awaitingReply: boolean;
+  waitingSince: string | null;
 }
 
 export interface ChatAttachment {
