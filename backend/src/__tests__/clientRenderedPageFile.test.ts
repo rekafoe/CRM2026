@@ -53,4 +53,31 @@ describe('clientRenderedPageFile', () => {
     expect(planned.planned.find((row) => row.file.id === 9)?.aliasFileIds).toEqual([4])
     expect(planned.planned.find((row) => row.file.id === 9)?.fields.partNumber).toBe(1)
   })
+
+  it('drops stale deleted pages above maxPageCount or outside allowedDraftFileIds', () => {
+    const byMax = planDraftFilesForOrderCopy(
+      [
+        { id: 1, originalName: 'client-render-page-001.png' },
+        { id: 2, originalName: 'client-render-page-002.png' },
+        { id: 3, originalName: 'client-render-page-003.png' },
+        { id: 4, originalName: 'photo.jpg' },
+      ],
+      0,
+      { maxPageCount: 1 },
+    )
+    expect(byMax.productionPageCount).toBe(1)
+    expect(byMax.planned.map((row) => row.file.id)).toEqual([4, 1])
+
+    const byIds = planDraftFilesForOrderCopy(
+      [
+        { id: 10, originalName: 'client-render-page-001.png' },
+        { id: 11, originalName: 'client-render-page-002.png' },
+        { id: 12, originalName: 'client-render-page-001.png' },
+      ],
+      0,
+      { allowedDraftFileIds: new Set([12]) },
+    )
+    expect(byIds.productionPageCount).toBe(1)
+    expect(byIds.planned.map((row) => row.file.id)).toEqual([12])
+  })
 })

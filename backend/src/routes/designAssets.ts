@@ -3,6 +3,7 @@ import path from 'path'
 import multer from 'multer'
 import { asyncHandler, authenticate, type AuthenticatedRequest } from '../middleware'
 import { isDesignAssetUploadExtension } from '../config/upload'
+import { canUseDesignCatalog } from '../services/designTemplateAccess'
 import {
   contentTypeForAssetFormat,
   createDesignAsset,
@@ -47,6 +48,15 @@ function parseKind(value: unknown): DesignAssetKind | undefined {
   return undefined
 }
 
+function requireDesignStaff(req: Request, res: Response, next: () => void): void {
+  const user = (req as AuthenticatedRequest).user
+  if (!user?.id || !canUseDesignCatalog(user.role)) {
+    res.status(403).json({ error: 'Изменение библиотеки дизайнов доступно сотрудникам CRM' })
+    return
+  }
+  next()
+}
+
 function sendAssetFile(
   res: Response,
   asset: { filename: string; format: string; thumb_filename?: string | null },
@@ -66,9 +76,10 @@ function sendAssetFile(
     : asset.format
   res.setHeader('Content-Type', contentTypeForAssetFormat(format))
   res.setHeader('Cache-Control', cache)
+  res.setHeader('X-Content-Type-Options', 'nosniff')
   if (format === 'svg' || asset.format === 'svg') {
     res.setHeader('Content-Disposition', 'inline')
-    res.setHeader('X-Content-Type-Options', 'nosniff')
+    res.setHeader('Content-Security-Policy', 'sandbox')
   }
   res.sendFile(filePath)
 }
@@ -81,6 +92,7 @@ router.get('/', authenticate, asyncHandler(async (req: Request, res: Response) =
 router.post(
   '/batch',
   authenticate,
+  requireDesignStaff,
   assetBatchUpload.array('files', 80),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const files = req.files
@@ -106,6 +118,7 @@ router.post(
 router.post(
   '/',
   authenticate,
+  requireDesignStaff,
   assetUpload.single('file'),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const file = req.file
@@ -158,6 +171,7 @@ router.get('/:id/thumb', authenticate, asyncHandler(async (req: Request, res: Re
 router.put(
   '/:id',
   authenticate,
+  requireDesignStaff,
   assetUpload.single('file'),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const id = Number(req.params.id)
@@ -188,7 +202,7 @@ router.put(
   }),
 )
 
-router.delete('/:id', authenticate, asyncHandler(async (req: Request, res: Response) => {
+router.delete('/:id', authenticate, requireDesignStaff, asyncHandler(async (req: Request, res: Response) => {
   const id = Number(req.params.id)
   if (!Number.isFinite(id) || id <= 0) {
     res.status(400).json({ error: 'Некорректный ID' })

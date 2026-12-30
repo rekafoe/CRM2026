@@ -1,6 +1,57 @@
+import fs from 'fs'
+import path from 'path'
 import { getDb } from '../config/database'
+import { orderFilesDir, resolveSafeExistingPath, uploadsDir } from '../config/upload'
 import { createEditorDraft } from './publicEditorDraftService'
 import { hasColumn, invalidateTableSchemaCache } from '../utils/tableSchemaCache'
+
+function guessMimeFromFilename(filename: string): string {
+  const ext = path.extname(filename).toLowerCase()
+  if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg'
+  if (ext === '.png') return 'image/png'
+  if (ext === '.webp') return 'image/webp'
+  if (ext === '.gif') return 'image/gif'
+  return 'application/octet-stream'
+}
+
+const BARE_STORED_IMAGE_RE = /^[a-zA-Z0-9._-]+\.(jpe?g|png|webp|gif)$/i
+
+function rewriteClonedProjectImageUrls(
+  value: unknown,
+  urlByFilename: Map<string, string>,
+): unknown {
+  if (Array.isArray(value)) return value.map((item) => rewriteClonedProjectImageUrls(item, urlByFilename))
+  if (!value || typeof value !== 'object') return value
+  const obj = value as Record<string, unknown>
+  if (typeof obj.src === 'string') {
+    const mapped = urlByFilename.get(obj.src.trim())
+    if (mapped) obj.src = mapped
+  }
+  if (Array.isArray(obj.objects)) obj.objects = rewriteClonedProjectImageUrls(obj.objects, urlByFilename)
+  if (Array.isArray(obj._objects)) obj._objects = rewriteClonedProjectImageUrls(obj._objects, urlByFilename)
+  if (obj.clipPath) obj.clipPath = rewriteClonedProjectImageUrls(obj.clipPath, urlByFilename)
+  if (obj.backgroundImage) obj.backgroundImage = rewriteClonedProjectImageUrls(obj.backgroundImage, urlByFilename)
+  if (obj.overlayImage) obj.overlayImage = rewriteClonedProjectImageUrls(obj.overlayImage, urlByFilename)
+  return obj
+}
+
+function collectBareStoredFilenames(value: unknown, out: Set<string>): void {
+  if (Array.isArray(value)) {
+    value.forEach((item) => collectBareStoredFilenames(item, out))
+    return
+  }
+  if (!value || typeof value !== 'object') return
+  const obj = value as Record<string, unknown>
+  if (typeof obj.src === 'string') {
+    const trimmed = obj.src.trim()
+    if (BARE_STORED_IMAGE_RE.test(trimmed)) out.add(trimmed)
+  }
+  if (Array.isArray(obj.objects)) collectBareStoredFilenames(obj.objects, out)
+  if (Array.isArray(obj._objects)) collectBareStoredFilenames(obj._objects, out)
+  if (obj.clipPath) collectBareStoredFilenames(obj.clipPath, out)
+  if (obj.backgroundImage) collectBareStoredFilenames(obj.backgroundImage, out)
+  if (obj.overlayImage) collectBareStoredFilenames(obj.overlayImage, out)
+}
 
 export interface CustomerProjectRow {
   id: number
@@ -346,6 +397,46 @@ export async function cloneCustomerProjectToDraft(
     payload,
     customerId: row.customer_id,
   })
+
+  // Регистрируем файлы проекта как editor_draft_files нового черновика и возвращаем URL,
+  // чтобы клонированный проект в ЛК не терял фото после attachEditorDraftsToOrderItems.
+  if (designState && typeof designState === 'object') {
+    const bareFilenames = new Set<string>()
+    collectBareStoredFilenames(designState, bareFilenames)
+    if (bareFilenames.size > 0) {
+      const urlByFilename = new Map<string, string>()
+      for (const filename of bareFilenames) {
+        const resolved = resolveSafeExistingPath([orderFilesDir, uploadsDir], filename)
+        if (!resolved) continue
+        let size: number | null = null
+        try {
+          size = fs.statSync(resolved).size
+        } catch {
+          size = null
+        }
+        const inserted = await db.run(
+          `INSERT INTO editor_draft_files (draft_id, filename, originalName, mime, size, uploadStatus)
+           VALUES (?, ?, ?, ?, ?, 'ready')`,
+          [draft.id, filename, filename, guessMimeFromFilename(filename), size],
+        )
+        const fileId = Number(inserted.lastID)
+        if (Number.isFinite(fileId) && fileId > 0) {
+          urlByFilename.set(
+            filename,
+            `/api/public-editor/drafts/${encodeURIComponent(draft.token)}/files/${fileId}/content`,
+          )
+        }
+      }
+      if (urlByFilename.size > 0) {
+        rewriteClonedProjectImageUrls(designState, urlByFilename)
+        const updatedPayload = { ...payload, designState }
+        await db.run(
+          `UPDATE editor_drafts SET payload = ?, updated_at = datetime('now') WHERE id = ?`,
+          [JSON.stringify(updatedPayload), draft.id],
+        )
+      }
+    }
+  }
 
   const displayId = customerProjectDisplayId(row.id)
   return {

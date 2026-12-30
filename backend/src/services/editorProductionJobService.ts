@@ -60,12 +60,20 @@ function mergeDraftDesignStates(states: Array<Record<string, unknown>>): Record<
   return base
 }
 
+type ClientRenderedPageManifestEntry = {
+  pageIndex?: number
+  draftFileId?: number | null
+  widthMm?: number | null
+  heightMm?: number | null
+}
+
 type ClientRenderedPagesManifest = {
   pageCount: number
   pageWidthMm: number
   pageHeightMm: number
   bleedMm: number
   dpi: number
+  pages?: ClientRenderedPageManifestEntry[]
 }
 
 function readClientRenderedPagesManifest(params: Record<string, unknown>): ClientRenderedPagesManifest | null {
@@ -78,12 +86,29 @@ function readClientRenderedPagesManifest(params: Record<string, unknown>): Clien
   if (!Number.isFinite(pageCount) || pageCount <= 0) return null
   if (!Number.isFinite(pageWidthMm) || pageWidthMm <= 0) return null
   if (!Number.isFinite(pageHeightMm) || pageHeightMm <= 0) return null
+  const pages: ClientRenderedPageManifestEntry[] | undefined = Array.isArray(manifest.pages)
+    ? manifest.pages
+      .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry))
+      .map((entry, idx) => ({
+        pageIndex: Number.isFinite(Number(entry.pageIndex)) ? Math.floor(Number(entry.pageIndex)) : idx,
+        draftFileId: Number.isFinite(Number(entry.draftFileId)) && Number(entry.draftFileId) > 0
+          ? Number(entry.draftFileId)
+          : null,
+        widthMm: Number.isFinite(Number(entry.widthMm)) && Number(entry.widthMm) > 0
+          ? Number(entry.widthMm)
+          : null,
+        heightMm: Number.isFinite(Number(entry.heightMm)) && Number(entry.heightMm) > 0
+          ? Number(entry.heightMm)
+          : null,
+      }))
+    : undefined
   return {
     pageCount,
     pageWidthMm,
     pageHeightMm,
     bleedMm: Math.max(0, Number(manifest.bleedMm) || 0),
     dpi: Math.max(1, Math.floor(Number(manifest.dpi) || 300)),
+    ...(pages && pages.length > 0 ? { pages } : {}),
   }
 }
 
@@ -219,6 +244,20 @@ export async function enqueueEditorProductionJobsForOrder(orderId: number): Prom
   }
 }
 
+const MAX_PRODUCTION_JOB_ATTEMPTS = 5
+const STALE_PROCESSING_MINUTES = 10
+
+async function claimPendingJob(jobId: number): Promise<boolean> {
+  const db = await getDb()
+  const result = await db.run(
+    `UPDATE editor_production_jobs
+     SET status = 'processing', last_error = NULL, attempts = attempts + 1, updated_at = datetime('now')
+     WHERE id = ? AND status = 'pending' AND attempts < ?`,
+    [jobId, MAX_PRODUCTION_JOB_ATTEMPTS],
+  )
+  return (result.changes ?? 0) === 1
+}
+
 async function markJob(
   jobId: number,
   status: EditorProductionJobStatus,
@@ -227,10 +266,34 @@ async function markJob(
   const db = await getDb()
   await db.run(
     `UPDATE editor_production_jobs
-     SET status = ?, last_error = ?, attempts = attempts + 1, updated_at = datetime('now')
+     SET status = ?, last_error = ?, updated_at = datetime('now')
      WHERE id = ?`,
     [status, lastError ?? null, jobId],
   )
+}
+
+export async function recoverStaleProcessingJobs(): Promise<{ recovered: number; failed: number }> {
+  const db = await getDb()
+  const requeued = await db.run(
+    `UPDATE editor_production_jobs
+     SET status = 'pending', last_error = 'Recovered from stale processing state', updated_at = datetime('now')
+     WHERE status = 'processing'
+       AND attempts < ?
+       AND datetime(updated_at) <= datetime('now', '-${STALE_PROCESSING_MINUTES} minutes')`,
+    [MAX_PRODUCTION_JOB_ATTEMPTS],
+  )
+  const failed = await db.run(
+    `UPDATE editor_production_jobs
+     SET status = 'failed', last_error = 'Exceeded max attempts while processing', updated_at = datetime('now')
+     WHERE status = 'processing'
+       AND attempts >= ?
+       AND datetime(updated_at) <= datetime('now', '-${STALE_PROCESSING_MINUTES} minutes')`,
+    [MAX_PRODUCTION_JOB_ATTEMPTS],
+  )
+  return {
+    recovered: requeued.changes ?? 0,
+    failed: failed.changes ?? 0,
+  }
 }
 
 function expectsClientPngProduction(params: Record<string, unknown>): boolean {
@@ -310,15 +373,17 @@ export async function processEditorProductionJobBatch(limit = 5): Promise<number
   }>>(
     `SELECT id, order_id, order_item_id, job_type, attempts
      FROM editor_production_jobs
-     WHERE status = 'pending' AND attempts < 5
+     WHERE status = 'pending' AND attempts < ?
      ORDER BY id ASC
      LIMIT ?`,
-    [limit],
+    [MAX_PRODUCTION_JOB_ATTEMPTS, limit],
   )
 
   let processed = 0
   for (const job of jobs ?? []) {
-    await markJob(job.id, 'processing')
+    const claimed = await claimPendingJob(job.id)
+    if (!claimed) continue
+    const nextAttempts = Number(job.attempts ?? 0) + 1
     try {
       if (job.job_type === 'production_pdf') {
         await processProductionPdfJob(job.id, job.order_id, job.order_item_id)
@@ -331,8 +396,10 @@ export async function processEditorProductionJobBatch(limit = 5): Promise<number
       processed += 1
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err)
-      logger.warn('Editor production job failed', { jobId: job.id, message })
-      await markJob(job.id, 'failed', message)
+      logger.warn('Editor production job failed', { jobId: job.id, attempts: nextAttempts, message })
+      const nextStatus: EditorProductionJobStatus =
+        nextAttempts < MAX_PRODUCTION_JOB_ATTEMPTS ? 'pending' : 'failed'
+      await markJob(job.id, nextStatus, message)
     }
   }
   return processed

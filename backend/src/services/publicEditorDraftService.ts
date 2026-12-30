@@ -1,5 +1,7 @@
 import crypto from 'crypto'
+import fs from 'fs'
 import { getDb } from '../config/database'
+import { orderFilesDir, resolveSafeExistingPath, uploadsDir } from '../config/upload'
 import { OrderService } from '../modules/orders/services/orderService'
 import { setLastWebsiteOrderAt } from '../utils/poolSync'
 import { hasColumn, invalidateTableSchemaCache } from '../utils/tableSchemaCache'
@@ -377,7 +379,17 @@ export async function claimEditorDraftsForCustomer(input: {
   return { claimed: result.changes ?? 0 }
 }
 
-export async function cleanupExpiredEditorDrafts(): Promise<{ deleted: number }> {
+function unlinkIfExists(filePath: string | null): boolean {
+  if (!filePath || !fs.existsSync(filePath)) return false
+  try {
+    fs.unlinkSync(filePath)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export async function cleanupExpiredEditorDrafts(): Promise<{ deleted: number; deletedFiles: number }> {
   await ensureEditorDraftOwnerColumns()
   const db = await getDb()
   const expired = (await db.all(
@@ -387,15 +399,40 @@ export async function cleanupExpiredEditorDrafts(): Promise<{ deleted: number }>
        AND datetime(expires_at) <= datetime('now')
      LIMIT 500`,
   )) as Array<{ id: number }>
-  if (!expired?.length) return { deleted: 0 }
+  if (!expired?.length) return { deleted: 0, deletedFiles: 0 }
 
   let deleted = 0
+  let deletedFiles = 0
   for (const row of expired) {
+    const draftFiles = (await db.all(
+      'SELECT filename, thumbFilename FROM editor_draft_files WHERE draft_id = ?',
+      [row.id],
+    )) as Array<{ filename?: string | null; thumbFilename?: string | null }>
+
     await db.run('DELETE FROM editor_draft_files WHERE draft_id = ?', [row.id])
     const result = await db.run('DELETE FROM editor_drafts WHERE id = ? AND status = ?', [row.id, 'draft'])
-    deleted += result.changes ?? 0
+    const removed = result.changes ?? 0
+    deleted += removed
+    if (removed > 0) {
+      for (const file of draftFiles ?? []) {
+        for (const name of [file.filename, file.thumbFilename]) {
+          if (!name) continue
+          const orderRef = await db.get<{ cnt: number }>(
+            'SELECT COUNT(*) AS cnt FROM order_files WHERE filename = ?',
+            [name],
+          )
+          const draftRef = await db.get<{ cnt: number }>(
+            'SELECT COUNT(*) AS cnt FROM editor_draft_files WHERE filename = ? OR thumbFilename = ?',
+            [name, name],
+          )
+          if (Number(orderRef?.cnt ?? 0) > 0 || Number(draftRef?.cnt ?? 0) > 0) continue
+          const resolved = resolveSafeExistingPath([orderFilesDir, uploadsDir], name)
+          if (unlinkIfExists(resolved)) deletedFiles += 1
+        }
+      }
+    }
   }
-  return { deleted }
+  return { deleted, deletedFiles }
 }
 
 export async function updateEditorDraftPayload(
@@ -428,7 +465,8 @@ export async function updateEditorDraftPayload(
   const currentSerialized = existing.payload ?? '{}'
   const versionNow = Number(existing.version ?? 1) || 1
 
-  const nextCustomerId = ownerCustomerId ?? existing.customer_id ?? null
+  // Запрещаем перезаписывать уже привязанного владельца (защита от захвата draft).
+  const nextCustomerId = existing.customer_id ?? ownerCustomerId ?? null
   const nextGuestToken = nextCustomerId
     ? null
     : (ownerGuestToken ?? existing.guest_token ?? null)

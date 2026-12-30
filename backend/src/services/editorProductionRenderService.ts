@@ -7,6 +7,7 @@ import type { Browser } from 'puppeteer'
 import { launchPuppeteerBrowser } from '../utils/puppeteerLaunch'
 import { getDb } from '../config/database'
 import {
+  designAssetsDir,
   designTemplateAssetsDir,
   orderFilesDir,
   resolveSafeExistingPath,
@@ -125,12 +126,36 @@ type ProductionPixelStats = {
 
 let browserPromise: Promise<Browser> | null = null
 
+const MAX_PRODUCTION_PAGE_DIMENSION_MM = 5000
+const MAX_PRODUCTION_PAGE_COUNT = 500
+const SAFE_CSS_COLOR_RE = /^(#[0-9a-f]{3,8}|rgba?\(\s*[\d.\s,%]+\)|hsla?\(\s*[\d.\s,%]+\)|[a-z]{3,24})$/i
+
+function sanitizeCssBackgroundColor(raw: unknown): string {
+  const value = String(raw ?? '').trim()
+  return SAFE_CSS_COLOR_RE.test(value) ? value : '#ffffff'
+}
+
+async function attachSsrfRequestGuard(page: {
+  setRequestInterception: (enabled: boolean) => Promise<void>
+  on: (event: 'request', handler: (req: { url: () => string; abort: () => Promise<void>; continue: () => Promise<void> }) => void) => void
+}): Promise<void> {
+  await page.setRequestInterception(true)
+  page.on('request', (req) => {
+    const url = req.url()
+    if (url.startsWith('data:') || url === 'about:blank') {
+      void req.continue()
+    } else {
+      void req.abort()
+    }
+  })
+}
+
 async function getBrowser(): Promise<Browser> {
   if (browserPromise) {
     const b = await browserPromise
     if (b.connected) return b
   }
-  browserPromise = launchPuppeteerBrowser(['--allow-file-access-from-files'])
+  browserPromise = launchPuppeteerBrowser([])
   const browser = await browserPromise
   browser.on('disconnected', () => {
     browserPromise = null
@@ -182,6 +207,8 @@ function walkFabric(value: unknown, visit: (obj: FabricObj) => void): void {
     if (Array.isArray(children)) children.forEach((c) => walkFabric(c, visit))
   }
   walkFabric(obj.clipPath, visit)
+  walkFabric(obj.backgroundImage, visit)
+  walkFabric(obj.overlayImage, visit)
 }
 
 /** Пустая страница редактора: `{ fabricJSON: {} }` или без objects. */
@@ -305,15 +332,24 @@ function resolveImageSrc(
   const trimmed = src.trim()
   if (!trimmed) return null
   if (trimmed.startsWith('data:')) return trimmed
-  if (trimmed.startsWith('file://')) return trimmed
+  // Запрещаем прямые file:// URL из недоверенного fabricJSON (защита от чтения локальных файлов).
+  if (trimmed.toLowerCase().startsWith('file:')) return null
 
   let stored: string | undefined
   for (const key of buildImageSrcLookupKeys(trimmed)) {
     stored = fileNameByUrl.get(key)
     if (stored) break
   }
+  if (!stored) {
+    const withoutQuery = (trimmed.split(/[?#]/)[0] ?? trimmed).trim()
+    const baseName = path.posix.basename(withoutQuery.replace(/\\/g, '/'))
+    if (baseName) stored = fileNameByUrl.get(baseName)
+  }
   if (stored) {
-    const filePath = resolveSafeExistingPath([orderFilesDir, uploadsDir, designTemplateAssetsDir], stored)
+    const filePath = resolveSafeExistingPath(
+      [orderFilesDir, designTemplateAssetsDir, designAssetsDir, uploadsDir],
+      stored,
+    )
     if (filePath) return `file://${filePath.replace(/\\/g, '/')}`
   }
 
@@ -322,10 +358,6 @@ function resolveImageSrc(
     const filePath = resolveSafeExistingPath(known.dirs, known.filename)
     if (filePath) return `file://${filePath.replace(/\\/g, '/')}`
   }
-
-  const baseName = path.basename(trimmed)
-  const byName = resolveSafeExistingPath([orderFilesDir, uploadsDir, designTemplateAssetsDir], baseName)
-  if (byName) return `file://${byName.replace(/\\/g, '/')}`
 
   return null
 }
@@ -356,10 +388,25 @@ function imageMimeFromFilePath(filePath: string): string {
   return 'application/octet-stream'
 }
 
+const ALLOWED_INLINE_ASSET_DIRS = [
+  orderFilesDir,
+  designTemplateAssetsDir,
+  designAssetsDir,
+  uploadsDir,
+].map((dir) => path.resolve(dir))
+
+function isInsideAllowedAssetDir(filePath: string): boolean {
+  const resolved = path.resolve(filePath)
+  return ALLOWED_INLINE_ASSET_DIRS.some(
+    (base) => resolved.startsWith(`${base}${path.sep}`),
+  )
+}
+
 function fileUrlToExistingPath(src: string): string | null {
   if (!src.startsWith('file://')) return null
   try {
     const filePath = fileURLToPath(src)
+    if (!isInsideAllowedAssetDir(filePath)) return null
     return fs.existsSync(filePath) ? filePath : null
   } catch {
     return null
@@ -729,7 +776,9 @@ function buildPageHtml(
   for (const raw of rootObjects) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue
     const obj = raw as FabricObj
-    if (obj.isBackground === true && typeof obj.fill === 'string') bg = obj.fill
+    if (obj.isBackground === true && typeof obj.fill === 'string') {
+      bg = sanitizeCssBackgroundColor(obj.fill)
+    }
     parts.push(buildObjectHtml(obj, fileNameByUrl))
   }
 
@@ -750,6 +799,7 @@ async function renderHtmlToPdfBuffer(html: string, widthMm: number, heightMm: nu
   const browser = await getBrowser()
   const page = await browser.newPage()
   try {
+    await attachSsrfRequestGuard(page)
     await page.setContent(html, { waitUntil: 'load', timeout: 120000 })
     await page.evaluate(() => document.fonts.ready)
     const pdf = await page.pdf({
@@ -820,12 +870,20 @@ function buildRasterPageHtml(png: Buffer, widthMm: number, heightMm: number): st
   </style></head><body><img src="${dataUrl}" alt=""/></body></html>`
 }
 
+type ClientRenderedPageManifestEntry = {
+  pageIndex?: number
+  draftFileId?: number | null
+  widthMm?: number | null
+  heightMm?: number | null
+}
+
 type ClientRenderedPagesManifest = {
   pageCount: number
   pageWidthMm: number
   pageHeightMm: number
   bleedMm: number
   dpi: number
+  pages?: ClientRenderedPageManifestEntry[]
 }
 
 type ClientRenderedPageRow = {
@@ -848,7 +906,7 @@ async function loadClientRenderedPageRows(
     `SELECT id, filename, originalName, mime, size, checksum, partNumber, metadata
      FROM order_files
      WHERE orderId = ? AND orderItemId = ? AND artifactType = 'client_rendered_page'
-     ORDER BY COALESCE(partNumber, id) ASC, id ASC`,
+     ORDER BY COALESCE(partNumber, id) ASC, id DESC`,
     [orderId, orderItemId],
   )
 }
@@ -886,17 +944,14 @@ export async function renderClientRenderedPagesProductionPdf(
   const pagesByPart = new Map<number, ClientRenderedPageRow>()
   for (const row of rows) {
     const part = Math.floor(Number(row.partNumber ?? pagesByPart.size + 1))
+    // rows отсортированы по id DESC внутри partNumber — первая запись самая свежая.
     if (part > 0 && !pagesByPart.has(part)) pagesByPart.set(part, row)
   }
 
   const doc = await PDFDocument.create()
-  const pageWidthMm = manifest.pageWidthMm
-  const pageHeightMm = manifest.pageHeightMm
+  const fallbackWidthMm = manifest.pageWidthMm
+  const fallbackHeightMm = manifest.pageHeightMm
   const bleedMm = Math.max(0, Number(manifest.bleedMm) || 0)
-  // pageSize уже включает дозаливку — не раздуваем лист белой рамкой.
-  const sheetWidthMm = pageWidthMm
-  const sheetHeightMm = pageHeightMm
-  const trimPlacement = computeTrimInsetPlacementMm(pageWidthMm, pageHeightMm, bleedMm)
 
   for (let pageIndex = 1; pageIndex <= manifest.pageCount; pageIndex += 1) {
     const row = pagesByPart.get(pageIndex)
@@ -905,7 +960,31 @@ export async function renderClientRenderedPagesProductionPdf(
     if (!filePath) throw new Error(`PNG-страница ${pageIndex} не найдена на диске`)
     const png = fs.readFileSync(filePath)
     if (png.length <= 0) throw new Error(`PNG-страница ${pageIndex} пустая`)
-    await addPngRasterPageToDocument(doc, png, sheetWidthMm, sheetHeightMm, trimPlacement)
+
+    const manifestEntry = Array.isArray(manifest.pages)
+      ? manifest.pages.find((entry) => Math.floor(Number(entry.pageIndex ?? -1)) + 1 === pageIndex)
+        ?? manifest.pages[pageIndex - 1]
+      : undefined
+    let rowMeta: Record<string, unknown> = {}
+    if (row.metadata) {
+      try {
+        rowMeta = parseJsonObject(row.metadata)
+      } catch {
+        rowMeta = {}
+      }
+    }
+    const pageWidthMm = Number(manifestEntry?.widthMm ?? rowMeta.widthMm) > 0
+      ? Number(manifestEntry?.widthMm ?? rowMeta.widthMm)
+      : fallbackWidthMm
+    const pageHeightMm = Number(manifestEntry?.heightMm ?? rowMeta.heightMm) > 0
+      ? Number(manifestEntry?.heightMm ?? rowMeta.heightMm)
+      : fallbackHeightMm
+    if (pageWidthMm > MAX_PRODUCTION_PAGE_DIMENSION_MM || pageHeightMm > MAX_PRODUCTION_PAGE_DIMENSION_MM) {
+      throw new Error(`Недопустимые размеры страницы ${pageIndex}: ${pageWidthMm}×${pageHeightMm} мм`)
+    }
+    // pageSize уже включает дозаливку — не раздуваем лист белой рамкой.
+    const trimPlacement = computeTrimInsetPlacementMm(pageWidthMm, pageHeightMm, bleedMm)
+    await addPngRasterPageToDocument(doc, png, pageWidthMm, pageHeightMm, trimPlacement)
   }
 
   const bytes = await doc.save()
@@ -938,8 +1017,8 @@ export async function renderClientRenderedPagesProductionPdf(
         source: 'client_png',
         dpi: manifest.dpi,
         pageCount: manifest.pageCount,
-        pageWidthMm,
-        pageHeightMm,
+        pageWidthMm: fallbackWidthMm,
+        pageHeightMm: fallbackHeightMm,
         bleedMm,
         clientRenderedPagesExpected: manifest.pageCount,
         clientRenderedPagesUploaded: pagesByPart.size,
@@ -1009,6 +1088,7 @@ async function renderFabricPageToPng(
   }
 
   try {
+    await attachSsrfRequestGuard(page)
     await page.setViewport({
       width: Math.max(1, Math.ceil(renderPayload.sheetWidthPx / 2)),
       height: Math.max(1, Math.ceil(renderPayload.sheetHeightPx / 2)),
@@ -1533,6 +1613,61 @@ async function addEditorDraftFileUrlMap(
   }
 }
 
+async function addDesignAssetUrlMap(map: Map<string, string>): Promise<void> {
+  const db = await getDb()
+  try {
+    const rows = await db.all<Array<{ id: number; filename: string; thumb_filename: string | null }>>(
+      'SELECT id, filename, thumb_filename FROM design_assets',
+    )
+    for (const row of rows ?? []) {
+      map.set(`/api/design-assets/public/${row.id}/content`, row.filename)
+      map.set(`/api/design-assets/${row.id}/content`, row.filename)
+      if (row.thumb_filename) {
+        map.set(`/api/design-assets/public/${row.id}/thumb`, row.thumb_filename)
+        map.set(`/api/design-assets/${row.id}/thumb`, row.thumb_filename)
+      }
+    }
+  } catch {
+    // Таблица design_assets может отсутствовать в старых/облегчённых БД.
+  }
+}
+
+async function collectTemplateIdsForOrderItem(
+  orderId: number,
+  orderItemId: number,
+  state: Record<string, unknown>,
+): Promise<number[]> {
+  const ids = new Set<number>()
+  const addId = (raw: unknown) => {
+    const n = Number(raw)
+    if (Number.isFinite(n) && n > 0) ids.add(Math.trunc(n))
+  }
+  addId(state.templateId)
+  if (Array.isArray(state.pages)) {
+    for (const page of state.pages) {
+      addId(parseJsonObject(page).templateId)
+    }
+  }
+  try {
+    const db = await getDb()
+    const item = await db.get<{ params: string | null }>(
+      'SELECT params FROM items WHERE id = ? AND orderId = ?',
+      [orderItemId, orderId],
+    )
+    const params = parseJsonObject(item?.params)
+    addId(params.designTemplateId)
+    const group = parseJsonObject(params.editorLayoutGroup)
+    if (Array.isArray(group.slots)) {
+      for (const slot of group.slots) {
+        addId(parseJsonObject(slot).designTemplateId)
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return [...ids]
+}
+
 async function addTemplateAssetUrlMap(map: Map<string, string>, templateId: number | null): Promise<void> {
   if (!templateId) return
   const db = await getDb()
@@ -1593,6 +1728,12 @@ export async function renderDesignStateProductionPdf(
   }
   const pageWidthMm = Number(state.pageWidth ?? 90)
   const pageHeightMm = Number(state.pageHeight ?? 50)
+  if (
+    !Number.isFinite(pageWidthMm) || pageWidthMm <= 0 || pageWidthMm > MAX_PRODUCTION_PAGE_DIMENSION_MM
+    || !Number.isFinite(pageHeightMm) || pageHeightMm <= 0 || pageHeightMm > MAX_PRODUCTION_PAGE_DIMENSION_MM
+  ) {
+    throw new Error(`Недопустимые размеры страницы для production PDF: ${pageWidthMm}×${pageHeightMm} мм`)
+  }
   const prepress = parseJsonObject(state.prepress)
   const bleedMm = Number(prepress.bleedMm ?? 0)
   const { scale: sceneScale, diagnostics: scaleDiagnostics } = resolveProductionSceneScale(state)
@@ -1624,9 +1765,16 @@ export async function renderDesignStateProductionPdf(
       : 'В designState нет страниц',
   )
 
-  const templateId = Number(state.templateId)
+  if (pages.length > MAX_PRODUCTION_PAGE_COUNT) {
+    throw new Error(`Слишком много страниц для production PDF: ${pages.length} (лимит ${MAX_PRODUCTION_PAGE_COUNT})`)
+  }
+
   const fileNameByUrl = await loadOrderFileUrlMap(orderId, orderItemId)
-  await addTemplateAssetUrlMap(fileNameByUrl, Number.isFinite(templateId) && templateId > 0 ? templateId : null)
+  await addDesignAssetUrlMap(fileNameByUrl)
+  const templateIds = await collectTemplateIdsForOrderItem(orderId, orderItemId, state)
+  for (const templateId of templateIds) {
+    await addTemplateAssetUrlMap(fileNameByUrl, templateId)
+  }
   const merged = await PDFDocument.create()
 
   for (let index = 0; index < pages.length; index += 1) {

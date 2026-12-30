@@ -14,6 +14,7 @@ export async function copyEditorDraftFilesToOrderItem(
   orderId: number,
   orderItemId: number | null,
   partNumberOffset = 0,
+  options?: { allowedDraftFileIds?: Set<number> | null; maxPageCount?: number | null },
 ): Promise<{ fileNameByDraftFileId: Map<number, string>; productionPageCount: number }> {
   const db = await getDb()
   const draftFiles = await db.all<DraftFileCopyRow[]>(
@@ -21,7 +22,7 @@ export async function copyEditorDraftFilesToOrderItem(
     [draftId],
   )
   const fileNameByDraftFileId = new Map<number, string>()
-  const { planned, productionPageCount } = planDraftFilesForOrderCopy(draftFiles ?? [], partNumberOffset)
+  const { planned, productionPageCount } = planDraftFilesForOrderCopy(draftFiles ?? [], partNumberOffset, options)
   for (const row of planned) {
     const file = row.file
     fileNameByDraftFileId.set(Number(file.id), file.filename)

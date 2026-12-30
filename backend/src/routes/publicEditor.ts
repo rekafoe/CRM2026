@@ -104,6 +104,13 @@ function createDraftInput(body: Record<string, unknown>) {
   }
 }
 
+const DISALLOWED_WEBSITE_GUEST_TOKEN_PREFIX = 'telegram_miniapp:'
+
+function isDisallowedWebsiteGuestToken(raw: unknown): boolean {
+  if (typeof raw !== 'string') return false
+  return raw.trim().toLowerCase().startsWith(DISALLOWED_WEBSITE_GUEST_TOKEN_PREFIX)
+}
+
 async function sendDraftFileContent(req: Request, res: Response): Promise<void> {
   const fileId = Number(req.params.fileId)
   if (!Number.isFinite(fileId)) {
@@ -117,6 +124,8 @@ async function sendDraftFileContent(req: Request, res: Response): Promise<void> 
     return
   }
   if (file.mime) res.type(file.mime)
+  res.setHeader('Cache-Control', 'private, max-age=3600')
+  res.setHeader('X-Content-Type-Options', 'nosniff')
   res.sendFile(filePath)
 }
 
@@ -133,6 +142,8 @@ async function sendDraftFileThumb(req: Request, res: Response): Promise<void> {
     return
   }
   res.type('image/jpeg')
+  res.setHeader('Cache-Control', 'private, max-age=3600')
+  res.setHeader('X-Content-Type-Options', 'nosniff')
   res.sendFile(filePath)
 }
 
@@ -306,6 +317,10 @@ router.use(requireWebsiteOrderApiKey)
 /** POST /api/public-editor/drafts — создать editor draft для отдельного сайта */
 router.post('/drafts', asyncHandler(async (req: Request, res: Response) => {
   const body = req.body ?? {}
+  if (isDisallowedWebsiteGuestToken(body.guestToken ?? body.guest_token)) {
+    res.status(403).json({ message: 'Недопустимый guestToken для канала сайта' })
+    return
+  }
   const draft = await createEditorDraft(createDraftInput(body))
   res.status(201).json(draft)
 }))
@@ -314,6 +329,10 @@ router.post('/drafts', asyncHandler(async (req: Request, res: Response) => {
 router.get('/drafts', asyncHandler(async (req: Request, res: Response) => {
   const customerId = req.query.customerId != null ? Number(req.query.customerId) : null
   const guestToken = typeof req.query.guestToken === 'string' ? req.query.guestToken : null
+  if (isDisallowedWebsiteGuestToken(guestToken)) {
+    res.status(403).json({ message: 'Недопустимый guestToken для канала сайта' })
+    return
+  }
   if ((!customerId || !Number.isFinite(customerId)) && !guestToken) {
     res.status(400).json({ message: 'Нужен customerId или guestToken' })
     return
@@ -329,8 +348,13 @@ router.get('/drafts', asyncHandler(async (req: Request, res: Response) => {
 router.post('/drafts/claim', asyncHandler(async (req: Request, res: Response) => {
   try {
     const body = req.body ?? {}
+    const guestToken = String(body.guestToken ?? body.guest_token ?? '')
+    if (isDisallowedWebsiteGuestToken(guestToken)) {
+      res.status(403).json({ message: 'Недопустимый guestToken для канала сайта' })
+      return
+    }
     const result = await claimEditorDraftsForCustomer({
-      guestToken: String(body.guestToken ?? body.guest_token ?? ''),
+      guestToken,
       customerId: Number(body.customerId ?? body.customer_id),
     })
     res.json(result)
@@ -601,8 +625,14 @@ router.post('/projects/:id/clone-draft', asyncHandler(async (req: Request, res: 
  *       400:
  *         description: Ошибка финализации
  */
-/** POST /api/public-editor/drafts/:token/finalize — создать заказ source=website */
+/** POST /api/public-editor/drafts/:token/finalize — отключено для website API key (только CRM admin-preview) */
 router.post('/drafts/:token/finalize', asyncHandler(async (req: Request, res: Response) => {
+  if (process.env.ALLOW_PUBLIC_EDITOR_SANDBOX_FINALIZE !== 'true') {
+    res.status(403).json({
+      message: 'Sandbox finalize отключён для внешнего API-ключа. Используйте POST /api/orders/from-website или /admin-preview/drafts/:token/finalize.',
+    })
+    return
+  }
   try {
     const result = await finalizeEditorDraft(req.params.token, req.body ?? {})
     res.status(201).json(result)
