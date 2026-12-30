@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Customer, Order } from '../../types';
-import { getCustomers, getCustomer, updateOrderCustomer, createCustomer, updateOrderPaymentChannel } from '../../api';
+import { getCustomers, getCustomer, updateCustomer, updateOrderCustomer, createCustomer, updateOrderPaymentChannel } from '../../api';
 import { useToast } from '../Toast';
 import { LegalCustomerLedgerCard } from './LegalCustomerLedgerCard';
 import './CustomerSelector.css';
@@ -38,6 +38,9 @@ export const CustomerSelector: React.FC<CustomerSelectorProps> = ({
   const comboRef = useRef<HTMLDivElement>(null);
   const [selectedCustomerId, setSelectedCustomerId] = useState<number | null>(currentCustomerId || null);
   const [detailsCustomer, setDetailsCustomer] = useState<Customer | null>(null);
+  const [editingNote, setEditingNote] = useState(false);
+  const [noteDraft, setNoteDraft] = useState('');
+  const [savingNote, setSavingNote] = useState(false);
   const { addToast } = useToast();
 
   // Загружаем клиентов
@@ -71,6 +74,8 @@ export const CustomerSelector: React.FC<CustomerSelectorProps> = ({
   // Обновляем выбранного клиента при изменении пропса
   useEffect(() => {
     setSelectedCustomerId(currentCustomerId || null);
+    setEditingNote(false);
+    setNoteDraft('');
   }, [currentCustomerId]);
 
   useEffect(() => {
@@ -123,6 +128,8 @@ export const CustomerSelector: React.FC<CustomerSelectorProps> = ({
       const updated = await updateOrderCustomer(orderId, customerId);
       const data = updated.data;
       setSelectedCustomerId(customerId);
+      setEditingNote(false);
+      setNoteDraft('');
       const c = customerId ? (customer ?? customers.find((x) => x.id === customerId)) : null;
       const paymentPatch = data?.payment_channel
         ? { payment_channel: data.payment_channel }
@@ -134,6 +141,9 @@ export const CustomerSelector: React.FC<CustomerSelectorProps> = ({
       onOrderPatch?.(orderId, {
         customer_id: customerId,
         ...paymentPatch,
+        ...(typeof data?.discount_percent === 'number' ? { discount_percent: data.discount_percent } : {}),
+        ...(data?.discount_source ? { discount_source: data.discount_source } : {}),
+        ...(data && 'customer' in data ? { customer: data.customer ?? undefined } : {}),
         ...(typeof data?.prepaymentAmount === 'number' ? { prepaymentAmount: data.prepaymentAmount } : {}),
         ...('prepaymentStatus' in (data ?? {}) ? { prepaymentStatus: data.prepaymentStatus ?? undefined } : {}),
         ...('paymentMethod' in (data ?? {}) ? { paymentMethod: data.paymentMethod ?? undefined } : {}),
@@ -149,10 +159,16 @@ export const CustomerSelector: React.FC<CustomerSelectorProps> = ({
       }
       setComboOpen(false);
       setSearchQuery('');
+      const appliedPersonalPct =
+        customerId && data?.discount_source === 'customer_personal' ? Number(data?.discount_percent ?? 0) : 0;
       addToast({
         type: 'success',
         title: 'Успешно',
-        message: customerId ? 'Клиент привязан к заказу' : 'Клиент отвязан от заказа'
+        message: customerId
+          ? appliedPersonalPct > 0
+            ? `Клиент привязан к заказу · применена скидка ${appliedPersonalPct}%`
+            : 'Клиент привязан к заказу'
+          : 'Клиент отвязан от заказа'
       });
       onCustomerChange?.();
     } catch (error: any) {
@@ -163,6 +179,36 @@ export const CustomerSelector: React.FC<CustomerSelectorProps> = ({
       });
     }
   }, [orderId, onCustomerChange, onOrderPatch, addToast, customers]);
+
+  const handleSaveNote = useCallback(async () => {
+    if (!selectedCustomerId || savingNote) return;
+    const trimmed = noteDraft.trim();
+    try {
+      setSavingNote(true);
+      const updatedRes = await updateCustomer(selectedCustomerId, { notes: trimmed });
+      const updatedCustomer = updatedRes.data;
+      setDetailsCustomer(updatedCustomer);
+      setCustomers((prev) =>
+        prev.map((item) => (item.id === updatedCustomer.id ? updatedCustomer : item)),
+      );
+      onOrderPatch?.(orderId, { customer: updatedCustomer });
+      setEditingNote(false);
+      addToast({
+        type: 'success',
+        title: 'Успешно',
+        message: 'Заметка по клиенту сохранена',
+      });
+      onCustomerChange?.();
+    } catch (error: any) {
+      addToast({
+        type: 'error',
+        title: 'Ошибка',
+        message: error.message || 'Не удалось сохранить заметку по клиенту',
+      });
+    } finally {
+      setSavingNote(false);
+    }
+  }, [selectedCustomerId, savingNote, noteDraft, onOrderPatch, orderId, addToast, onCustomerChange]);
 
   // Получить отображаемое имя клиента
   const getCustomerDisplayName = (customer: Customer): string => {
@@ -182,6 +228,8 @@ export const CustomerSelector: React.FC<CustomerSelectorProps> = ({
   const selectedLabel = selectedCustomer
     ? `${getCustomerDisplayName(selectedCustomer)}${selectedCustomer.phone ? ` (${selectedCustomer.phone})` : ''}`
     : '';
+  const selectedCustomerNotes = (selectedCustomer?.notes || '').trim();
+  const selectedCustomerDiscount = Number(selectedCustomer?.discount_percent ?? 0);
 
   return (
       <div className={`customer-selector ${inline ? 'customer-selector--inline' : ''}`}>
@@ -239,8 +287,15 @@ export const CustomerSelector: React.FC<CustomerSelectorProps> = ({
                     className={`customer-selector__suggestion${customer.id === selectedCustomerId ? ' is-selected' : ''}`}
                     onClick={() => handleCustomerChange(customer.id, customer)}
                   >
-                    <span className="customer-selector__suggestion-name">
-                      {getCustomerDisplayName(customer)}
+                    <span className="customer-selector__suggestion-row">
+                      <span className="customer-selector__suggestion-name">
+                        {getCustomerDisplayName(customer)}
+                      </span>
+                      {(customer.discount_percent ?? 0) > 0 && (
+                        <span className="customer-selector__discount-pill">
+                          −{customer.discount_percent}%
+                        </span>
+                      )}
                     </span>
                     <span className="customer-selector__suggestion-meta">
                       {customer.phone || customer.email || customer.tax_id || ''}
@@ -289,6 +344,74 @@ export const CustomerSelector: React.FC<CustomerSelectorProps> = ({
           )}
           {selectedCustomer.phone && <div>Телефон: {selectedCustomer.phone}</div>}
           {selectedCustomer.email && <div>Email: {selectedCustomer.email}</div>}
+          {selectedCustomerDiscount > 0 && (
+            <div className="customer-selector__personal-discount">
+              <span className="customer-selector__discount-pill">
+                Персональная скидка клиента: −{selectedCustomerDiscount}%
+              </span>
+            </div>
+          )}
+          {editingNote ? (
+            <div className="customer-selector__note">
+              <div className="customer-selector__note-head">
+                <span className="customer-selector__note-title">Заметка по клиенту</span>
+              </div>
+              <textarea
+                className="customer-selector__note-textarea"
+                rows={2}
+                value={noteDraft}
+                onChange={(e) => setNoteDraft(e.target.value)}
+                placeholder="Особенности клиента, предпочтения..."
+                disabled={savingNote}
+              />
+              <div className="customer-selector__note-actions">
+                <button
+                  type="button"
+                  className="customer-selector__note-btn customer-selector__note-btn--primary"
+                  disabled={savingNote}
+                  onClick={() => void handleSaveNote()}
+                >
+                  {savingNote ? 'Сохраняем…' : 'Сохранить'}
+                </button>
+                <button
+                  type="button"
+                  className="customer-selector__note-btn"
+                  disabled={savingNote}
+                  onClick={() => setEditingNote(false)}
+                >
+                  Отмена
+                </button>
+              </div>
+            </div>
+          ) : selectedCustomerNotes ? (
+            <div className="customer-selector__note">
+              <div className="customer-selector__note-head">
+                <span className="customer-selector__note-title">Заметка по клиенту</span>
+                <button
+                  type="button"
+                  className="customer-selector__note-edit"
+                  onClick={() => {
+                    setNoteDraft(selectedCustomerNotes);
+                    setEditingNote(true);
+                  }}
+                >
+                  Изменить
+                </button>
+              </div>
+              <div className="customer-selector__note-text">{selectedCustomerNotes}</div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="customer-selector__note-add"
+              onClick={() => {
+                setNoteDraft('');
+                setEditingNote(true);
+              }}
+            >
+              + Добавить заметку по клиенту
+            </button>
+          )}
         </div>
       )}
       {selectedCustomer?.type === 'legal' && (

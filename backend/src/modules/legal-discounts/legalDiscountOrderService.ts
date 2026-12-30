@@ -529,11 +529,16 @@ export const LegalDiscountOrderService = {
     if ('skipReason' in ctx) {
       if (ctx.skipReason === 'not_legal_customer') {
         await restoreOrderItemsBasePrices(db, orderId);
-        const sets = ["discount_source = 'none'"];
+        const sets: string[] = [];
+        if (discountSource !== 'customer_personal') {
+          sets.push("discount_source = 'none'");
+        }
         if (orderCols.has('discount_breakdown_json')) {
           sets.push('discount_breakdown_json = NULL');
         }
-        await db.run(`UPDATE orders SET ${sets.join(', ')} WHERE id = ?`, orderId);
+        if (sets.length > 0) {
+          await db.run(`UPDATE orders SET ${sets.join(', ')} WHERE id = ?`, orderId);
+        }
       }
       return { applied: false, reason: ctx.skipReason };
     }
@@ -584,8 +589,12 @@ export const LegalDiscountOrderService = {
         params.push(JSON.stringify(breakdown));
       }
       // НЕ трогаем prepaymentAmount и prepaymentUpdatedAt!
-      // discount_percent оставляем 0 для авто-скидок (при явном force после ручной положительной скидки сбрасываем).
-      if (options?.force && discountSource === 'manual' && discountPercent > 0 && orderCols.has('discount_percent')) {
+      // discount_percent оставляем 0 для авто-скидок (при перекрытии customer_personal или явном force после ручной положительной скидки сбрасываем).
+      if (
+        orderCols.has('discount_percent') &&
+        discountPercent > 0 &&
+        (discountSource === 'customer_personal' || (options?.force && discountSource === 'manual'))
+      ) {
         sets.push('discount_percent = 0');
       }
       params.push(orderId);
@@ -596,7 +605,10 @@ export const LegalDiscountOrderService = {
 
     // totalDiscountAmount === 0 — восстанавливаем базовые цены и сохраняем breakdown
     await restoreOrderItemsBasePrices(db, orderId);
-    const sets: string[] = ["discount_source = 'none'"];
+    const sets: string[] = [];
+    if (discountSource !== 'customer_personal') {
+      sets.push("discount_source = 'none'");
+    }
     const params: unknown[] = [];
     if (orderCols.has('discount_breakdown_json')) {
       sets.push('discount_breakdown_json = ?');
@@ -605,8 +617,10 @@ export const LegalDiscountOrderService = {
     if (options?.force && discountSource === 'manual' && discountPercent > 0 && orderCols.has('discount_percent')) {
       sets.push('discount_percent = 0');
     }
-    params.push(orderId);
-    await db.run(`UPDATE orders SET ${sets.join(', ')} WHERE id = ?`, params);
+    if (sets.length > 0) {
+      params.push(orderId);
+      await db.run(`UPDATE orders SET ${sets.join(', ')} WHERE id = ?`, params);
+    }
 
     return { applied: false, reason: 'no_discount', breakdown };
   },

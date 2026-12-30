@@ -182,6 +182,7 @@ const CustomersAdminPage: React.FC<CustomersAdminPageProps> = ({ backTo = '/admi
       Email: c.email || '',
       Адрес: c.address || '',
       Примечание: c.notes || '',
+      'Персональная скидка (%)': c.discount_percent || 0,
       Менеджер: c.type === 'legal' ? c.manager_name || '' : '',
       'Дата создания': c.created_at ? new Date(c.created_at).toLocaleDateString('ru-RU') : '',
     }));
@@ -429,7 +430,22 @@ const CustomersAdminPage: React.FC<CustomersAdminPageProps> = ({ backTo = '/admi
                       role="button"
                       tabIndex={0}
                     >
-                      <td>{getCustomerDisplayName(c)}</td>
+                      <td>
+                        <span>{getCustomerDisplayName(c)}</span>
+                        {(c.discount_percent ?? 0) > 0 && (
+                          <span className="clients-badge clients-badge--discount">
+                            −{c.discount_percent}%
+                          </span>
+                        )}
+                        {c.notes?.trim() && (
+                          <span
+                            className="clients-badge clients-badge--note"
+                            title={c.notes.trim()}
+                          >
+                            Заметка
+                          </span>
+                        )}
+                      </td>
                       {activeTab === 'legal' && <td>{c.manager_name || '—'}</td>}
                       <td>{c.phone || '—'}</td>
                       <td>{c.email || '—'}</td>

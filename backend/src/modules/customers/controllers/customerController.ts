@@ -1,5 +1,5 @@
 import { Request, Response } from 'express'
-import { CustomerService } from '../services/customerService'
+import { CustomerService, normalizeCustomerDiscountPercent } from '../services/customerService'
 import { CustomerBonusError, CustomerBonusService } from '../services/customerBonusService'
 import { CustomerLegalDocumentService } from '../services/customerLegalDocumentService'
 import { LegalDiscountOrderService } from '../../legal-discounts/legalDiscountOrderService'
@@ -54,6 +54,12 @@ function managerUserIdFromBody(body: Record<string, unknown>): number | null | u
   const value = typeof raw === 'number' ? raw : Number(String(raw).trim())
   if (!Number.isInteger(value) || value <= 0) throw new Error('Некорректный менеджер')
   return value
+}
+
+function discountPercentFromBody(body: Record<string, unknown>): number | undefined {
+  if (!Object.prototype.hasOwnProperty.call(body, 'discount_percent')) return undefined
+  if (body.discount_percent === undefined) return undefined
+  return normalizeCustomerDiscountPercent(body.discount_percent)
 }
 
 function signerFromBody(body: Record<string, unknown>) {
@@ -303,6 +309,24 @@ export class CustomerController {
       return
     }
 
+    let discount_percent: number | undefined
+    let manager_user_id: number | null | undefined
+    let legal_group_id: number | null | undefined
+    try {
+      manager_user_id = managerUserIdFromBody(req.body as Record<string, unknown>)
+      legal_group_id = legalGroupIdFromBody(req.body as Record<string, unknown>)
+      discount_percent = discountPercentFromBody(req.body as Record<string, unknown>)
+    } catch (error: any) {
+      res.status(400).json({ error: error.message || 'Некорректные данные клиента' })
+      return
+    }
+
+    const isAdmin = (req as AuthenticatedRequest).user?.role === 'admin'
+    if (discount_percent !== undefined && discount_percent > 0 && !isAdmin) {
+      res.status(403).json({ error: 'Устанавливать персональную скидку клиента может только администратор' })
+      return
+    }
+
     try {
       const customer = await CustomerService.createCustomer({
         type,
@@ -315,8 +339,9 @@ export class CustomerController {
         bank_details,
         authorized_person,
         ...signer,
-        manager_user_id: managerUserIdFromBody(req.body as Record<string, unknown>),
-        legal_group_id: legalGroupIdFromBody(req.body as Record<string, unknown>),
+        manager_user_id,
+        legal_group_id,
+        ...(discount_percent !== undefined ? { discount_percent } : {}),
         phone,
         email,
         address,
@@ -360,9 +385,11 @@ export class CustomerController {
     const signer = signerFromBody(req.body as Record<string, unknown>)
     let manager_user_id: number | null | undefined
     let legal_group_id: number | null | undefined
+    let discount_percent: number | undefined
     try {
       manager_user_id = managerUserIdFromBody(req.body as Record<string, unknown>)
       legal_group_id = legalGroupIdFromBody(req.body as Record<string, unknown>)
+      discount_percent = discountPercentFromBody(req.body as Record<string, unknown>)
     } catch (error: any) {
       res.status(400).json({ error: error.message || 'Некорректные данные клиента' })
       return
@@ -388,6 +415,23 @@ export class CustomerController {
     }
     if (marketing_opt_in === 0 || marketing_opt_in === 1) {
       payload.marketing_opt_in = marketing_opt_in
+    }
+
+    const isAdmin = (req as AuthenticatedRequest).user?.role === 'admin'
+    if (discount_percent !== undefined) {
+      if (!isAdmin) {
+        const existing = await CustomerService.getCustomerById(id)
+        if (!existing) {
+          res.status(404).json({ error: 'Клиент не найден' })
+          return
+        }
+        if (discount_percent !== (existing.discount_percent ?? 0)) {
+          res.status(403).json({ error: 'Изменять персональную скидку клиента может только администратор' })
+          return
+        }
+      } else {
+        payload.discount_percent = discount_percent
+      }
     }
 
     try {

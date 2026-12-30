@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Order } from '../../types';
 import { AssignableUserSelect } from '../orders/AssignableUserSelect';
 import { OrderTransferModal } from '../orders/OrderTransferModal';
-import type { AssignableUser, Department } from '../../api';
+import { updateCustomer, type AssignableUser, type Department } from '../../api';
 import {
   formatPoolStampDate,
   getEffectiveResponsibleUserId,
@@ -44,6 +44,8 @@ interface OrderPoolDetailHeaderProps {
   onCancelOrder: () => void;
   onPermanentDelete: () => void;
   onCopyPhone?: (phone: string) => void;
+  onCustomerNoteSaved?: (customerId: number, notes: string) => void;
+  onCustomerNoteError?: (message: string) => void;
   showRemovePrepayment: boolean;
   showIssueOrder: boolean;
   showCancelOrder: boolean;
@@ -93,6 +95,8 @@ export const OrderPoolDetailHeader: React.FC<OrderPoolDetailHeaderProps> = ({
   onCancelOrder,
   onPermanentDelete,
   onCopyPhone,
+  onCustomerNoteSaved,
+  onCustomerNoteError,
   showRemovePrepayment,
   showIssueOrder,
   showCancelOrder,
@@ -103,10 +107,15 @@ export const OrderPoolDetailHeader: React.FC<OrderPoolDetailHeaderProps> = ({
 }) => {
   const [transferOpen, setTransferOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [editingCustomerNote, setEditingCustomerNote] = useState(false);
+  const [customerNoteDraft, setCustomerNoteDraft] = useState('');
+  const [savingCustomerNote, setSavingCustomerNote] = useState(false);
   const moreRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     setMoreOpen(false);
+    setEditingCustomerNote(false);
+    setCustomerNoteDraft('');
   }, [order.id]);
 
   useEffect(() => {
@@ -152,6 +161,44 @@ export const OrderPoolDetailHeader: React.FC<OrderPoolDetailHeaderProps> = ({
   const legalName = customer?.legal_name || customer?.company_name || '';
   const taxId = customer?.tax_id || '';
   const contactName = customer?.authorized_person || '';
+  const customerNotes = (customer?.notes || '').trim();
+  const customerDiscount = Number(customer?.discount_percent ?? 0);
+  const orderDiscount = Number(order.discount_percent ?? 0);
+  const bonusSpent = Number(order.bonusSpent ?? order.bonus_spent ?? 0);
+  const hasCustomerId = order.customer_id != null && Number(order.customer_id) > 0;
+  const skippedPersonalReason =
+    customerDiscount > 0 &&
+    orderDiscount === 0 &&
+    order.discount_source !== 'auto_legal' &&
+    order.is_cancelled !== 1
+      ? bonusSpent > 0
+        ? 'списаны бонусы'
+        : payment.isOnline
+          ? 'онлайн-оплата'
+          : prepay > 0
+            ? 'внесена предоплата'
+            : order.discount_locked
+              ? 'скидка зафиксирована'
+              : 'скидка не применена или сброшена'
+      : null;
+
+  const handleSaveCustomerNote = async () => {
+    if (!hasCustomerId || savingCustomerNote) return;
+    const targetCustomerId = Number(order.customer_id);
+    const trimmed = customerNoteDraft.trim();
+    try {
+      setSavingCustomerNote(true);
+      await updateCustomer(targetCustomerId, { notes: trimmed });
+      setEditingCustomerNote(false);
+      onCustomerNoteSaved?.(targetCustomerId, trimmed);
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : 'Не удалось сохранить заметку по клиенту';
+      onCustomerNoteError?.(message);
+    } finally {
+      setSavingCustomerNote(false);
+    }
+  };
 
   return (
     <div className="order-pool-detail-header">
@@ -311,6 +358,14 @@ export const OrderPoolDetailHeader: React.FC<OrderPoolDetailHeaderProps> = ({
           {needsAssign ? <span className="pc-order-tag pc-order-tag--open">Без ответственного</span> : null}
           {channel ? <span className="pc-order-tag">{channel}</span> : null}
           {payment.tone !== 'none' ? <span className="pc-order-tag">{payment.badge}</span> : null}
+          {order.discount_source === 'customer_personal' && orderDiscount > 0 ? (
+            <span
+              className="pc-order-tag pc-order-tag--discount"
+              title="Закреплена в карточке клиента и применена автоматически"
+            >
+              Скидка клиента −{orderDiscount}%
+            </span>
+          ) : null}
         </div>
 
         {(showFulfillmentBanner || showDeliveryDetails || showFulfillmentPoint) ? (
@@ -397,6 +452,76 @@ export const OrderPoolDetailHeader: React.FC<OrderPoolDetailHeaderProps> = ({
             <span className="pc-spec-row__value">{invoiceLine(order.payment_channel)}</span>
           </div>
         </div>
+
+        {hasCustomerId ? (
+          editingCustomerNote ? (
+            <div className="pool-customer-note pool-customer-note--editing">
+              <div className="pool-customer-note__head">
+                <span className="pool-customer-note__title">Заметка по клиенту</span>
+              </div>
+              <textarea
+                className="pool-customer-note__textarea"
+                rows={2}
+                value={customerNoteDraft}
+                onChange={(e) => setCustomerNoteDraft(e.target.value)}
+                placeholder="Особенности клиента, важные договорённости..."
+                disabled={savingCustomerNote}
+              />
+              <div className="pool-customer-note__actions">
+                <button
+                  type="button"
+                  className="lg-btn lg-btn--primary"
+                  disabled={savingCustomerNote}
+                  onClick={() => void handleSaveCustomerNote()}
+                >
+                  {savingCustomerNote ? 'Сохраняем…' : 'Сохранить'}
+                </button>
+                <button
+                  type="button"
+                  className="lg-btn lg-btn--quiet"
+                  disabled={savingCustomerNote}
+                  onClick={() => setEditingCustomerNote(false)}
+                >
+                  Отмена
+                </button>
+              </div>
+            </div>
+          ) : customerNotes ? (
+            <div className="pool-customer-note">
+              <div className="pool-customer-note__head">
+                <span className="pool-customer-note__title">Заметка по клиенту</span>
+                <button
+                  type="button"
+                  className="pool-customer-note__edit-btn"
+                  onClick={() => {
+                    setCustomerNoteDraft(customerNotes);
+                    setEditingCustomerNote(true);
+                  }}
+                >
+                  Изменить
+                </button>
+              </div>
+              <div className="pool-customer-note__text">{customerNotes}</div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="pool-customer-note__add"
+              onClick={() => {
+                setCustomerNoteDraft('');
+                setEditingCustomerNote(true);
+              }}
+            >
+              + Заметка по клиенту
+            </button>
+          )
+        ) : null}
+
+        {skippedPersonalReason ? (
+          <div className="pool-customer-discount-notice">
+            У клиента закреплена скидка {customerDiscount}% — не применена автоматически ({skippedPersonalReason}).
+          </div>
+        ) : null}
 
         <div className="order-detail-responsible">
           <label htmlFor="order-pool-responsible">

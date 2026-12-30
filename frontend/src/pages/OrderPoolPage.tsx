@@ -1474,6 +1474,44 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({
                 showPermanentDelete={isAdmin && selectedOrder.is_cancelled === 1}
                 issuing={issuingOrderId === selectedOrder.id}
                 statusLabel={statusesMap.get(Number(selectedOrder.status))?.name}
+                onCustomerNoteSaved={(customerId, notes) => {
+                  const nextNotes = notes.trim() || undefined;
+                  setSelectedOrder((prev) => {
+                    if (!prev || prev.customer_id !== customerId) return prev;
+                    return {
+                      ...prev,
+                      customer: {
+                        ...(prev.customer ?? {
+                          id: customerId,
+                          type: 'individual' as const,
+                          created_at: '',
+                          updated_at: '',
+                        }),
+                        notes: nextNotes,
+                      },
+                    };
+                  });
+                  setOrders((prev) =>
+                    prev.map((o) => {
+                      if (o.customer_id !== customerId) return o;
+                      invalidateFullOrderCache(o.id);
+                      return {
+                        ...o,
+                        customer: {
+                          ...(o.customer ?? {
+                            id: customerId,
+                            type: 'individual' as const,
+                            created_at: '',
+                            updated_at: '',
+                          }),
+                          notes: nextNotes,
+                        },
+                      };
+                    }),
+                  );
+                  toast.success('Заметка по клиенту сохранена');
+                }}
+                onCustomerNoteError={(msg) => toast.error('Ошибка', msg)}
               >
                 {orderStatuses.length > 0 && (
                   <div className="order-pool-status">

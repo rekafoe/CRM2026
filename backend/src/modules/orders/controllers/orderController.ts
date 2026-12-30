@@ -444,23 +444,29 @@ export class OrderController {
         return
       }
 
+      if (!isCorporate && !resolvedCustomerId && (resolvedCustomerPhone || resolvedCustomerEmail)) {
+        try {
+          const ensured = await ensureWebsiteCustomer({
+            phone: resolvedCustomerPhone,
+            email: resolvedCustomerEmail,
+            name: resolvedCustomerName,
+          })
+          resolvedCustomerId = ensured.id
+        } catch (err: unknown) {
+          logger.warn('createOrderFromWebsite: не удалось ensure customer', {
+            error: err instanceof Error ? err.message : String(err),
+          })
+        }
+      }
+
+      const rawWebsiteBonus = body.bonusSpent ?? body.bonus_spent
+      const requestedWebsiteBonus = Number(String(rawWebsiteBonus ?? '').replace(',', '.'))
+      const hasWebsiteBonusSpent =
+        !isCorporate && Number.isFinite(requestedWebsiteBonus) && requestedWebsiteBonus > 0
+
       if (items != null && Array.isArray(items) && items.length > 0) {
         const normalizedItems = normalizeWebsiteItems(items)
         const editorDraftPrepared = await prepareWebsiteItemsWithEditorDrafts(normalizedItems)
-        if (!isCorporate && !resolvedCustomerId && (resolvedCustomerPhone || resolvedCustomerEmail)) {
-          try {
-            const ensured = await ensureWebsiteCustomer({
-              phone: resolvedCustomerPhone,
-              email: resolvedCustomerEmail,
-              name: resolvedCustomerName,
-            })
-            resolvedCustomerId = ensured.id
-          } catch (err: unknown) {
-            logger.warn('createOrderFromWebsite: не удалось ensure customer', {
-              error: err instanceof Error ? err.message : String(err),
-            })
-          }
-        }
         const result = await OrderService.createOrderWithAutoDeduction({
           customerName: resolvedCustomerName || undefined,
           customerPhone: resolvedCustomerPhone || undefined,
@@ -472,6 +478,7 @@ export class OrderController {
           delivery,
           paymentMethod: paymentMethodHint,
           paymentChannel,
+          hasBonusSpent: hasWebsiteBonusSpent,
           items: editorDraftPrepared.items
         })
         await attachEditorDraftsToOrderItems(result.order.id, result.itemIds ?? [], editorDraftPrepared.editorDraftItems)
@@ -481,9 +488,7 @@ export class OrderController {
           itemIds: result.itemIds ?? [],
           editorDraftItems: editorDraftPrepared.editorDraftItems,
         })
-        const rawWebsiteBonus = body.bonusSpent ?? body.bonus_spent
-        const requestedWebsiteBonus = Number(String(rawWebsiteBonus ?? '').replace(',', '.'))
-        if (!isCorporate && Number.isFinite(requestedWebsiteBonus) && requestedWebsiteBonus > 0) {
+        if (hasWebsiteBonusSpent) {
           try {
             const bonusRes = await CustomerBonusService.spendForOrder(
               result.order.id,
@@ -523,6 +528,7 @@ export class OrderController {
         resolvedCustomerId ?? undefined,
         paymentChannel,
         paymentMethodHint,
+        { hasBonusSpent: hasWebsiteBonusSpent },
       )
       if (delivery) {
         await OrderService.persistOrderDelivery(order.id, delivery)
@@ -838,7 +844,17 @@ export class OrderController {
       const customerPhone = body.customerPhone != null ? String(body.customerPhone) : undefined
       const customerEmail = body.customerEmail != null ? String(body.customerEmail) : undefined
       const prepaymentAmount = body.prepaymentAmount != null ? Number(body.prepaymentAmount) : undefined
-      const customer_id = body.customer_id != null ? Number(body.customer_id) : undefined
+      const rawCustomerId = body.customer_id != null ? Number(body.customer_id) : NaN
+      let resolvedCustomerId: number | null = Number.isFinite(rawCustomerId) && rawCustomerId > 0 ? rawCustomerId : null
+      const paymentMethodRaw = body.paymentMethod ?? body.payment_method
+      const paymentMethodHint =
+        paymentMethodRaw === 'online'
+          ? ('online' as const)
+          : paymentMethodRaw === 'cash-on-delivery' ||
+              paymentMethodRaw === 'offline' ||
+              paymentMethodRaw === 'corporate'
+            ? ('offline' as const)
+            : null
       const { delivery, error: deliveryError } = readWebsiteDeliveryFromBody(body)
       if (deliveryError) {
         res.status(400).json({ error: deliveryError, message: deliveryError })
@@ -853,6 +869,25 @@ export class OrderController {
         return
       }
 
+      if (!resolvedCustomerId && (customerPhone || customerEmail)) {
+        try {
+          const ensured = await ensureWebsiteCustomer({
+            phone: customerPhone,
+            email: customerEmail,
+            name: customerName,
+          })
+          resolvedCustomerId = ensured.id
+        } catch (err: unknown) {
+          logger.warn('createOrderFromWebsiteWithFiles: не удалось ensure customer', {
+            error: err instanceof Error ? err.message : String(err),
+          })
+        }
+      }
+
+      const rawWebsiteBonus = body.bonusSpent ?? body.bonus_spent
+      const requestedWebsiteBonus = Number(String(rawWebsiteBonus ?? '').replace(',', '.'))
+      const hasWebsiteBonusSpent = Number.isFinite(requestedWebsiteBonus) && requestedWebsiteBonus > 0
+
       let order: { id: number; [key: string]: any }
       let deductionResult: any
 
@@ -865,9 +900,11 @@ export class OrderController {
           customerEmail,
           prepaymentAmount,
           userId: undefined,
-          customer_id,
+          customer_id: resolvedCustomerId ?? undefined,
           source: 'website',
           delivery,
+          paymentMethod: paymentMethodHint,
+          hasBonusSpent: hasWebsiteBonusSpent,
           items: editorDraftPrepared.items
         })
         order = result.order as any
@@ -875,13 +912,11 @@ export class OrderController {
         await attachEditorDraftsToOrderItems(result.order.id, result.itemIds ?? [], editorDraftPrepared.editorDraftItems)
         await completeEditorOrderIntake({
           orderId: result.order.id,
-          customerId: customer_id,
+          customerId: resolvedCustomerId,
           itemIds: result.itemIds ?? [],
           editorDraftItems: editorDraftPrepared.editorDraftItems,
         })
-        const rawWebsiteBonus = body.bonusSpent ?? body.bonus_spent
-        const requestedWebsiteBonus = Number(String(rawWebsiteBonus ?? '').replace(',', '.'))
-        if (Number.isFinite(requestedWebsiteBonus) && requestedWebsiteBonus > 0) {
+        if (hasWebsiteBonusSpent) {
           try {
             const bonusRes = await CustomerBonusService.spendForOrder(
               result.order.id,
@@ -909,7 +944,10 @@ export class OrderController {
           undefined,
           undefined,
           'website',
-          customer_id
+          resolvedCustomerId ?? undefined,
+          undefined,
+          paymentMethodHint,
+          { hasBonusSpent: hasWebsiteBonusSpent },
         ) as any
         if (delivery) {
           await OrderService.persistOrderDelivery(order.id, delivery)

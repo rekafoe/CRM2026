@@ -26,8 +26,11 @@ export type CustomerEditFormState = {
   email: string;
   address: string;
   notes: string;
+  discount_percent: number;
   marketing_opt_in: boolean;
 };
+
+const PERSONAL_DISCOUNT_OPTIONS = [0, 5, 10, 15, 20, 25] as const;
 
 interface CustomerDetailProfilePanelProps {
   customer: Customer;
@@ -35,6 +38,7 @@ interface CustomerDetailProfilePanelProps {
   setEditForm: React.Dispatch<React.SetStateAction<CustomerEditFormState>>;
   onSaveDetails: () => void;
   savingCustomer: boolean;
+  isAdmin: boolean;
   legalForm: CustomerLegalFormState;
   setLegalForm: React.Dispatch<React.SetStateAction<CustomerLegalFormState>>;
   onSaveLegal: () => void;
@@ -48,6 +52,7 @@ export const CustomerDetailProfilePanel: React.FC<CustomerDetailProfilePanelProp
   setEditForm,
   onSaveDetails,
   savingCustomer,
+  isAdmin,
   legalForm,
   setLegalForm,
   onSaveLegal,
@@ -151,13 +156,35 @@ export const CustomerDetailProfilePanel: React.FC<CustomerDetailProfilePanelProp
           />
         </label>
         <label className="customers-edit-field">
+          <span>Персональная скидка</span>
+          <select
+            value={editForm.discount_percent}
+            disabled={!isAdmin}
+            onChange={(e) =>
+              setEditForm((prev) => ({ ...prev, discount_percent: Number(e.target.value) }))
+            }
+          >
+            {PERSONAL_DISCOUNT_OPTIONS.map((pct) => (
+              <option key={pct} value={pct}>
+                {pct === 0 ? 'Без скидки (0%)' : `−${pct}%`}
+              </option>
+            ))}
+          </select>
+          <small>
+            {isAdmin
+              ? 'Автоматически применяется к новым заказам клиента (кроме онлайн-оплаты, предоплаты, бонусов и спецскидок юрлиц).'
+              : 'Изменять персональную скидку может только администратор.'}
+          </small>
+        </label>
+        <label className="customers-edit-field customers-edit-field--wide">
           <span>Примечание</span>
-          <input
-            type="text"
+          <textarea
+            rows={3}
             value={editForm.notes}
             onChange={(e) => setEditForm((prev) => ({ ...prev, notes: e.target.value }))}
-            placeholder="Заметки"
+            placeholder="Особенности клиента, предпочтения, важные договорённости..."
           />
+          <small>Видна операторам во всех заказах клиента, включая заказы с сайта.</small>
         </label>
         <label className="customers-edit-field customers-edit-field--checkbox">
           <input

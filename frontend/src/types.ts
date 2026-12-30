@@ -175,8 +175,8 @@ export interface Order {
   prepaymentUpdatedAt?: string | null;
   /** Скидка на заказ (%): 0, 5, 10, 15, 20, 25 */
   discount_percent?: number;
-  /** Источник скидки: none | auto_legal | manual | approved_override */
-  discount_source?: 'none' | 'auto_legal' | 'manual' | 'approved_override';
+  /** Источник скидки: none | auto_legal | manual | approved_override | customer_personal */
+  discount_source?: 'none' | 'auto_legal' | 'manual' | 'approved_override' | 'customer_personal';
   /** Зафиксирована ли скидка (после выпуска документа или завершения заказа) */
   discount_locked?: number | boolean;
   /** Расшифровка расчёта авто-скидки юрлица (JSON) */

@@ -1,7 +1,7 @@
 import { buildOrderNumberFromSourceAndId } from '../../../utils/orderNumberGenerator'
 import { getDb } from '../../../config/database'
 import { getCurrentTimestamp, getTodayString } from '../../../utils/date'
-import { hasColumn, invalidateTableSchemaCache } from '../../../utils/tableSchemaCache'
+import { getTableColumns, hasColumn, invalidateTableSchemaCache } from '../../../utils/tableSchemaCache'
 import { getCachedData } from '../../../utils/dataCache'
 import { Order } from '../../../models/Order'
 import { UnifiedWarehouseService } from '../../warehouse/services/unifiedWarehouseService'
@@ -25,6 +25,7 @@ import { tryScheduleOrderStatusSms } from '../../../services/orderStatusSmsServi
 import { tryNotifyTelegramOrderStatusForMiniappOrder } from '../../../services/miniappOrderStatusTelegramService'
 import { trySyncWebsiteOrderStatusFromCrm } from '../../../services/websiteOrderStatusSyncService'
 import { CustomerBonusService } from '../../customers/services/customerBonusService'
+import { ALLOWED_CUSTOMER_DISCOUNT_PERCENTS } from '../../customers/services/customerService'
 import { LegalDiscountOrderService } from '../../legal-discounts/legalDiscountOrderService'
 import { LegalDiscountRepository } from '../../legal-discounts/legalDiscountRepository'
 import { isPoolStatusId } from '../../../utils/orderStatusCatalog'
@@ -420,6 +421,7 @@ export class OrderService {
     paymentChannel?: 'cash' | 'invoice' | 'not_cashed' | 'internal',
     /** Сайт: online (BePaid) → pending при нулевой предоплате */
     paymentMethodHint?: 'online' | 'offline' | null,
+    options?: { skipPersonalDiscount?: boolean; hasBonusSpent?: boolean },
   ) {
     const dateOnly = date ? String(date).trim().slice(0, 10) : null
     const isToday = dateOnly && dateOnly === getTodayString()
@@ -554,6 +556,20 @@ export class OrderService {
       }
     } catch {
       /* колонка/юзер могут отсутствовать — заказ уже создан, точку не ставим */
+    }
+
+    if (!options?.skipPersonalDiscount && customerId) {
+      try {
+        await this.applyCustomerPersonalDiscount(id, {
+          hasBonusSpent: options?.hasBonusSpent,
+          paymentMethodHint: paymentMethodHint ?? null,
+        })
+      } catch (err) {
+        logger.warn('[createOrder] применение персональной скидки клиента не выполнено', {
+          orderId: id,
+          error: (err as Error).message,
+        })
+      }
     }
 
     const raw = await db.get<any>('SELECT * FROM orders WHERE id = ?', [id])
@@ -878,6 +894,7 @@ export class OrderService {
       orderData.customer_id,
       orderData.paymentChannel,
       orderData.paymentMethod ?? null,
+      { skipPersonalDiscount: true },
     );
     await this.applyMiniappOrderMetadata(db, {
       orderId: createdOrder.id,
@@ -987,6 +1004,7 @@ export class OrderService {
       delivery?: WebsiteOrderDelivery | null;
       paymentMethod?: 'online' | 'offline' | null;
       paymentChannel?: 'cash' | 'invoice' | 'not_cashed' | 'internal';
+      hasBonusSpent?: boolean;
       items: Array<{
         type: string;
         params: string | Record<string, unknown>;
@@ -1030,6 +1048,17 @@ export class OrderService {
           error: (discountErr as Error).message,
         });
       }
+      try {
+        await this.applyCustomerPersonalDiscount(order.id, {
+          hasBonusSpent: orderData.hasBonusSpent,
+          paymentMethodHint: orderData.paymentMethod ?? null,
+        });
+      } catch (personalErr) {
+        logger.warn('[createOrderWithAutoDeduction] применение персональной скидки не выполнено', {
+          orderId: order.id,
+          error: (personalErr as Error).message,
+        });
+      }
       const refreshedItems = await OrderRepository.getItemsByOrderId(order.id).catch(() => order.items ?? []);
       const refreshedOrderRow = await db.get<any>('SELECT * FROM orders WHERE id = ?', [order.id]).catch(() => order);
       const finalOrder = OrderService.orderForApi(
@@ -1044,6 +1073,150 @@ export class OrderService {
       await db.run('ROLLBACK');
       throw error;
     }
+  }
+
+  /**
+   * Автоприменение персональной скидки клиента (customers.discount_percent -> orders.discount_percent,
+   * discount_source = 'customer_personal').
+   * Не перезаписывает ручные, согласованные, зафиксированные и auto_legal скидки, а также не применяется
+   * при списанных бонусах или онлайн-оплате/предоплате заказов с сайта.
+   */
+  static async applyCustomerPersonalDiscount(
+    orderId: number,
+    options?: {
+      hasBonusSpent?: boolean;
+      resetIfZero?: boolean;
+      paymentMethodHint?: 'online' | 'offline' | null;
+    },
+  ): Promise<{ applied: boolean; discountPercent: number; reason?: string }> {
+    const db = await getDb();
+    const [orderCols, customerCols] = await Promise.all([
+      getTableColumns('orders').catch(() => new Set<string>()),
+      getTableColumns('customers').catch(() => new Set<string>()),
+    ]);
+    if (!orderCols.has('discount_percent') || !customerCols.has('discount_percent')) {
+      return { applied: false, discountPercent: 0, reason: 'columns_missing' };
+    }
+
+    const hasDiscountSource = orderCols.has('discount_source');
+    const hasDiscountLocked = orderCols.has('discount_locked');
+    const hasBonusSpentCol = orderCols.has('bonus_spent');
+    const hasIsCancelled = orderCols.has('is_cancelled');
+    const hasIsInternal = orderCols.has('is_internal');
+    const hasPaymentChannel = orderCols.has('payment_channel');
+    const hasUpdatedAt = orderCols.has('updated_at');
+
+    const order = await db.get<Record<string, unknown>>(
+      `SELECT
+        id,
+        customer_id,
+        source,
+        paymentMethod,
+        prepaymentStatus,
+        COALESCE(prepaymentAmount, 0) AS prepaymentAmount,
+        COALESCE(discount_percent, 0) AS discount_percent,
+        ${hasDiscountSource ? "COALESCE(discount_source, 'none')" : "'none'"} AS discount_source,
+        ${hasDiscountLocked ? 'COALESCE(discount_locked, 0)' : '0'} AS discount_locked,
+        ${hasBonusSpentCol ? 'COALESCE(bonus_spent, 0)' : '0'} AS bonus_spent,
+        ${hasIsCancelled ? 'COALESCE(is_cancelled, 0)' : '0'} AS is_cancelled,
+        ${hasIsInternal ? 'COALESCE(is_internal, 0)' : '0'} AS is_internal,
+        ${hasPaymentChannel ? 'payment_channel' : 'NULL'} AS payment_channel
+      FROM orders
+      WHERE id = ?`,
+      [orderId],
+    );
+    if (!order) {
+      return { applied: false, discountPercent: 0, reason: 'order_not_found' };
+    }
+
+    const currentPct = Number(order.discount_percent || 0);
+    const currentSource = String(order.discount_source || 'none');
+
+    const resetPersonalDiscount = async () => {
+      const sets = ['discount_percent = 0'];
+      if (hasDiscountSource) sets.push("discount_source = 'none'");
+      if (hasUpdatedAt) sets.push("updated_at = datetime('now')");
+      await db.run(`UPDATE orders SET ${sets.join(', ')} WHERE id = ?`, [orderId]);
+    };
+
+    if (Number(order.discount_locked) === 1) {
+      return { applied: false, discountPercent: currentPct, reason: 'locked' };
+    }
+    if (
+      Number(order.is_cancelled) === 1 ||
+      Number(order.is_internal) === 1 ||
+      String(order.payment_channel || '').toLowerCase() === 'internal'
+    ) {
+      return { applied: false, discountPercent: currentPct, reason: 'excluded_order' };
+    }
+    if (
+      currentPct < 0 ||
+      currentSource === 'manual' ||
+      currentSource === 'approved_override' ||
+      currentSource === 'auto_legal'
+    ) {
+      return { applied: false, discountPercent: currentPct, reason: currentSource || 'manual' };
+    }
+    if (!hasDiscountSource && currentPct !== 0 && !options?.resetIfZero) {
+      return { applied: false, discountPercent: currentPct, reason: 'existing_discount' };
+    }
+
+    if (options?.hasBonusSpent || Number(order.bonus_spent || 0) > 0) {
+      if (currentSource === 'customer_personal' && currentPct > 0) {
+        await resetPersonalDiscount();
+      }
+      return { applied: false, discountPercent: 0, reason: 'bonus_spent_present' };
+    }
+
+    const isWebsite = String(order.source || '').toLowerCase() === 'website';
+    if (isWebsite) {
+      const prepay = Number(order.prepaymentAmount || 0);
+      const method = String(order.paymentMethod || '').toLowerCase();
+      const prepayStatus = String(order.prepaymentStatus || '').toLowerCase();
+      // orders.paymentMethod имеет DEFAULT 'online' в SQLite, поэтому без paymentMethodHint
+      // считаем заказ онлайн только при явном статусе оплаты/ожидания.
+      const isOnline =
+        options?.paymentMethodHint === 'online' ||
+        (options?.paymentMethodHint !== 'offline' &&
+          method === 'online' &&
+          (prepayStatus === 'pending' ||
+            prepayStatus === 'paid' ||
+            prepayStatus === 'succeeded' ||
+            prepayStatus === 'completed'));
+      if (isOnline || prepay > 0) {
+        return {
+          applied: false,
+          discountPercent: currentPct,
+          reason: isOnline ? 'website_online_payment' : 'website_prepayment',
+        };
+      }
+    }
+
+    const customerId = order.customer_id != null && Number(order.customer_id) > 0 ? Number(order.customer_id) : null;
+    if (!customerId) {
+      if (options?.resetIfZero && currentSource === 'customer_personal') {
+        await resetPersonalDiscount();
+      }
+      return { applied: false, discountPercent: 0, reason: 'no_customer' };
+    }
+
+    const customer = await db.get<{ discount_percent?: number | null }>(
+      'SELECT discount_percent FROM customers WHERE id = ?',
+      [customerId],
+    );
+    const custDiscount = Number(customer?.discount_percent || 0);
+    if (!ALLOWED_CUSTOMER_DISCOUNT_PERCENTS.has(custDiscount) || custDiscount <= 0) {
+      if (options?.resetIfZero && currentSource === 'customer_personal') {
+        await resetPersonalDiscount();
+      }
+      return { applied: false, discountPercent: 0, reason: 'no_customer_discount' };
+    }
+
+    const sets = ['discount_percent = ?'];
+    if (hasDiscountSource) sets.push("discount_source = 'customer_personal'");
+    if (hasUpdatedAt) sets.push("updated_at = datetime('now')");
+    await db.run(`UPDATE orders SET ${sets.join(', ')} WHERE id = ?`, [custDiscount, orderId]);
+    return { applied: true, discountPercent: custDiscount };
   }
 
   /**
@@ -1124,7 +1297,18 @@ export class OrderService {
       })
     }
 
-    const updated = await db.get<any>('SELECT * FROM orders WHERE id = ?', [id])
+    try {
+      await this.applyCustomerPersonalDiscount(id, { resetIfZero: true })
+    } catch (personalErr) {
+      logger.warn('[updateOrderCustomer] применение персональной скидки не выполнено', {
+        orderId: id,
+        error: (personalErr as Error).message,
+      })
+    }
+
+    const updated =
+      (await OrderRepository.getOrderById(id).catch(() => null)) ??
+      (await db.get<any>('SELECT * FROM orders WHERE id = ?', [id]))
     const refreshedItems = await OrderRepository.getItemsByOrderId(id)
     return OrderService.orderForApi(
       attachAmountsToOrder({ ...(updated as any), items: refreshedItems }) as Order

@@ -149,6 +149,30 @@ const OrderRow = React.memo<{
         ) : (
           <div className="pool-sheet__meta">—</div>
         )}
+        {(() => {
+          const customerNotes = (order.customer?.notes || '').trim();
+          const personalDiscount =
+            Number(order.customer?.discount_percent ?? 0) ||
+            (order.discount_source === 'customer_personal' ? Number(order.discount_percent ?? 0) : 0);
+          if (!customerNotes && personalDiscount <= 0) return null;
+          return (
+            <div className="pool-sheet__client-badges">
+              {customerNotes ? (
+                <span className="pool-sheet__note-badge" title={customerNotes}>
+                  Заметка
+                </span>
+              ) : null}
+              {personalDiscount > 0 ? (
+                <span
+                  className="pool-sheet__discount-badge"
+                  title={`Персональная скидка клиента ${personalDiscount}%`}
+                >
+                  −{personalDiscount}%
+                </span>
+              ) : null}
+            </div>
+          );
+        })()}
       </td>
       <td className="pool-sheet__cell-status">
         <div className="pool-sheet__ready">

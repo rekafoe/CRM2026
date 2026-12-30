@@ -199,6 +199,8 @@ export const OrderRepository = {
     let hasContactUserId = false
     let hasResponsibleUserId = false
     let hasOpenedOn = false
+    let hasDiscountSource = false
+    let customerCols = new Set<string>()
     try {
       hasPaymentChannel = await hasColumn('orders', 'payment_channel')
       hasIsInternal = await hasColumn('orders', 'is_internal')
@@ -208,6 +210,8 @@ export const OrderRepository = {
       hasContactUserId = await hasColumn('orders', 'contact_user_id')
       hasResponsibleUserId = await hasColumn('orders', 'responsible_user_id')
       hasOpenedOn = await hasColumn('orders', 'opened_on')
+      hasDiscountSource = await hasColumn('orders', 'discount_source')
+      customerCols = await getTableColumns('customers').catch(() => new Set<string>())
     } catch { /* ignore */ }
     const bonusSpentSel = await bonusSpentSelectSql()
     const paymentChannelSel = hasPaymentChannel
@@ -218,6 +222,11 @@ export const OrderRepository = {
     const contactSel = hasContactUserId ? 'o.contact_user_id' : 'NULL as contact_user_id'
     const responsibleSel = hasResponsibleUserId ? 'o.responsible_user_id' : 'NULL as responsible_user_id'
     const openedSel = hasOpenedOn ? 'o.opened_on' : 'NULL as opened_on'
+    const discountSourceSel = hasDiscountSource ? 'o.discount_source' : 'NULL as discount_source'
+    const customerNotesSel = customerCols.has('notes') ? 'c.notes as customer__notes' : 'NULL as customer__notes'
+    const customerDiscountSel = customerCols.has('discount_percent')
+      ? 'COALESCE(c.discount_percent, 0) as customer__discount_percent'
+      : '0 as customer__discount_percent'
 
     // Без correlated EXISTS: один SELECT id, затем IN — иначе SQLite сканит items на каждую строку orders.
     // Отменённые не входят: снятие заказа с отчёта не должно оставлять пользователя исполнителем.
@@ -325,6 +334,7 @@ export const OrderRepository = {
         ${responsibleSel},
         ${openedSel},
         o.source, o.customer_id, COALESCE(o.discount_percent, 0) as discount_percent,
+        ${discountSourceSel},
         ${bonusSpentSel},
         ${paymentChannelSel},
         ${notesSel},
@@ -339,7 +349,9 @@ export const OrderRepository = {
         c.legal_name as customer__legal_name,
         c.authorized_person as customer__authorized_person,
         c.phone as customer__phone,
-        c.email as customer__email
+        c.email as customer__email,
+        ${customerNotesSel},
+        ${customerDiscountSel}
       FROM orders o
       LEFT JOIN customers c ON o.customer_id = c.id
       WHERE ${whereParts.join(' AND ')}
@@ -351,7 +363,7 @@ export const OrderRepository = {
       const { 
         customer__id, customer__first_name, customer__last_name, customer__middle_name,
         customer__company_name, customer__legal_name, customer__authorized_person,
-        customer__phone, customer__email,
+        customer__phone, customer__email, customer__notes, customer__discount_percent,
         ...order 
       } = row
 
@@ -369,7 +381,9 @@ export const OrderRepository = {
           legal_name: customer__legal_name,
           authorized_person: customer__authorized_person,
           phone: customer__phone,
-          email: customer__email
+          email: customer__email,
+          ...(customer__notes ? { notes: customer__notes } : {}),
+          discount_percent: Number(customer__discount_percent) > 0 ? Number(customer__discount_percent) : 0,
         }
       }
       return attachDeliveryFromRow(order)
@@ -383,16 +397,22 @@ export const OrderRepository = {
     let hasPaymentChannel = false
     let hasIsInternal = false
     let hasNotes = false
+    let customerCols = new Set<string>()
     try {
       hasPaymentChannel = await hasColumn('orders', 'payment_channel')
       hasIsInternal = await hasColumn('orders', 'is_internal')
       hasNotes = await hasColumn('orders', 'notes')
+      customerCols = await getTableColumns('customers').catch(() => new Set<string>())
     } catch { /* ignore */ }
     const bonusSpentSel = await bonusSpentSelectSql()
     const paymentChannelSel = hasPaymentChannel
       ? (hasIsInternal ? "CASE WHEN COALESCE(o.is_internal,0)=1 THEN 'internal' ELSE COALESCE(o.payment_channel, 'cash') END as payment_channel" : "COALESCE(o.payment_channel, 'cash') as payment_channel")
       : "'cash' as payment_channel"
     const notesSel = hasNotes ? 'o.notes' : 'NULL as notes'
+    const customerNotesSel = customerCols.has('notes') ? 'c.notes as customer__notes' : 'NULL as customer__notes'
+    const customerDiscountSel = customerCols.has('discount_percent')
+      ? 'COALESCE(c.discount_percent, 0) as customer__discount_percent'
+      : '0 as customer__discount_percent'
     const orders = await db.all<any>(
       `SELECT 
         o.id, 
@@ -406,7 +426,8 @@ export const OrderRepository = {
         c.id as customer__id, c.first_name as customer__first_name, c.last_name as customer__last_name,
         c.middle_name as customer__middle_name, c.company_name as customer__company_name,
         c.legal_name as customer__legal_name, c.authorized_person as customer__authorized_person,
-        c.phone as customer__phone, c.email as customer__email
+        c.phone as customer__phone, c.email as customer__email,
+        ${customerNotesSel}, ${customerDiscountSel}
       FROM orders o
       LEFT JOIN customers c ON o.customer_id = c.id
       WHERE (o.userId = ? OR EXISTS (
@@ -442,16 +463,22 @@ export const OrderRepository = {
     let hasPaymentChannel = false
     let hasIsInternal = false
     let hasNotes = false
+    let customerCols = new Set<string>()
     try {
       hasPaymentChannel = await hasColumn('orders', 'payment_channel')
       hasIsInternal = await hasColumn('orders', 'is_internal')
       hasNotes = await hasColumn('orders', 'notes')
+      customerCols = await getTableColumns('customers').catch(() => new Set<string>())
     } catch { /* ignore */ }
     const bonusSpentSel = await bonusSpentSelectSql()
     const paymentChannelSel = hasPaymentChannel
       ? (hasIsInternal ? "CASE WHEN COALESCE(o.is_internal,0)=1 THEN 'internal' ELSE COALESCE(o.payment_channel, 'cash') END as payment_channel" : "COALESCE(o.payment_channel, 'cash') as payment_channel")
       : "'cash' as payment_channel"
     const notesSel = hasNotes ? 'o.notes' : 'NULL as notes'
+    const customerNotesSel = customerCols.has('notes') ? 'c.notes as customer__notes' : 'NULL as customer__notes'
+    const customerDiscountSel = customerCols.has('discount_percent')
+      ? 'COALESCE(c.discount_percent, 0) as customer__discount_percent'
+      : '0 as customer__discount_percent'
     const orders = await db.all<any>(
       `SELECT 
         o.id, 
@@ -466,6 +493,7 @@ export const OrderRepository = {
         c.middle_name as customer__middle_name, c.company_name as customer__company_name,
         c.legal_name as customer__legal_name, c.authorized_person as customer__authorized_person,
         c.phone as customer__phone, c.email as customer__email,
+        ${customerNotesSel}, ${customerDiscountSel},
         EXISTS (
           SELECT 1 FROM debt_closed_events d 
           WHERE d.order_id = o.id AND d.closed_date = ? AND d.issued_by_user_id = ?
@@ -505,16 +533,22 @@ export const OrderRepository = {
     let hasPaymentChannel = false
     let hasIsInternal = false
     let hasNotes = false
+    let customerCols = new Set<string>()
     try {
       hasPaymentChannel = await hasColumn('orders', 'payment_channel')
       hasIsInternal = await hasColumn('orders', 'is_internal')
       hasNotes = await hasColumn('orders', 'notes')
+      customerCols = await getTableColumns('customers').catch(() => new Set<string>())
     } catch { /* ignore */ }
     const bonusSpentSel = await bonusSpentSelectSql()
     const paymentChannelSel = hasPaymentChannel
       ? (hasIsInternal ? "CASE WHEN COALESCE(o.is_internal,0)=1 THEN 'internal' ELSE COALESCE(o.payment_channel, 'cash') END as payment_channel" : "COALESCE(o.payment_channel, 'cash') as payment_channel")
       : "'cash' as payment_channel"
     const notesSel = hasNotes ? 'o.notes' : 'NULL as notes'
+    const customerNotesSel = customerCols.has('notes') ? 'c.notes as customer__notes' : 'NULL as customer__notes'
+    const customerDiscountSel = customerCols.has('discount_percent')
+      ? 'COALESCE(c.discount_percent, 0) as customer__discount_percent'
+      : '0 as customer__discount_percent'
     const orders = await db.all<any>(
       `SELECT 
         o.id, 
@@ -528,7 +562,8 @@ export const OrderRepository = {
         c.id as customer__id, c.first_name as customer__first_name, c.last_name as customer__last_name,
         c.middle_name as customer__middle_name, c.company_name as customer__company_name,
         c.legal_name as customer__legal_name, c.authorized_person as customer__authorized_person,
-        c.phone as customer__phone, c.email as customer__email
+        c.phone as customer__phone, c.email as customer__email,
+        ${customerNotesSel}, ${customerDiscountSel}
       FROM orders o
       LEFT JOIN customers c ON o.customer_id = c.id
       WHERE ${completedStatusSql('o.status')}
@@ -544,7 +579,7 @@ export const OrderRepository = {
       const {
         customer__id, customer__first_name, customer__last_name, customer__middle_name,
         customer__company_name, customer__legal_name, customer__authorized_person,
-        customer__phone, customer__email,
+        customer__phone, customer__email, customer__notes, customer__discount_percent,
         ...order
       } = row
       if (customer__id) {
@@ -557,7 +592,9 @@ export const OrderRepository = {
           legal_name: customer__legal_name,
           authorized_person: customer__authorized_person,
           phone: customer__phone,
-          email: customer__email
+          email: customer__email,
+          ...(customer__notes ? { notes: customer__notes } : {}),
+          discount_percent: Number(customer__discount_percent) > 0 ? Number(customer__discount_percent) : 0,
         }
       }
       return attachDeliveryFromRow(order)
@@ -582,6 +619,8 @@ export const OrderRepository = {
     let hasDeptCode = false
     let hasUsersDepartmentId = false
     let hasOpenedOn = false
+    let hasDiscountSource = false
+    let hasDiscountLocked = false
     let customerCols = new Set<string>()
     try {
       const [orderCols, custCols, deptCols, userCols] = await Promise.all([
@@ -599,6 +638,8 @@ export const OrderRepository = {
       hasDeliveryJson = orderCols.has('delivery_json')
       hasFulfillmentDept = orderCols.has('fulfillment_department_id')
       hasOpenedOn = orderCols.has('opened_on')
+      hasDiscountSource = orderCols.has('discount_source')
+      hasDiscountLocked = orderCols.has('discount_locked')
       customerCols = custCols
       if (hasFulfillmentDept && deptCols.size > 0) {
         hasDepartmentsTable = true
@@ -616,8 +657,14 @@ export const OrderRepository = {
     const contactUserIdSel = hasContactUserId ? 'o.contact_user_id' : 'NULL as contact_user_id'
     const responsibleUserIdSel = hasResponsibleUserId ? 'o.responsible_user_id' : 'NULL as responsible_user_id'
     const openedOnSel = hasOpenedOn ? 'o.opened_on' : 'NULL as opened_on'
+    const discountSourceSel = hasDiscountSource ? 'o.discount_source' : 'NULL as discount_source'
+    const discountLockedSel = hasDiscountLocked ? 'o.discount_locked' : '0 as discount_locked'
     const customerTypeSel = customerCols.has('type') ? 'c.type as customer__type' : 'NULL as customer__type'
     const customerTaxIdSel = customerCols.has('tax_id') ? 'c.tax_id as customer__tax_id' : 'NULL as customer__tax_id'
+    const customerNotesSel = customerCols.has('notes') ? 'c.notes as customer__notes' : 'NULL as customer__notes'
+    const customerDiscountSel = customerCols.has('discount_percent')
+      ? 'COALESCE(c.discount_percent, 0) as customer__discount_percent'
+      : '0 as customer__discount_percent'
     const canJoinDepartments = hasFulfillmentDept && hasDepartmentsTable
     const fulfillmentSel = canJoinDepartments
       ? `o.fulfillment_department_id, d.name as fulfillment_department_name, ${hasDeptCode ? 'd.code' : 'NULL'} as fulfillment_department_code`
@@ -662,6 +709,8 @@ export const OrderRepository = {
         ${responsibleUserIdSel},
         ${openedOnSel},
         o.source, o.customer_id, COALESCE(o.discount_percent, 0) as discount_percent,
+        ${discountSourceSel},
+        ${discountLockedSel},
         ${bonusSpentSel},
         ${paymentChannelSel},
         ${notesSel},
@@ -678,7 +727,9 @@ export const OrderRepository = {
         c.legal_name as customer__legal_name,
         c.authorized_person as customer__authorized_person,
         c.phone as customer__phone,
-        c.email as customer__email
+        c.email as customer__email,
+        ${customerNotesSel},
+        ${customerDiscountSel}
       FROM orders o
       LEFT JOIN customers c ON o.customer_id = c.id
       ${deptJoin}
@@ -691,7 +742,7 @@ export const OrderRepository = {
         customer__id, customer__type, customer__tax_id,
         customer__first_name, customer__last_name, customer__middle_name,
         customer__company_name, customer__legal_name, customer__authorized_person,
-        customer__phone, customer__email,
+        customer__phone, customer__email, customer__notes, customer__discount_percent,
         ...order
       } = row
       if (customer__id) {
@@ -707,6 +758,8 @@ export const OrderRepository = {
           authorized_person: customer__authorized_person,
           phone: customer__phone,
           email: customer__email,
+          ...(customer__notes ? { notes: customer__notes } : {}),
+          discount_percent: Number(customer__discount_percent) > 0 ? Number(customer__discount_percent) : 0,
         }
       }
       return attachDeliveryFromRow(order)
@@ -775,6 +828,10 @@ export const OrderRepository = {
     const actualCompletionSel = hasActualCompletion ? 'o.actualCompletion' : 'NULL as actualCompletion'
     const customerTypeSel = customerCols.has('type') ? 'c.type as customer__type' : 'NULL as customer__type'
     const customerTaxIdSel = customerCols.has('tax_id') ? 'c.tax_id as customer__tax_id' : 'NULL as customer__tax_id'
+    const customerNotesSel = customerCols.has('notes') ? 'c.notes as customer__notes' : 'NULL as customer__notes'
+    const customerDiscountSel = customerCols.has('discount_percent')
+      ? 'COALESCE(c.discount_percent, 0) as customer__discount_percent'
+      : '0 as customer__discount_percent'
     const canJoinDepartments = hasFulfillmentDept && hasDepartmentsTable
     const fulfillmentSel = canJoinDepartments
       ? `o.fulfillment_department_id, d.name as fulfillment_department_name, ${hasDeptCode ? 'd.code' : 'NULL'} as fulfillment_department_code`
@@ -812,7 +869,9 @@ export const OrderRepository = {
         c.legal_name as customer__legal_name,
         c.authorized_person as customer__authorized_person,
         c.phone as customer__phone,
-        c.email as customer__email
+        c.email as customer__email,
+        ${customerNotesSel},
+        ${customerDiscountSel}
       FROM orders o
       LEFT JOIN customers c ON o.customer_id = c.id
       ${deptJoin}
@@ -825,7 +884,7 @@ export const OrderRepository = {
       customer__id, customer__type, customer__tax_id,
       customer__first_name, customer__last_name, customer__middle_name,
       customer__company_name, customer__legal_name, customer__authorized_person,
-      customer__phone, customer__email,
+      customer__phone, customer__email, customer__notes, customer__discount_percent,
       ...order
     } = row
     if (customer__id) {
@@ -841,6 +900,8 @@ export const OrderRepository = {
         authorized_person: customer__authorized_person,
         phone: customer__phone,
         email: customer__email,
+        ...(customer__notes ? { notes: customer__notes } : {}),
+        discount_percent: Number(customer__discount_percent) > 0 ? Number(customer__discount_percent) : 0,
       }
     }
     return attachDeliveryFromRow(order) as unknown as Order
