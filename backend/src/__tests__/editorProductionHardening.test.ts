@@ -5,6 +5,7 @@ import { getDb } from '../config/database'
 import { recoverStaleProcessingJobs, processEditorProductionJobBatch } from '../services/editorProductionJobService'
 import { cleanupOldOrderFiles } from '../services/orderFilesCleanupService'
 import { orderFilesDir } from '../config/upload'
+import { readSouvenirDraftMeta } from '../services/editorDraftWebsitePrepare'
 
 jest.mock('../config/database', () => ({
   getDb: jest.fn(),
@@ -92,5 +93,53 @@ describe('orderFilesCleanupService ref-count protection', () => {
       if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath)
       void os
     }
+  })
+})
+
+describe('readSouvenirDraftMeta preservation', () => {
+  it('preserves existingParams.usedPrintAreaIds when draft omits it and does not emit undefined printAreas', () => {
+    const meta = readSouvenirDraftMeta(
+      {
+        editorKind: 'souvenir_3d',
+        designState: { editorKind: 'souvenir_3d', pages: [] },
+      },
+      {
+        usedPrintAreaIds: ['front'],
+        printAreas: [{ id: 'front', label: 'Грудь' }],
+      },
+    )
+    expect(meta.editorKind).toBe('souvenir_3d')
+    expect(meta.usedPrintAreaIds).toEqual(['front'])
+    expect('printAreas' in meta).toBe(false)
+    expect('activePrintAreaId' in meta).toBe(false)
+  })
+
+  it('derives usedPrintAreaIds from meaningful page objects ignoring backgrounds and unfilled photo placeholders', () => {
+    const meta = readSouvenirDraftMeta({
+      designState: {
+        editorKind: 'souvenir_3d',
+        pages: [
+          {
+            printAreaId: 'front',
+            fabricJSON: {
+              objects: [
+                { type: 'rect', isBackground: true },
+                { type: 'i-text', text: 'Hello' },
+              ],
+            },
+          },
+          {
+            printAreaId: 'back',
+            fabricJSON: {
+              objects: [
+                { type: 'rect', id: 'page-background' },
+                { type: 'rect', isPhotoField: true, photoFieldFilled: false },
+              ],
+            },
+          },
+        ],
+      },
+    })
+    expect(meta.usedPrintAreaIds).toEqual(['front'])
   })
 })

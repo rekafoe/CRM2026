@@ -161,3 +161,14 @@ Check the following:
 - `docs/client-editor-site-integration.md`
 - `docs/client-editor-crm-site-boundary.md`
 - Website: `D:\printcore-website\docs\CLIENT_DESIGN_EDITOR.md`
+
+## Waves 1–3 Hardening (2026-12)
+
+### Waves 1–2 (PR #174, merged)
+- **Security & Auth:** JWT/ownership checks on public editor drafts and template assets, `blockSensitiveStaticPath`, `publicOnly` filter in `sendTemplateAssetContent`.
+- **Production PDF/PNG Render:** Strict `client_png` page manifest validation, retry/requeue logic in `editorProductionJobService` (up to 5 attempts), `orderFilesCleanupService` ref-count protection across `editor_draft_files` and `customer_projects`.
+
+### Wave 3 (branch `fix/editor-wave3-souvenir-photo`)
+- **Photo SRA3 PDF Embed (`backend/src/photoPrint/photoSra3PdfEmbedNode.ts`):** Checks EXIF orientation via `sharp().metadata()` before calling `pdfDoc.embedJpg(bytes)`; images with `orientation > 1` are normalized with `sharp().rotate()` so portrait phone photos do not print sideways. Switches HEIC decoding from uncompressed PNG (`convertHeicToPngBytes`) to JPEG quality 95 (`convertHeicToJpegBytes`) to prevent RAM spikes.
+- **Souvenir 3D Metadata Preservation (`backend/src/services/editorDraftWebsitePrepare.ts`):** `readSouvenirDraftMeta` no longer overwrites non-empty `params.usedPrintAreaIds` with `[]` or emits `undefined` `printAreas`/`activePrintAreaId`. Derives `usedPrintAreaIds` from meaningful `state.pages` objects (ignoring backgrounds and unfilled photo placeholders) when omitted from draft.
+- **Boundary note:** CRM frontend editor (`frontend/src/pages/admin/designEditor`) remains an admin template/layout adjustment tool; customer-only UI changes from `printcore-website/vendor/crm-design-editor` are not mirrored back into CRM.
