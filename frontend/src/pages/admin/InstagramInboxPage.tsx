@@ -74,6 +74,7 @@ export const InstagramInboxPage: React.FC<InstagramInboxPageProps> = ({
   const navigate = useNavigate();
 
   const [roleChecked, setRoleChecked] = useState(false);
+  const [canAccess, setCanAccess] = useState(false);
   const [isAdmin, setIsAdmin] = useState(false);
 
   const [statusFilter, setStatusFilter] = useState<InstagramFilterStatus>('open');
@@ -143,11 +144,14 @@ export const InstagramInboxPage: React.FC<InstagramInboxPageProps> = ({
     getCurrentUser()
       .then((res) => {
         if (!active) return;
-        setIsAdmin(res.data?.role === 'admin');
+        const role = res.data?.role;
+        setCanAccess(Boolean(role && role !== 'viewer'));
+        setIsAdmin(role === 'admin');
         setRoleChecked(true);
       })
       .catch(() => {
         if (!active) return;
+        setCanAccess(false);
         setIsAdmin(false);
         setRoleChecked(true);
       });
@@ -181,7 +185,7 @@ export const InstagramInboxPage: React.FC<InstagramInboxPageProps> = ({
 
   const loadConversations = useCallback(
     async (silent = false) => {
-      if (!isAdmin) return;
+      if (!canAccess) return;
       try {
         const data = await instagramApi.listConversations(statusFilter, search);
         setConversations(data.conversations);
@@ -201,12 +205,12 @@ export const InstagramInboxPage: React.FC<InstagramInboxPageProps> = ({
         if (!silent) setLoading(false);
       }
     },
-    [isAdmin, search, statusFilter],
+    [canAccess, onUnreadChange, search, statusFilter],
   );
 
   const loadThread = useCallback(
     async (convId: number, silent = false) => {
-      if (!isAdmin) return;
+      if (!canAccess) return;
       try {
         const data = await instagramApi.getConversation(convId);
         // Не перезаписываем сообщения, если пользователь уже переключился на другой диалог
@@ -223,7 +227,7 @@ export const InstagramInboxPage: React.FC<InstagramInboxPageProps> = ({
         }
       }
     },
-    [isAdmin],
+    [canAccess],
   );
 
   useEffect(() => {
@@ -233,10 +237,10 @@ export const InstagramInboxPage: React.FC<InstagramInboxPageProps> = ({
   }, [roleChecked, isAdmin, loadConfig, loadExamples]);
 
   useEffect(() => {
-    if (!roleChecked || !isAdmin) return;
+    if (!roleChecked || !canAccess) return;
     setLoading(true);
     void loadConversations(false);
-  }, [roleChecked, isAdmin, loadConversations]);
+  }, [roleChecked, canAccess, loadConversations]);
 
   useEffect(() => {
     // При переключении на другой диалог полностью сбрасываем черновик и AI-состояние предыдущего чата
@@ -247,13 +251,13 @@ export const InstagramInboxPage: React.FC<InstagramInboxPageProps> = ({
     setAiDraftLoading(false);
     setCopiedDraft(false);
     setSavedExampleNotice(false);
-    if (!selectedId || !isAdmin) {
+    if (!selectedId || !canAccess) {
       setMessages([]);
       return;
     }
     setMessages([]);
     void loadThread(selectedId, false);
-  }, [selectedId, isAdmin, loadThread]);
+  }, [selectedId, canAccess, loadThread]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -261,7 +265,7 @@ export const InstagramInboxPage: React.FC<InstagramInboxPageProps> = ({
 
   // Фоновое обновление каждые 3 секунды (без перезагрузки страницы и потери черновика)
   useEffect(() => {
-    if (!roleChecked || !isAdmin) return;
+    if (!roleChecked || !canAccess) return;
     const timer = window.setInterval(() => {
       if (document.visibilityState !== 'visible' || pollingInFlightRef.current) return;
       pollingInFlightRef.current = true;
@@ -274,7 +278,7 @@ export const InstagramInboxPage: React.FC<InstagramInboxPageProps> = ({
       });
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [roleChecked, isAdmin, loadConversations, loadThread, selectedId]);
+  }, [roleChecked, canAccess, loadConversations, loadThread, selectedId]);
 
   const handleSendReply = async (event: FormEvent) => {
     event.preventDefault();
@@ -541,11 +545,11 @@ export const InstagramInboxPage: React.FC<InstagramInboxPageProps> = ({
     return <div className="loading-overlay">Проверка прав доступа...</div>;
   }
 
-  if (!isAdmin) {
+  if (!canAccess) {
     return (
       <AdminPageLayout
         title="Instagram Direct"
-        description="Раздел доступен только администраторам."
+        description="Раздел недоступен для наблюдателей."
         icon={<AppIcon name="shield" size="lg" />}
         onBack={() => navigate('/')}
         backLabel="← В рабочее место"
@@ -553,7 +557,7 @@ export const InstagramInboxPage: React.FC<InstagramInboxPageProps> = ({
         <div className="ig-empty">
           <AppIcon name="shield" size="xl" />
           <strong>Доступ ограничен</strong>
-          <span>Просмотр сообщений Instagram сейчас открыт только для администраторов CRM.</span>
+          <span>Просмотр и ответы в Instagram недоступны для роли наблюдателя.</span>
         </div>
       </AdminPageLayout>
     );
@@ -747,7 +751,7 @@ export const InstagramInboxPage: React.FC<InstagramInboxPageProps> = ({
               </div>
 
               <form className="ig-composer" onSubmit={handleSendReply}>
-                {configStatus && !configStatus.readyToReply ? (
+                {isAdmin && configStatus && !configStatus.readyToReply ? (
                   <div className="ig-composer__notice">
                     Сейчас настроен только просмотр. Вы можете сгенерировать и скопировать черновик AI, а чтобы отправлять ответы прямо из CRM — добавьте{' '}
                     <code>INSTAGRAM_ACCESS_TOKEN</code> в переменные окружения бэкенда.
@@ -777,13 +781,13 @@ export const InstagramInboxPage: React.FC<InstagramInboxPageProps> = ({
                     value={draft}
                     onChange={(e) => setDraft(e.target.value)}
                     placeholder={
-                      configStatus?.readyToReply
+                      !isAdmin || configStatus?.readyToReply
                         ? 'Написать ответ в Instagram Direct... (Ctrl+Enter — отправить)'
                         : 'Нажмите «Черновик ответа AI», отредактируйте и скопируйте ответ...'
                     }
                     disabled={sending || aiDraftLoading}
                     onKeyDown={(e) => {
-                      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && configStatus?.readyToReply) {
+                      if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && (!isAdmin || configStatus?.readyToReply)) {
                         e.preventDefault();
                         void handleSendReply(e);
                       }
@@ -792,7 +796,7 @@ export const InstagramInboxPage: React.FC<InstagramInboxPageProps> = ({
                   <button
                     type="submit"
                     className="ig-btn ig-btn--primary"
-                    disabled={!configStatus?.readyToReply || sending || aiDraftLoading || !draft.trim()}
+                    disabled={(isAdmin && !configStatus?.readyToReply) || sending || aiDraftLoading || !draft.trim()}
                   >
                     {sending ? 'Отправка...' : 'Отправить'}
                   </button>
@@ -810,22 +814,24 @@ export const InstagramInboxPage: React.FC<InstagramInboxPageProps> = ({
                   </button>
                   {draft.trim() ? (
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      <button
-                        type="button"
-                        className="ig-btn"
-                        onClick={handleSaveAsExample}
-                        disabled={savingExample || checkingConflictId !== null}
-                        title="Проверить на противоречия и сохранить ответ как одобренный эталон для AI"
-                      >
-                        <AppIcon name="check" size="xs" />
-                        {checkingConflictId === 'composer'
-                          ? 'Проверка конфликтов...'
-                          : savedExampleNotice
-                            ? 'Сохранено в эталоны'
-                            : savingExample
-                              ? 'Сохранение...'
-                              : 'В эталоны AI'}
-                      </button>
+                      {isAdmin ? (
+                        <button
+                          type="button"
+                          className="ig-btn"
+                          onClick={handleSaveAsExample}
+                          disabled={savingExample || checkingConflictId !== null}
+                          title="Проверить на противоречия и сохранить ответ как одобренный эталон для AI"
+                        >
+                          <AppIcon name="check" size="xs" />
+                          {checkingConflictId === 'composer'
+                            ? 'Проверка конфликтов...'
+                            : savedExampleNotice
+                              ? 'Сохранено в эталоны'
+                              : savingExample
+                                ? 'Сохранение...'
+                                : 'В эталоны AI'}
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         className="ig-btn"

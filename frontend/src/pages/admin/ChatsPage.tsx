@@ -474,6 +474,7 @@ export const ChatsPage: React.FC = () => {
   selectedIdRef.current = selectedId;
 
   const isAdmin = me?.role === 'admin';
+  const canUseChannels = Boolean(me && me.role !== 'viewer');
   const isCustomerMode = mode === 'site' || mode === 'telegram';
   const selected = conversations.find((item) => item.id === selectedId) || null;
   const selectedSla = useMemo(
@@ -492,14 +493,14 @@ export const ChatsPage: React.FC = () => {
   );
 
   const loadTgAccounts = useCallback(async () => {
-    if (!isAdmin) return;
+    if (!canUseChannels) return;
     try {
       const res = await supportChatsApi.telegramAccounts();
       setTgAccounts(res.accounts);
     } catch {
       // ignore
     }
-  }, [isAdmin]);
+  }, [canUseChannels]);
 
   useEffect(() => {
     const t = window.setTimeout(() => setSearchQuery(searchInput.trim()), 280);
@@ -657,13 +658,13 @@ export const ChatsPage: React.FC = () => {
   }, [searchParams]);
 
   useEffect(() => {
-    if (me && me.role !== 'admin' && (mode === 'instagram' || mode === 'telegram')) {
+    if (me && me.role === 'viewer' && (mode === 'instagram' || mode === 'telegram')) {
       setMode('site');
     }
   }, [me, mode]);
 
   useEffect(() => {
-    if (!isAdmin) {
+    if (!canUseChannels) {
       setInstagramUnread(0);
       return;
     }
@@ -687,7 +688,7 @@ export const ChatsPage: React.FC = () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', loadIgUnread);
     };
-  }, [isAdmin]);
+  }, [canUseChannels]);
 
   useEffect(() => {
     const colleague = operators.find((operator) => operator.id !== me?.id);
@@ -789,10 +790,10 @@ export const ChatsPage: React.FC = () => {
   }, [draft, composerMode, selectedId]);
 
   useEffect(() => {
-    if (isAdmin && mode === 'telegram') {
+    if (canUseChannels && mode === 'telegram') {
       void loadTgAccounts();
     }
-  }, [isAdmin, loadTgAccounts, mode]);
+  }, [canUseChannels, loadTgAccounts, mode]);
 
   useEffect(() => {
     if (mode === 'instagram' || !me) return;
@@ -804,7 +805,7 @@ export const ChatsPage: React.FC = () => {
       if (document.visibilityState !== 'visible') return;
       void loadList(true);
       if (selectedId) void loadDetail(selectedId, true);
-      if (isAdmin && mode === 'telegram') void loadTgAccounts();
+      if (canUseChannels && mode === 'telegram') void loadTgAccounts();
     };
 
     const connect = async () => {
@@ -836,7 +837,7 @@ export const ChatsPage: React.FC = () => {
               || (mode === 'team' && payload.channel === 'staff');
             if (relevantChannel) {
               void loadList(true);
-              if (mode === 'telegram' && isAdmin) void loadTgAccounts();
+              if (mode === 'telegram' && canUseChannels) void loadTgAccounts();
             }
             if (payload.conversationId && payload.conversationId === selectedId) {
               void loadDetail(selectedId, true);
@@ -915,7 +916,7 @@ export const ChatsPage: React.FC = () => {
       document.removeEventListener('visibilitychange', refreshActive);
       source?.close();
     };
-  }, [isAdmin, loadDetail, loadList, loadTgAccounts, me, mode, selectedId]);
+  }, [canUseChannels, loadDetail, loadList, loadTgAccounts, me, mode, selectedId]);
 
   useEffect(() => {
     setPresence([]);
@@ -992,7 +993,7 @@ export const ChatsPage: React.FC = () => {
     setRefreshing(true);
     const jobs: Array<Promise<unknown>> = [loadList(true)];
     if (selectedId) jobs.push(loadDetail(selectedId, true));
-    if (isAdmin && mode === 'telegram') jobs.push(loadTgAccounts());
+    if (canUseChannels && mode === 'telegram') jobs.push(loadTgAccounts());
     void Promise.allSettled(jobs).finally(() => setRefreshing(false));
   };
 
@@ -1049,7 +1050,7 @@ export const ChatsPage: React.FC = () => {
   };
 
   const handleGenerateAiDraft = async () => {
-    if (!isAdmin || !selected || selected.channel === 'staff' || aiDraftLoading || messages.length === 0) return;
+    if (!canUseChannels || !selected || selected.channel === 'staff' || aiDraftLoading || messages.length === 0) return;
     const targetConvId = selected.id;
     const reqSeq = ++aiDraftReqSeqRef.current;
     setAiDraftLoading(true);
@@ -1240,7 +1241,7 @@ export const ChatsPage: React.FC = () => {
       >
         Сайт
       </button>
-      {isAdmin ? (
+      {canUseChannels ? (
         <button
           type="button"
           className={`chats-mode${mode === 'telegram' ? ' is-on' : ''}`}
@@ -1256,7 +1257,7 @@ export const ChatsPage: React.FC = () => {
       >
         Команда
       </button>
-      {isAdmin ? (
+      {canUseChannels ? (
         <button
           type="button"
           className={`chats-mode${mode === 'instagram' ? ' is-on' : ''}`}
@@ -1362,33 +1363,37 @@ export const ChatsPage: React.FC = () => {
               </button>
             </>
           )}
-          {mode === 'instagram' && isAdmin && igControls ? (
+          {mode === 'instagram' && canUseChannels && igControls ? (
             <div className="ig-header-actions">
-              <button
-                type="button"
-                className={`ig-status-pill ${igControls.configStatus?.readyToReceive ? 'is-ready' : 'is-warn'}`}
-                onClick={igControls.openSetup}
-                title="Статус подключения Meta Webhook и тестовое сообщение"
-              >
-                <span className="ig-status-dot" />
-                {igControls.configStatus?.readyToReceive
-                  ? igControls.configStatus.readyToReply
-                    ? 'Подключён (приём + ответы)'
-                    : 'Подключён (только приём)'
-                  : 'Настроить подключение'}
-              </button>
-              <button
-                type="button"
-                className="ig-btn"
-                onClick={igControls.openExamples}
-                title="Правки операторов и одобренные эталоны для обучения AI-бота"
-              >
-                <AppIcon name="sparkles" size="xs" />
-                Эталоны AI ({igControls.approvedExamplesCount})
-                {igControls.pendingExamplesCount > 0 ? (
-                  <span className="ig-unread-badge">{igControls.pendingExamplesCount}</span>
-                ) : null}
-              </button>
+              {isAdmin ? (
+                <>
+                  <button
+                    type="button"
+                    className={`ig-status-pill ${igControls.configStatus?.readyToReceive ? 'is-ready' : 'is-warn'}`}
+                    onClick={igControls.openSetup}
+                    title="Статус подключения Meta Webhook и тестовое сообщение"
+                  >
+                    <span className="ig-status-dot" />
+                    {igControls.configStatus?.readyToReceive
+                      ? igControls.configStatus.readyToReply
+                        ? 'Подключён (приём + ответы)'
+                        : 'Подключён (только приём)'
+                      : 'Настроить подключение'}
+                  </button>
+                  <button
+                    type="button"
+                    className="ig-btn"
+                    onClick={igControls.openExamples}
+                    title="Правки операторов и одобренные эталоны для обучения AI-бота"
+                  >
+                    <AppIcon name="sparkles" size="xs" />
+                    Эталоны AI ({igControls.approvedExamplesCount})
+                    {igControls.pendingExamplesCount > 0 ? (
+                      <span className="ig-unread-badge">{igControls.pendingExamplesCount}</span>
+                    ) : null}
+                  </button>
+                </>
+              ) : null}
               <button
                 type="button"
                 className="ig-btn"
@@ -1403,7 +1408,7 @@ export const ChatsPage: React.FC = () => {
         </>
       )}
     >
-      {mode === 'instagram' && isAdmin ? (
+      {mode === 'instagram' && canUseChannels ? (
         <InstagramInboxPage
           embedded
           modeSwitcher={modeSwitcher}
@@ -1964,7 +1969,7 @@ export const ChatsPage: React.FC = () => {
                             Заметка для команды
                           </button>
                         </div>
-                        {isAdmin && composerMode === 'reply' && (
+                        {canUseChannels && composerMode === 'reply' && (
                           <div className="chats-composer-tools">
                             <button
                               type="button"
@@ -1978,22 +1983,24 @@ export const ChatsPage: React.FC = () => {
                             </button>
                             {draft.trim() ? (
                               <>
-                                <button
-                                  type="button"
-                                  className="ig-btn"
-                                  onClick={() => void handleSaveAsExample()}
-                                  disabled={savingExample || checkingConflictId !== null}
-                                  title="Проверить на противоречия и сохранить ответ как одобренный эталон для AI"
-                                >
-                                  <AppIcon name="check" size="xs" />
-                                  {checkingConflictId === 'composer'
-                                    ? 'Проверка...'
-                                    : savedExampleNotice
-                                      ? 'Сохранено'
-                                      : savingExample
-                                        ? 'Сохранение...'
-                                        : 'В эталоны'}
-                                </button>
+                                {isAdmin ? (
+                                  <button
+                                    type="button"
+                                    className="ig-btn"
+                                    onClick={() => void handleSaveAsExample()}
+                                    disabled={savingExample || checkingConflictId !== null}
+                                    title="Проверить на противоречия и сохранить ответ как одобренный эталон для AI"
+                                  >
+                                    <AppIcon name="check" size="xs" />
+                                    {checkingConflictId === 'composer'
+                                      ? 'Проверка...'
+                                      : savedExampleNotice
+                                        ? 'Сохранено'
+                                        : savingExample
+                                          ? 'Сохранение...'
+                                          : 'В эталоны'}
+                                  </button>
+                                ) : null}
                                 <button
                                   type="button"
                                   className="ig-btn"
@@ -2009,7 +2016,7 @@ export const ChatsPage: React.FC = () => {
                         )}
                       </div>
                     )}
-                    {isAdmin && selected.channel !== 'staff' && composerMode === 'reply' && aiDraftMeta ? (
+                    {canUseChannels && selected.channel !== 'staff' && composerMode === 'reply' && aiDraftMeta ? (
                       <div className="ig-ai-meta">
                         <strong>AI ({aiDraftMeta.model}):</strong>
                         {aiDraftMeta.toolCalls.length > 0 ? (
@@ -2048,7 +2055,7 @@ export const ChatsPage: React.FC = () => {
                         </button>
                       </div>
                     )}
-                    {isAdmin && selected.channel !== 'staff' && composerMode === 'reply' && aiDraftMeta?.warnings && aiDraftMeta.warnings.length > 0 ? (
+                    {canUseChannels && selected.channel !== 'staff' && composerMode === 'reply' && aiDraftMeta?.warnings && aiDraftMeta.warnings.length > 0 ? (
                       <div
                         className={`chats-ai-warnings${aiDraftMeta.warnings.some((w) => w.severity === 'high') ? ' is-high' : ' is-medium'}`}
                         role="alert"

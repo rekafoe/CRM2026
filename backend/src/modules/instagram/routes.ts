@@ -6,6 +6,7 @@ import { AiChatService } from '../ai-chat/aiChatService'
 import { AiReplyExamplesService } from '../ai-chat/replyExamplesService'
 import type { AiClientDraftAttachment, AiClientDraftMessage } from '../ai-chat/types'
 import { logger } from '../../utils/logger'
+import { canAccessInstagramChats, canUseAiDraft } from '../support/chatPermissions'
 import { InstagramError, InstagramService } from './instagramService'
 
 const router = Router()
@@ -16,19 +17,41 @@ const igAiDraftLimit = rateLimiter.middleware({
   message: 'Слишком много запросов на генерацию черновика AI, подождите минуту',
 })
 
-async function requireAdmin(req: AuthenticatedRequest): Promise<{ id: number; name: string }> {
+async function resolveActor(req: AuthenticatedRequest): Promise<{ id: number; name: string; role: string }> {
   if (!req.user) {
     throw new InstagramError(401, 'Нужна авторизация')
-  }
-  if (req.user.role !== 'admin') {
-    throw new InstagramError(403, 'Раздел Instagram доступен только администраторам')
   }
   const db = await getDb()
   const row = await db.get<{ name: string }>('SELECT name FROM users WHERE id = ?', req.user.id)
   return {
     id: req.user.id,
-    name: row?.name || 'Администратор',
+    role: req.user.role || 'user',
+    name: row?.name || 'Сотрудник',
   }
+}
+
+async function requireAdmin(req: AuthenticatedRequest): Promise<{ id: number; name: string; role: string }> {
+  const actor = await resolveActor(req)
+  if (actor.role !== 'admin') {
+    throw new InstagramError(403, 'Настройка Instagram доступна только администраторам')
+  }
+  return actor
+}
+
+async function requireChatUser(req: AuthenticatedRequest): Promise<{ id: number; name: string; role: string }> {
+  const actor = await resolveActor(req)
+  if (!canAccessInstagramChats(actor.role)) {
+    throw new InstagramError(403, 'Чаты Instagram недоступны для вашей роли')
+  }
+  return actor
+}
+
+async function requireAiDraftUser(req: AuthenticatedRequest): Promise<{ id: number; name: string; role: string }> {
+  const actor = await resolveActor(req)
+  if (!canAccessInstagramChats(actor.role) || !canUseAiDraft(actor.role)) {
+    throw new InstagramError(403, 'AI-черновики недоступны для вашей роли')
+  }
+  return actor
 }
 
 function parseId(raw: string): number {
@@ -50,7 +73,7 @@ router.get(
 router.get(
   '/unread-count',
   asyncHandler(async (req: AuthenticatedRequest, res) => {
-    await requireAdmin(req)
+    await requireChatUser(req)
     const unread = await InstagramService.getUnreadCount()
     res.json({ unread })
   }),
@@ -59,7 +82,7 @@ router.get(
 router.get(
   '/conversations',
   asyncHandler(async (req: AuthenticatedRequest, res) => {
-    await requireAdmin(req)
+    await requireChatUser(req)
     const status = typeof req.query.status === 'string' ? req.query.status : 'open'
     const search = typeof req.query.search === 'string' ? req.query.search : ''
     res.json(await InstagramService.listConversations({ status, search }))
@@ -69,7 +92,7 @@ router.get(
 router.get(
   '/conversations/:id',
   asyncHandler(async (req: AuthenticatedRequest, res) => {
-    await requireAdmin(req)
+    await requireChatUser(req)
     res.json(await InstagramService.getConversationDetail(parseId(String(req.params.id))))
   }),
 )
@@ -77,15 +100,15 @@ router.get(
 router.post(
   '/conversations/:id/messages',
   asyncHandler(async (req: AuthenticatedRequest, res) => {
-    const admin = await requireAdmin(req)
+    const actor = await requireChatUser(req)
     const conversationId = parseId(String(req.params.id))
     const body = (req.body || {}) as Record<string, unknown>
-    const sent = await InstagramService.sendReply(conversationId, body.text, admin)
+    const sent = await InstagramService.sendReply(conversationId, body.text, actor)
 
-    // Если оператор поправил AI-черновик перед отправкой — фиксируем правку в ai_reply_examples (pending)
+    // Если админ поправил AI-черновик перед отправкой — фиксируем правку в ai_reply_examples (pending)
     const aiDraftText = typeof body.aiDraftText === 'string' ? body.aiDraftText.trim() : ''
     const finalText = typeof body.text === 'string' ? body.text.trim() : ''
-    if (aiDraftText && finalText && aiDraftText !== finalText) {
+    if (actor.role === 'admin' && aiDraftText && finalText && aiDraftText !== finalText) {
       try {
         const detail = await InstagramService.getConversationDetail(conversationId)
         const lastClientMsg = [...detail.messages].reverse().find((m) => m.direction === 'in' && m.text?.trim())
@@ -99,7 +122,7 @@ router.post(
             operatorReply: finalText,
             status: 'pending',
             notes: 'Автоматически зафиксировано при правке AI-черновика перед отправкой',
-            actorUserId: admin.id,
+            actorUserId: actor.id,
           })
         }
       } catch {
@@ -171,7 +194,7 @@ router.post(
   '/conversations/:id/ai-draft',
   igAiDraftLimit,
   asyncHandler(async (req: AuthenticatedRequest, res) => {
-    await requireAdmin(req)
+    await requireAiDraftUser(req)
     const detail = await InstagramService.getConversationDetail(parseId(String(req.params.id)))
 
     // Скачиваем изображения из последних клиентских сообщений (лимит: до 4 картинок)
@@ -232,7 +255,7 @@ router.post(
 router.post(
   '/conversations/:id/archive',
   asyncHandler(async (req: AuthenticatedRequest, res) => {
-    await requireAdmin(req)
+    await requireChatUser(req)
     const conversation = await InstagramService.setConversationStatus(
       parseId(String(req.params.id)),
       'archived',
@@ -244,7 +267,7 @@ router.post(
 router.post(
   '/conversations/:id/reopen',
   asyncHandler(async (req: AuthenticatedRequest, res) => {
-    await requireAdmin(req)
+    await requireChatUser(req)
     const conversation = await InstagramService.setConversationStatus(
       parseId(String(req.params.id)),
       'open',
