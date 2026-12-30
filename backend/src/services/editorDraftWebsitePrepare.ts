@@ -22,20 +22,71 @@ function readProductionDesignState(payload: Record<string, unknown>): Record<str
   return parseDesignState(payload.productionDesignState) ?? parseDesignState(payload.designState)
 }
 
-function readSouvenirDraftMeta(payload: Record<string, unknown>): Record<string, unknown> {
-  const state = readProductionDesignState(payload)
-  const editorKind = state?.editorKind ?? payload.editorKind
-  if (editorKind !== 'souvenir_3d') return {}
-  const usedRaw = state?.usedPrintAreaIds ?? payload.usedPrintAreaIds
-  const usedPrintAreaIds = Array.isArray(usedRaw)
-    ? usedRaw.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
-    : []
-  return {
-    editorKind: 'souvenir_3d',
-    activePrintAreaId: state?.activePrintAreaId ?? payload.activePrintAreaId,
-    usedPrintAreaIds,
-    printAreas: payload.printAreas,
+function normalizeStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+}
+
+function isMeaningfulSouvenirObject(raw: unknown): boolean {
+  const obj = asRecord(raw)
+  if (!obj) return false
+  if (obj.visible === false || obj.excludeFromExport === true) return false
+  if (
+    obj.isBackground === true
+    || obj.id === 'page-background'
+    || obj.syntheticTemplatePreviewBackground === true
+  ) {
+    return false
   }
+  if (obj.isPhotoField === true && obj.photoFieldFilled !== true) return false
+  return true
+}
+
+function deriveUsedPrintAreaIdsFromPages(state: Record<string, unknown> | null): string[] {
+  const pages = Array.isArray(state?.pages) ? state.pages : []
+  const used: string[] = []
+  for (const rawPage of pages) {
+    const page = asRecord(rawPage)
+    const printAreaId = typeof page?.printAreaId === 'string' ? page.printAreaId.trim() : ''
+    if (!printAreaId) continue
+    const fabricJSON = asRecord(page?.fabricJSON)
+    const objects = Array.isArray(fabricJSON?.objects) ? fabricJSON.objects : []
+    if (objects.some(isMeaningfulSouvenirObject)) {
+      used.push(printAreaId)
+    }
+  }
+  return used
+}
+
+export function readSouvenirDraftMeta(
+  payload: Record<string, unknown>,
+  existingParams?: Record<string, unknown>,
+): Record<string, unknown> {
+  const state = readProductionDesignState(payload)
+  const editorKind = state?.editorKind ?? payload.editorKind ?? existingParams?.editorKind
+  if (editorKind !== 'souvenir_3d') return {}
+
+  const draftUsed = normalizeStringArray(state?.usedPrintAreaIds ?? payload.usedPrintAreaIds)
+  const derivedUsed = draftUsed.length > 0 ? [] : deriveUsedPrintAreaIdsFromPages(state)
+  const existingUsed = normalizeStringArray(existingParams?.usedPrintAreaIds)
+  const usedPrintAreaIds = draftUsed.length > 0
+    ? draftUsed
+    : derivedUsed.length > 0
+      ? derivedUsed
+      : existingUsed
+
+  const result: Record<string, unknown> = { editorKind: 'souvenir_3d' }
+  const activePrintAreaId = state?.activePrintAreaId ?? payload.activePrintAreaId
+  if (activePrintAreaId !== undefined) {
+    result.activePrintAreaId = activePrintAreaId
+  }
+  if (usedPrintAreaIds.length > 0) {
+    result.usedPrintAreaIds = usedPrintAreaIds
+  }
+  if (payload.printAreas !== undefined) {
+    result.printAreas = payload.printAreas
+  }
+  return result
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -268,7 +319,7 @@ export async function prepareWebsiteItemsWithEditorDrafts<
         photoBatch: primaryDraft?.payloadParsed.photoBatch,
         selectedEditorParams: primaryDraft?.payloadParsed.selectedParams,
         editorDraftMode: primaryDraft?.mode ?? 'single',
-        ...(primaryDraft ? readSouvenirDraftMeta(primaryDraft.payloadParsed) : {}),
+        ...(primaryDraft ? readSouvenirDraftMeta(primaryDraft.payloadParsed, params) : {}),
       }, mergedDesignState)
 
       nextItems.push({ ...item, params: mergedParams })
@@ -293,7 +344,7 @@ export async function prepareWebsiteItemsWithEditorDrafts<
       photoBatch: payload.photoBatch,
       selectedEditorParams: payload.selectedParams,
       editorDraftMode: loaded.draft.mode,
-      ...readSouvenirDraftMeta(payload),
+      ...readSouvenirDraftMeta(payload, params),
     }, readProductionDesignState(payload))
 
     nextItems.push({ ...item, params: itemParams })
