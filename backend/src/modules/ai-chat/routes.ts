@@ -4,7 +4,86 @@ import { rateLimiter } from '../../middleware/rateLimiter'
 import { getDb } from '../../db'
 import { AiChatError, AiChatService } from './aiChatService'
 import { AiReplyExamplesService } from './replyExamplesService'
-import type { AiChatActor } from './types'
+import type { AiChatActor, AiClientDraftAttachment, AiClientDraftMessage } from './types'
+
+const MAX_CLIENT_DRAFT_MESSAGES = 50
+const MAX_CLIENT_DRAFT_MESSAGE_LEN = 4000
+const MAX_CLIENT_DRAFT_ATTACHMENTS_PER_MSG = 4
+
+export function parseClientDraftMessages(body: Record<string, unknown>): AiClientDraftMessage[] {
+  if (body.messages !== undefined) {
+    if (!Array.isArray(body.messages)) {
+      throw new AiChatError(400, 'Поле messages должно быть массивом')
+    }
+    if (body.messages.length === 0) {
+      throw new AiChatError(400, 'Массив messages не должен быть пустым')
+    }
+    if (body.messages.length > MAX_CLIENT_DRAFT_MESSAGES) {
+      throw new AiChatError(400, `Слишком много сообщений в messages (максимум ${MAX_CLIENT_DRAFT_MESSAGES})`)
+    }
+    const parsed: AiClientDraftMessage[] = []
+    for (let i = 0; i < body.messages.length; i++) {
+      const item = body.messages[i]
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        throw new AiChatError(400, `Сообщение messages[${i}] должно быть объектом`)
+      }
+      const rec = item as Record<string, unknown>
+      if (rec.role !== 'client' && rec.role !== 'operator') {
+        throw new AiChatError(400, `Недопустимая роль в messages[${i}]: ожидается 'client' или 'operator'`)
+      }
+      let attachments: AiClientDraftAttachment[] | undefined
+      if (rec.attachments !== undefined) {
+        if (!Array.isArray(rec.attachments)) {
+          throw new AiChatError(400, `Поле attachments в messages[${i}] должно быть массивом`)
+        }
+        if (rec.attachments.length > MAX_CLIENT_DRAFT_ATTACHMENTS_PER_MSG) {
+          throw new AiChatError(400, `Слишком много вложений в messages[${i}] (максимум ${MAX_CLIENT_DRAFT_ATTACHMENTS_PER_MSG})`)
+        }
+        attachments = []
+        for (let j = 0; j < rec.attachments.length; j++) {
+          const att = rec.attachments[j]
+          if (!att || typeof att !== 'object' || Array.isArray(att)) {
+            throw new AiChatError(400, `Некорректное вложение messages[${i}].attachments[${j}]`)
+          }
+          const a = att as Record<string, unknown>
+          if (typeof a.mimeType !== 'string' || !a.mimeType.trim() || typeof a.data !== 'string' || !a.data.trim()) {
+            throw new AiChatError(400, `Вложение messages[${i}].attachments[${j}] должно содержать mimeType и data`)
+          }
+          attachments.push({ mimeType: a.mimeType.trim(), data: a.data.trim() })
+        }
+      }
+      if (rec.text !== undefined && typeof rec.text !== 'string') {
+        throw new AiChatError(400, `Поле text в messages[${i}] должно быть строкой`)
+      }
+      const text = typeof rec.text === 'string' ? rec.text.trim() : ''
+      if (text.length > MAX_CLIENT_DRAFT_MESSAGE_LEN) {
+        throw new AiChatError(400, `Текст в messages[${i}] слишком длинный (максимум ${MAX_CLIENT_DRAFT_MESSAGE_LEN} символов)`)
+      }
+      if (!text && (!attachments || attachments.length === 0)) {
+        throw new AiChatError(400, `Сообщение messages[${i}] не должно быть пустым`)
+      }
+      parsed.push({
+        role: rec.role,
+        text,
+        ...(attachments && attachments.length > 0 ? { attachments } : {}),
+      })
+    }
+    return parsed
+  }
+
+  if (typeof body.text === 'string') {
+    const text = body.text.trim()
+    if (!text) {
+      throw new AiChatError(400, 'Поле text не должно быть пустым')
+    }
+    if (text.length > MAX_CLIENT_DRAFT_MESSAGE_LEN) {
+      throw new AiChatError(400, `Текст слишком длинный (максимум ${MAX_CLIENT_DRAFT_MESSAGE_LEN} символов)`)
+    }
+    return [{ role: 'client', text }]
+  }
+
+  throw new AiChatError(400, 'Нужно передать массив messages или text')
+}
 
 const router = Router()
 
@@ -92,17 +171,14 @@ router.delete('/sessions/:id/messages/:messageId', asyncHandler(async (req: Auth
 
 router.post('/client-draft', aiChatMessageLimit, asyncHandler(async (req: AuthenticatedRequest, res) => {
   await requireActor(req)
-  const rawMessages = Array.isArray(req.body?.messages)
-    ? req.body.messages
-    : typeof req.body?.text === 'string' && req.body.text.trim()
-      ? [{ role: 'client', text: req.body.text }]
-      : []
+  const body = (req.body || {}) as Record<string, unknown>
+  const messages = parseClientDraftMessages(body)
   const channel =
-    req.body?.channel === 'instagram' || req.body?.channel === 'telegram' || req.body?.channel === 'web'
-      ? req.body.channel
+    body.channel === 'instagram' || body.channel === 'telegram' || body.channel === 'web'
+      ? body.channel
       : undefined
-  const clientName = typeof req.body?.clientName === 'string' ? req.body.clientName.trim() : undefined
-  const result = await AiChatService.generateClientDraft(rawMessages, { channel, clientName })
+  const clientName = typeof body.clientName === 'string' ? body.clientName.trim() : undefined
+  const result = await AiChatService.generateClientDraft(messages, { channel, clientName })
   res.json(result)
 }))
 

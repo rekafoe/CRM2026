@@ -1,6 +1,7 @@
 import { getDb } from '../../db'
 import { logger } from '../../utils/logger'
 import { CRM_TOOL_DECLARATIONS, executeCrmTool } from './crmTools'
+import { findPrintCorePolicyViolations } from './replyExamplesService'
 import type {
   AiChatActor,
   AiChatGenerationProgress,
@@ -11,7 +12,176 @@ import type {
   AiClientChannel,
   AiClientDraftMessage,
   AiClientDraftResult,
+  AiClientDraftWarning,
 } from './types'
+
+export interface AiClientDraftGuardrailContext {
+  verifiedPrices: number[]
+  usedPriceCalculator: boolean
+  hasPromoOnlineQuote: boolean
+  channel?: AiClientChannel
+}
+
+const PRICE_TOLERANCE = 0.02
+
+function parseMonetaryValue(raw: string): number | null {
+  const cleaned = raw.replace(/\s+/g, '').replace(',', '.')
+  const num = Number(cleaned)
+  return Number.isFinite(num) && num > 0 ? num : null
+}
+
+function isFixedPolicyThreshold(amount: number, contextWindow: string): boolean {
+  const matches = (target: number) => Math.abs(amount - target) <= PRICE_TOLERANCE
+  if (matches(20) && /(мин\.?\s*заказ|минимальн[а-яё]*\s+заказ|округля)/i.test(contextWindow)) return true
+  if (matches(50) && /(предоплат|ерип|безнал)/i.test(contextWindow)) return true
+  if (matches(30) && /(дизайн|макет|разработк|стартов)/i.test(contextWindow)) return true
+  if (matches(2.5) && /(дизайн|\/\s*мин|в\s+мин|минут|далее)/i.test(contextWindow)) return true
+  if ((matches(5) || matches(10)) && /(правк|доработк|тех\.?)/i.test(contextWindow)) return true
+  if ((matches(100) || matches(300)) && /(доставк|курьер|бесплатн|бонус)/i.test(contextWindow)) return true
+  return false
+}
+
+function extractDraftPrices(text: string): Array<{ raw: string; amount: number; window: string }> {
+  const results: Array<{ raw: string; amount: number; window: string }> = []
+  const re =
+    /(\d[\d\s]{0,6}(?:[.,]\d{1,2})?(?:\s*[-–]\s*\d[\d\s]{0,6}(?:[.,]\d{1,2})?)?)\s*(?:\/\s*(?:шт|мин|м²|м2)\.?\s*)?(BYN|byn|бел\.?\s*руб\.?|бел\.?\s*р\.|руб\.?|рубл[а-яё]*|р\.(?!\s*[сc])|р(?=\s|$|[.,!?;)\n/]))/g
+  let m: RegExpExecArray | null
+  while ((m = re.exec(text)) !== null) {
+    const rawSpan = m[1]
+    const matchText = m[0]
+    const start = Math.max(0, m.index - 45)
+    const end = Math.min(text.length, m.index + matchText.length + 45)
+    const window = text.slice(start, end)
+    // Разделяем диапазон вроде "5-10 BYN" на отдельные числа
+    const parts = rawSpan.split(/\s*[-–]\s*/)
+    for (const part of parts) {
+      const val = parseMonetaryValue(part)
+      if (val != null) {
+        results.push({ raw: `${part.trim()} ${m[2]}`, amount: val, window })
+      }
+    }
+  }
+  return results
+}
+
+function splitClauses(text: string): string[] {
+  return text
+    .split(/[.!?\n;]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+
+export function evaluateClientDraftGuardrails(
+  reply: string,
+  context: AiClientDraftGuardrailContext,
+): AiClientDraftWarning[] {
+  const warnings: AiClientDraftWarning[] = []
+  const text = String(reply || '')
+  if (!text.trim()) return warnings
+
+  // 1. Проверка цен (unverified_price)
+  const extractedPrices = extractDraftPrices(text)
+  const unverified: string[] = []
+  for (const item of extractedPrices) {
+    if (isFixedPolicyThreshold(item.amount, item.window)) continue
+    const verified =
+      context.usedPriceCalculator &&
+      context.verifiedPrices.some((p) => Math.abs(p - item.amount) <= PRICE_TOLERANCE)
+    if (!verified) {
+      unverified.push(item.raw)
+    }
+  }
+  if (unverified.length > 0) {
+    const unique = [...new Set(unverified)]
+    warnings.push({
+      code: 'unverified_price',
+      severity: 'high',
+      message: context.usedPriceCalculator
+        ? `В черновике указаны цены, не совпавшие с калькулятором CRM: ${unique.join(', ')}. Проверьте перед отправкой.`
+        : `В черновике указаны цены (${unique.join(', ')}), но калькулятор CRM не вызывался. Перепроверьте расчёт.`,
+    })
+  }
+
+  // 2. Проверка несанкционированных скидок / бесплатного дизайна / отмены предоплаты
+  const clauses = splitClauses(text)
+  const individualDiscountRe =
+    /(индивидуальн[а-яё]*\s+скидк|персональн[а-яё]*\s+скидк|дополнительн[а-яё]*\s+скидк|специальн[а-яё]*\s+скидк|скидк[а-яё]*\s+от\s+себя|сделаю\s+скидк|дам\s+скидк|дадим\s+скидк|предоставим\s+скидк|могу\s+скинуть)/i
+  const percentDiscountRe =
+    /(скидк[а-яё]*[^\n]{0,18}\d{1,2}\s*%|со\s+скидк[а-яё]*[^\n]{0,15}\d{1,2}\s*%|минус\s+\d{1,2}\s*%)/i
+  const freeDesignRe =
+    /(бесплатн[а-яё]*\s+(?:дизайн|макет)|(?:дизайн|макет)[а-яё]*\s+(?:бесплатн|в\s+подарок))/i
+  const waivePrepaymentRe =
+    /(отмен[а-яё]*\s+предоплат|предоплат[а-яё]*\s+не\s+(?:нужн|требуется|обязательн)|(?:^|[^а-яё])без\s+предоплат)/i
+  const refusalOrEscalationRe =
+    /(не\s+(?:действу|предоставля|делаем|даём|даем|могу\s+дать|возможн|работаем|запускаем)|переда[а-яё]*\s+специалист|согласовани|уточн[а-яё]*\s+у\s+руководител)/i
+  const onlinePromoContextRe =
+    /(printcore\.by|на\s+сайте|через\s+сайт|онлайн[\s-]тариф|промо|48\s*ч)/i
+  const under50NoPrepayRe = /(до|меньше|ниже)\s*50\s*(?:byn|руб|р)/i
+
+  const discountHits: string[] = []
+  for (const clause of clauses) {
+    if (individualDiscountRe.test(clause) && !refusalOrEscalationRe.test(clause)) {
+      discountHits.push('индивидуальная скидка')
+    } else if (percentDiscountRe.test(clause) && !refusalOrEscalationRe.test(clause)) {
+      const isLegitOnlinePromo = context.hasPromoOnlineQuote && onlinePromoContextRe.test(clause)
+      if (!isLegitOnlinePromo) {
+        discountHits.push('скидка в % без подтверждённого онлайн-промо тарифа')
+      }
+    }
+    if (freeDesignRe.test(clause) && !refusalOrEscalationRe.test(clause)) {
+      discountHits.push('бесплатный дизайн/макет')
+    }
+    if (waivePrepaymentRe.test(clause) && !under50NoPrepayRe.test(clause) && !refusalOrEscalationRe.test(clause)) {
+      discountHits.push('отмена предоплаты')
+    }
+  }
+  if (discountHits.length > 0) {
+    const unique = [...new Set(discountHits)]
+    warnings.push({
+      code: 'unauthorized_discount',
+      severity: 'high',
+      message: `Возможное несанкционированное обещание: ${unique.join(', ')}. Проверьте условия перед отправкой.`,
+    })
+  }
+
+  // 3. Утечка внутренней кухни (internal_leak)
+  const internalLeakPatterns: Array<{ pat: RegExp; label: string }> = [
+    { pat: /(?:^|[^a-zа-яё])(?:crm|црм|срм)(?=$|[^a-zа-яё])/i, label: 'CRM' },
+    { pat: /карандаш/i, label: '«Карандаш»' },
+    {
+      pat: /\b(?:calculate_price_matrix|search_products|get_product_schema|list_price_types|get_popular_order_configs|search_knowledge_base|get_reply_examples|get_order_status|UnifiedPricingService|price_type_multipliers|legalOnly|base_fast|promo_online)\b/i,
+      label: 'внутренние имена инструментов/полей',
+    },
+    { pat: /(?:я\s+(?:[-—–]\s*)?(?:ии|бот|нейросет|искусственн)|нейросет[а-яё]*|искусственн[а-яё]*\s+интеллект|\bgemini\b|\bchatgpt\b)/i, label: 'упоминание ИИ/нейросети' },
+    { pat: /(?:себестоимост|маржинальност)/i, label: 'себестоимость/маржа' },
+  ]
+  const leaks: string[] = []
+  for (const item of internalLeakPatterns) {
+    if (item.pat.test(text)) leaks.push(item.label)
+  }
+  if (leaks.length > 0) {
+    warnings.push({
+      code: 'internal_leak',
+      severity: 'high',
+      message: `В черновике есть утечка внутренней кухни: ${leaks.join(', ')}. Удалите перед отправкой клиенту.`,
+    })
+  }
+
+  // 4. Нарушения регламента PrintCore v2 (policy_violation)
+  const policyViolations = findPrintCorePolicyViolations(text, {
+    mode: 'guardrail',
+    channel: context.channel,
+  })
+  for (const v of policyViolations) {
+    warnings.push({
+      code: 'policy_violation',
+      severity: v.severity,
+      message: v.reason,
+    })
+  }
+
+  return warnings
+}
 
 const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash'
 const DEFAULT_THINKING_LEVEL = 'low'
@@ -947,6 +1117,9 @@ export class AiChatService {
       })
     }
     const toolTraces: AiChatToolTrace[] = []
+    const verifiedPrices: number[] = []
+    let usedPriceCalculator = false
+    let hasPromoOnlineQuote = false
     let finalText = ''
     let usedModel = cfg.model
 
@@ -1006,6 +1179,45 @@ export class AiChatService {
           customerType: 'individual',
           includeLegalOnly: false,
         })
+        if (
+          fc.name === 'calculate_price_matrix' &&
+          executed.ok &&
+          executed.result &&
+          typeof executed.result === 'object'
+        ) {
+          const quotes = (executed.result as { quotes?: unknown }).quotes
+          if (Array.isArray(quotes)) {
+            for (const q of quotes) {
+              if (!q || typeof q !== 'object') continue
+              const quoteObj = q as Record<string, unknown>
+              if (quoteObj.role === 'promo_online') {
+                hasPromoOnlineQuote = true
+              }
+              if (typeof quoteObj.finalPrice === 'number' && Number.isFinite(quoteObj.finalPrice) && quoteObj.finalPrice > 0) {
+                verifiedPrices.push(quoteObj.finalPrice)
+                usedPriceCalculator = true
+              }
+              if (typeof quoteObj.pricePerUnit === 'number' && Number.isFinite(quoteObj.pricePerUnit) && quoteObj.pricePerUnit > 0) {
+                verifiedPrices.push(quoteObj.pricePerUnit)
+              }
+              if (Array.isArray(quoteObj.tier_prices)) {
+                for (const tier of quoteObj.tier_prices) {
+                  if (typeof tier === 'number' && Number.isFinite(tier) && tier > 0) {
+                    verifiedPrices.push(tier)
+                  } else if (tier && typeof tier === 'object') {
+                    const t = tier as Record<string, unknown>
+                    for (const key of ['unit_price', 'total_price', 'price']) {
+                      const val = t[key]
+                      if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+                        verifiedPrices.push(val)
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
         toolTraces.push({
           name: fc.name,
           args: fc.args && typeof fc.args === 'object' ? fc.args : {},
@@ -1085,10 +1297,18 @@ export class AiChatService {
       .replace(/[ \t]{2,}/g, ' ')
       .trim()
 
+    const warnings = evaluateClientDraftGuardrails(finalText, {
+      verifiedPrices,
+      usedPriceCalculator,
+      hasPromoOnlineQuote,
+      channel: safeChannel,
+    })
+
     return {
       reply: finalText,
       toolCalls: toolTraces,
       model: supportsThinkingLevel(usedModel) ? `${usedModel} (${draftThinkingLevel})` : usedModel,
+      warnings,
     }
   }
 }

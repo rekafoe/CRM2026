@@ -61,8 +61,15 @@ export interface AiClientDraftMessage {
   attachments?: AiClientDraftAttachment[]
 }
 
+export interface AiClientDraftWarning {
+  code: 'unverified_price' | 'unauthorized_discount' | 'internal_leak' | 'policy_violation'
+  severity: 'high' | 'medium'
+  message: string
+}
+
 export interface AiClientDraftResult {
   reply: string
   toolCalls: AiChatToolTrace[]
   model: string
+  warnings?: AiClientDraftWarning[]
 }
