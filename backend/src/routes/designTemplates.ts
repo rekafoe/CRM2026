@@ -1,3 +1,5 @@
+import fs from 'fs'
+import path from 'path'
 import { Router, Request, Response } from 'express'
 import { upload, uploadOrderFilesMemory } from '../config/upload'
 import {
@@ -243,14 +245,21 @@ router.get('/public/by-code', asyncHandler(async (req: Request, res: Response) =
  *       404:
  *         description: Шаблон не найден или неактивен
  */
-async function sendTemplateAssetContent(req: Request, res: Response, kind: 'content' | 'thumb'): Promise<void> {
+async function sendTemplateAssetContent(
+  req: Request,
+  res: Response,
+  kind: 'content' | 'thumb',
+  publicOnly: boolean,
+): Promise<void> {
   const templateId = parseInt(req.params.id)
   const fileId = Number(req.params.fileId)
   if (!Number.isFinite(templateId) || templateId <= 0 || !Number.isFinite(fileId)) {
     res.status(400).json({ message: 'Неверный ID' })
     return
   }
-  const template = await getDesignTemplate(templateId)
+  const template = publicOnly
+    ? await getPublicDesignTemplate(templateId)
+    : await getDesignTemplate(templateId)
   if (!template) {
     res.status(404).json({ message: 'Шаблон не найден' })
     return
@@ -261,21 +270,25 @@ async function sendTemplateAssetContent(req: Request, res: Response, kind: 'cont
     res.status(404).json({ message: kind === 'thumb' ? 'Миниатюра не найдена' : 'Файл не найден' })
     return
   }
+  res.setHeader('X-Content-Type-Options', 'nosniff')
   if (kind === 'thumb') {
     res.type('image/jpeg')
   } else if (asset.mime) {
     res.type(asset.mime)
+    if (String(asset.mime).toLowerCase().includes('svg')) {
+      res.setHeader('Content-Security-Policy', 'sandbox')
+    }
   }
   res.sendFile(filePath)
 }
 
 /** Public asset content for canvas image rendering (no JWT). */
 router.get('/public/:id/assets/:fileId/content', asyncHandler(async (req: Request, res: Response) => {
-  await sendTemplateAssetContent(req, res, 'content')
+  await sendTemplateAssetContent(req, res, 'content', true)
 }))
 
 router.get('/public/:id/assets/:fileId/thumb', asyncHandler(async (req: Request, res: Response) => {
-  await sendTemplateAssetContent(req, res, 'thumb')
+  await sendTemplateAssetContent(req, res, 'thumb', true)
 }))
 
 /** Public API for external website: single active template with designState. */
@@ -582,11 +595,11 @@ router.post('/:id/assets', uploadOrderFilesMemory.single('file'), asyncHandler(a
 
 /** GET /api/design-templates/:id/assets/:fileId/content — содержимое asset (админ) */
 router.get('/:id/assets/:fileId/content', asyncHandler(async (req: Request, res: Response) => {
-  await sendTemplateAssetContent(req, res, 'content')
+  await sendTemplateAssetContent(req, res, 'content', false)
 }))
 
 router.get('/:id/assets/:fileId/thumb', asyncHandler(async (req: Request, res: Response) => {
-  await sendTemplateAssetContent(req, res, 'thumb')
+  await sendTemplateAssetContent(req, res, 'thumb', false)
 }))
 
 /** GET /api/design-templates/:id — один шаблон */
@@ -642,11 +655,22 @@ router.post('/', asyncHandler(async (req: Request, res: Response) => {
   res.status(201).json(template)
 }))
 
-/** POST /api/design-templates/upload-preview — загрузить превью (multer → uploadsDir) */
+/** POST /api/design-templates/upload-preview — загрузить превью (только растр PNG/JPEG/WebP, без SVG) */
 router.post('/upload-preview', upload.single('preview'), asyncHandler(async (req: Request, res: Response) => {
-  const file = (req as any).file
+  const file = (req as any).file as { filename?: string; originalname?: string; mimetype?: string; path?: string } | undefined
   if (!file || !file.filename) {
     res.status(400).json({ message: 'Файл не загружен' })
+    return
+  }
+  const ext = path.extname(String(file.originalname || file.filename)).toLowerCase()
+  const mime = String(file.mimetype || '').toLowerCase()
+  const allowedExts = new Set(['.png', '.jpg', '.jpeg', '.webp'])
+  const allowedMimes = new Set(['image/png', 'image/jpeg', 'image/webp'])
+  if (!allowedExts.has(ext) || !allowedMimes.has(mime)) {
+    if (file.path) {
+      try { fs.unlinkSync(file.path) } catch { /* ignore */ }
+    }
+    res.status(400).json({ message: 'Для превью допустимы только PNG, JPEG или WebP (SVG запрещён).' })
     return
   }
   res.json({ filename: file.filename, url: `/api/uploads/${file.filename}` })

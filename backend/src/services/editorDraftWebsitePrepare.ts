@@ -180,6 +180,33 @@ function enrichParamsWithPreflight(
   }
 }
 
+function readClientRenderedCopyOptions(
+  params: Record<string, unknown>,
+  tokenCount: number,
+): { allowedDraftFileIds?: Set<number>; maxPageCount?: number } {
+  if (params.productionRenderSource !== 'client_png') return {}
+  const manifest = params.clientRenderedPages
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) return {}
+  const record = manifest as Record<string, unknown>
+  if (record.source !== 'client_png') return {}
+  const pageCount = Math.floor(Number(record.pageCount))
+  if (tokenCount === 1 && Array.isArray(record.pages) && record.pages.length > 0) {
+    const allowedDraftFileIds = new Set<number>()
+    for (const rawEntry of record.pages) {
+      if (!rawEntry || typeof rawEntry !== 'object' || Array.isArray(rawEntry)) continue
+      const fid = Number((rawEntry as Record<string, unknown>).draftFileId)
+      if (Number.isFinite(fid) && fid > 0) allowedDraftFileIds.add(Math.floor(fid))
+    }
+    if (allowedDraftFileIds.size > 0) {
+      return { allowedDraftFileIds, maxPageCount: pageCount > 0 ? pageCount : undefined }
+    }
+  }
+  if (tokenCount === 1 && Number.isFinite(pageCount) && pageCount > 0) {
+    return { maxPageCount: pageCount }
+  }
+  return {}
+}
+
 function raiseClientRenderedPageCount(params: Record<string, unknown>, copiedProductionPages: number): void {
   if (!(copiedProductionPages > 0)) return
   if (params.productionRenderSource !== 'client_png') return
@@ -188,7 +215,8 @@ function raiseClientRenderedPageCount(params: Record<string, unknown>, copiedPro
   const record = manifest as Record<string, unknown>
   if (record.source !== 'client_png') return
   const current = Math.floor(Number(record.pageCount))
-  if (!Number.isFinite(current) || current < copiedProductionPages) {
+  // Не завышаем pageCount выше явного значения из manifest (защита от старых client-render-page-*).
+  if (!Number.isFinite(current) || current <= 0) {
     record.pageCount = copiedProductionPages
   }
 }
@@ -200,6 +228,13 @@ export async function prepareWebsiteItemsWithEditorDrafts<
 >(items: T[]): Promise<{ items: T[]; editorDraftItems: PreparedEditorDraftItem[] }> {
   const editorDraftItems: PreparedEditorDraftItem[] = []
   const nextItems: T[] = []
+  const seenTokens = new Set<string>()
+  const assertUniqueToken = (token: string, label: string) => {
+    if (seenTokens.has(token)) {
+      throw new Error(`Дублирующийся editorDraftToken в заказе (позиция ${label})`)
+    }
+    seenTokens.add(token)
+  }
 
   for (let index = 0; index < items.length; index++) {
     const item = items[index]
@@ -215,6 +250,7 @@ export async function prepareWebsiteItemsWithEditorDrafts<
         const slot = layoutGroup.slots[slotIndex]
         const token = typeof slot.editorDraftToken === 'string' ? slot.editorDraftToken.trim() : ''
         if (!token) throw new Error(`Пустой editorDraftToken в слоте ${slotIndex + 1} позиции ${index + 1}`)
+        assertUniqueToken(token, `${index + 1} слот ${slotIndex + 1}`)
         const loaded = await loadDraftForToken(token, `${index + 1} слот ${slotIndex + 1}`)
         tokens.push(token)
         if (loaded.designState) designStates.push(loaded.designState)
@@ -246,6 +282,7 @@ export async function prepareWebsiteItemsWithEditorDrafts<
       continue
     }
 
+    assertUniqueToken(token, String(index + 1))
     const loaded = await loadDraftForToken(token, String(index + 1))
     const payload = loaded.draft.payloadParsed
     const itemParams = enrichParamsWithPreflight({
@@ -309,28 +346,50 @@ export async function attachEditorDraftsToOrderItems(
     const fileNameByDraftFileId = new Map<number, string>()
     let partOffset = 0
 
+    const item = await db.get<{ params: string | null }>(
+      'SELECT params FROM items WHERE id = ? AND orderId = ?',
+      [orderItemId, orderId],
+    )
+    let itemParamsObj: Record<string, unknown> = {}
+    if (item?.params) {
+      try {
+        itemParamsObj = JSON.parse(item.params) as Record<string, unknown>
+      } catch {
+        itemParamsObj = {}
+      }
+    }
+    const copyOptions = readClientRenderedCopyOptions(itemParamsObj, draftItem.tokens.length)
+
     for (const token of draftItem.tokens) {
       const draft = await getEditorDraft(token)
       if (!draft) throw new Error('Draft не найден')
       if (draft.status !== 'draft') throw new Error('Draft уже финализирован')
 
-      const copied = await copyEditorDraftFilesToOrderItem(draft.id, orderId, orderItemId, partOffset)
-      partOffset += copied.productionPageCount
-      for (const [fileId, filename] of copied.fileNameByDraftFileId) fileNameByDraftFileId.set(fileId, filename)
-
-      await db.run(
-        `UPDATE editor_drafts SET status = 'finalized', order_id = ?, updated_at = datetime('now') WHERE token = ?`,
+      // Атомарно резервируем draft до копирования файлов (защита от параллельного double-submit).
+      const claimResult = await db.run(
+        `UPDATE editor_drafts
+         SET status = 'finalized', order_id = ?, updated_at = datetime('now')
+         WHERE token = ? AND status = 'draft'`,
         [orderId, token],
       )
+      if ((claimResult.changes ?? 0) !== 1) {
+        throw new Error('Draft уже финализирован другим запросом')
+      }
+
+      const copied = await copyEditorDraftFilesToOrderItem(
+        draft.id,
+        orderId,
+        orderItemId,
+        partOffset,
+        copyOptions,
+      )
+      partOffset += copied.productionPageCount
+      for (const [fileId, filename] of copied.fileNameByDraftFileId) fileNameByDraftFileId.set(fileId, filename)
     }
 
-    const item = await db.get<{ params: string | null }>(
-      'SELECT params FROM items WHERE id = ? AND orderId = ?',
-      [orderItemId, orderId],
-    )
     if (item?.params) {
       try {
-        const params = JSON.parse(item.params) as Record<string, unknown>
+        const params = itemParamsObj
         normalizeDesignStateDraftImageUrls(params.designState, fileNameByDraftFileId)
         raiseClientRenderedPageCount(params, partOffset)
         const enriched = enrichParamsWithPreflight(params, params.designState, orderItemId)

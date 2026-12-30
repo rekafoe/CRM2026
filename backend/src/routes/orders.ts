@@ -359,6 +359,19 @@ router.post('/:id/files', (req, res, next) => {
   const artifactType = typeof (req.body as any)?.artifactType === 'string'
     ? String((req.body as any).artifactType).trim()
     : ''
+  if ((req as any).fromWebsite) {
+    const WEBSITE_ALLOWED_ARTIFACT_TYPES = new Set([
+      '',
+      'client_layout',
+      'client_rendered_page',
+      'client_photo',
+      'customer_file',
+    ])
+    if (!WEBSITE_ALLOWED_ARTIFACT_TYPES.has(artifactType)) {
+      res.status(400).json({ message: `Недопустимый artifactType для загрузки с сайта: ${artifactType}` })
+      return
+    }
+  }
   const checksum = typeof (req.body as any)?.checksum === 'string'
     ? String((req.body as any).checksum).trim()
     : ''

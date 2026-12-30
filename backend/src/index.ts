@@ -142,12 +142,22 @@ try {
 
 // Статика картинок ДО compression — иначе у части клиентов/HTTP2 прокси возможны ERR_HTTP2_PROTOCOL_ERROR на PNG.
 // Защищённые файлы НЕ отдаются общей статикой: только через их авторизованные API.
-const blockProtectedUploadPath = (_req: express.Request, res: express.Response, next: express.NextFunction) => {
-  const p = (_req.path || '').replace(/^\/+/, '')
+const PROTECTED_UPLOAD_PREFIXES = ['orders', 'knowledge-base', 'legal-payments']
+
+const blockProtectedUploadPath = (req: express.Request, res: express.Response, next: express.NextFunction) => {
+  let decoded = ''
+  try {
+    decoded = decodeURIComponent(req.path || '')
+  } catch {
+    res.status(400).json({ error: 'Invalid path' })
+    return
+  }
+  const normalized = path.posix
+    .normalize(`/${decoded.replace(/\\/g, '/')}`)
+    .replace(/^\/+/, '')
+    .toLowerCase()
   if (
-    p.startsWith('orders/') || p.startsWith('orders\\')
-    || p.startsWith('knowledge-base/') || p.startsWith('knowledge-base\\')
-    || p.startsWith('legal-payments/') || p.startsWith('legal-payments\\')
+    PROTECTED_UPLOAD_PREFIXES.some((prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`))
   ) {
     res.status(404).json({ error: 'Not Found' })
     return

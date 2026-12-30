@@ -152,12 +152,15 @@ export async function loadItemDirectCosts(
     let fee = 0;
     const designTemplateId = Number(item.params.designTemplateId);
     if (Number.isFinite(designTemplateId) && designTemplateId > 0) {
-      const feeFromParams = Number(item.params.designUsageFee ?? item.params.usage_fee);
-      if (Number.isFinite(feeFromParams) && feeFromParams >= 0) {
-        fee = feeFromParams;
-      } else {
-        const usageFee = Number(templates.get(designTemplateId)?.usage_fee) || 0;
+      const tpl = templates.get(designTemplateId);
+      if (tpl) {
+        const usageFee = Number(tpl.usage_fee) || 0;
         if (usageFee > 0 && qty > 0) fee = usageFee;
+      } else {
+        const feeFromParams = Number(item.params.designUsageFee ?? item.params.usage_fee);
+        if (Number.isFinite(feeFromParams) && feeFromParams >= 0) {
+          fee = feeFromParams;
+        }
       }
     }
 

@@ -62,8 +62,15 @@ export type PlannedDraftOrderFile<T extends { id: number; originalName: string |
 export function planDraftFilesForOrderCopy<T extends { id: number; originalName: string | null }>(
   files: T[],
   partNumberOffset = 0,
+  options?: { allowedDraftFileIds?: Set<number> | null; maxPageCount?: number | null },
 ): { planned: PlannedDraftOrderFile<T>[]; productionPageCount: number } {
   const offset = Number.isFinite(partNumberOffset) && partNumberOffset > 0 ? Math.floor(partNumberOffset) : 0
+  const allowedIds = options?.allowedDraftFileIds && options.allowedDraftFileIds.size > 0
+    ? options.allowedDraftFileIds
+    : null
+  const maxPageCount = options?.maxPageCount != null && Number.isFinite(options.maxPageCount) && options.maxPageCount > 0
+    ? Math.floor(options.maxPageCount)
+    : null
   const productionByPart = new Map<number, { kept: T; aliases: number[] }>()
   const other: T[] = []
 
@@ -72,6 +79,12 @@ export function planDraftFilesForOrderCopy<T extends { id: number; originalName:
     const localPart = parseClientRenderedPagePartNumber(file.originalName)
     if (localPart == null) {
       other.push(file)
+      continue
+    }
+    if (allowedIds && !allowedIds.has(Number(file.id))) {
+      continue
+    }
+    if (!allowedIds && maxPageCount != null && localPart > maxPageCount) {
       continue
     }
     const existing = productionByPart.get(localPart)

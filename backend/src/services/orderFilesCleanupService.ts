@@ -20,15 +20,62 @@ export interface OrderFilesCleanupConfig {
   intervalMs: number
 }
 
+async function isFilenameStillReferenced(
+  db: Awaited<ReturnType<typeof getDb>>,
+  filename: string,
+  excludeOrderFileId: number,
+): Promise<boolean> {
+  const otherOrderRef = await db.get<{ cnt: number }>(
+    'SELECT COUNT(*) AS cnt FROM order_files WHERE filename = ? AND id != ?',
+    [filename, excludeOrderFileId],
+  )
+  if (Number(otherOrderRef?.cnt ?? 0) > 0) return true
+
+  try {
+    const draftRef = await db.get<{ cnt: number }>(
+      'SELECT COUNT(*) AS cnt FROM editor_draft_files WHERE filename = ? OR thumbFilename = ?',
+      [filename, filename],
+    )
+    if (Number(draftRef?.cnt ?? 0) > 0) return true
+  } catch {
+    // Таблица editor_draft_files может отсутствовать в старых/тестовых БД.
+  }
+
+  try {
+    const projectRef = await db.get<{ cnt: number }>(
+      `SELECT COUNT(*) AS cnt FROM customer_projects
+       WHERE datetime(expires_at) > datetime('now')
+         AND design_state_json LIKE ?`,
+      [`%${filename}%`],
+    )
+    if (Number(projectRef?.cnt ?? 0) > 0) return true
+  } catch {
+    // Таблица customer_projects может отсутствовать в старых/тестовых БД.
+  }
+
+  return false
+}
+
 /**
- * Удаляет файлы клиентов старше 1.5 недели.
+ * Удаляет файлы клиентов старше 1.5 недели только для завершённых/отменённых заказов
+ * и не трогает файлы, которые разделяются с активными черновиками или проектами ЛК.
  * @returns { deletedFiles: number, deletedRecords: number }
  */
 export async function cleanupOldOrderFiles(): Promise<{ deletedFiles: number; deletedRecords: number }> {
   const db = await getDb()
   // SQLite: datetime('now', '-252 hours') = 10.5 дней назад
   const rows = await db.all<{ id: number; orderId: number; filename: string }>(
-    `SELECT id, orderId, filename FROM order_files WHERE datetime(uploadedAt) < datetime('now', '-${RETENTION_HOURS} hours')`
+    `SELECT f.id, f.orderId, f.filename
+     FROM order_files f
+     LEFT JOIN orders o ON o.id = f.orderId
+     LEFT JOIN order_statuses s ON s.id = o.status
+     WHERE datetime(f.uploadedAt) < datetime('now', '-${RETENTION_HOURS} hours')
+       AND (
+         o.id IS NULL
+         OR CAST(COALESCE(o.status, -1) AS INTEGER) = 7
+         OR s.code IN ('completed', 'cancelled')
+         OR s.name IN ('Завершён', 'Отменён')
+       )`
   )
 
   const rowsArray = Array.isArray(rows) ? rows : []
@@ -36,16 +83,20 @@ export async function cleanupOldOrderFiles(): Promise<{ deletedFiles: number; de
   let deletedRecords = 0
 
   for (const row of rowsArray) {
-    const candidates = [path.join(orderFilesDir, String(row.filename)), path.join(uploadsDir, String(row.filename))]
-    for (const filePath of candidates) {
-      if (fs.existsSync(filePath)) {
-        try {
-          fs.unlinkSync(filePath)
-          deletedFiles++
-        } catch (err: any) {
-          logger.warn('OrderFilesCleanup: не удалось удалить файл', { path: filePath, error: err?.message })
+    const filename = String(row.filename)
+    const shared = await isFilenameStillReferenced(db, filename, row.id)
+    if (!shared) {
+      const candidates = [path.join(orderFilesDir, filename), path.join(uploadsDir, filename)]
+      for (const filePath of candidates) {
+        if (fs.existsSync(filePath)) {
+          try {
+            fs.unlinkSync(filePath)
+            deletedFiles++
+          } catch (err: any) {
+            logger.warn('OrderFilesCleanup: не удалось удалить файл', { path: filePath, error: err?.message })
+          }
+          break
         }
-        break
       }
     }
     try {

@@ -14,10 +14,14 @@ export function blockSensitiveStaticPath(
   res: Response,
   next: NextFunction
 ): void {
-  const urlPath = (() => {
+  let urlPath = ''
+  try {
     const u = _req.path || _req.url?.split('?')[0] || '';
-    return decodeURIComponent(u);
-  })();
+    urlPath = decodeURIComponent(u);
+  } catch {
+    res.status(400).json({ error: 'Invalid path' });
+    return;
+  }
 
   if (/\.\.|\%2e\%2e/i.test(urlPath) || /%2f|%5c/i.test(_req.path || '')) {
     res.status(400).json({ error: 'Invalid path' });

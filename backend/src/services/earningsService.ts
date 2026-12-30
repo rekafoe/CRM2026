@@ -362,13 +362,15 @@ export class EarningsService {
         let designUsageTotal = 0;
         const designTemplateIdForFee = Number(params?.designTemplateId);
         if (Number.isFinite(designTemplateIdForFee) && designTemplateIdForFee > 0) {
-          const feeFromParams = Number(params?.designUsageFee ?? params?.usage_fee);
-          if (Number.isFinite(feeFromParams) && feeFromParams >= 0) {
-            designUsageTotal = feeFromParams;
-          } else {
-            const tpl = designTemplateMap.get(designTemplateIdForFee);
-            const usageFee = Number(tpl?.usage_fee) || 0;
+          const tpl = designTemplateMap.get(designTemplateIdForFee);
+          if (tpl) {
+            const usageFee = Number(tpl.usage_fee) || 0;
             if (usageFee > 0 && qty > 0) designUsageTotal = usageFee;
+          } else {
+            const feeFromParams = Number(params?.designUsageFee ?? params?.usage_fee);
+            if (Number.isFinite(feeFromParams) && feeFromParams >= 0) {
+              designUsageTotal = feeFromParams;
+            }
           }
         }
         const materialCost = materialDirectCost(materialUsesFromParams(params, qty), purchasePrices);

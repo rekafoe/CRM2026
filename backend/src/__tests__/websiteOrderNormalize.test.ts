@@ -41,4 +41,29 @@ describe('websiteOrderNormalize', () => {
 
     expect(item.params.components).toEqual([{ materialId: 7, qtyPerItem: 2 }])
   })
+
+  it('strips untrusted price lock, total override, royalty and pricingMeta fields', () => {
+    const [item] = normalizeWebsiteItems([
+      {
+        type: 'Открытка',
+        price: 0.01,
+        quantity: 100,
+        params: {
+          description: 'Открытка',
+          productId: 12,
+          priceLockedByCalculator: true,
+          storedTotalCost: 1,
+          designUsageFee: 999,
+          usage_fee: 888,
+          pricingMeta: { groupKey: 'fake' },
+        },
+      },
+    ])
+
+    expect(item.params.priceLockedByCalculator).toBeUndefined()
+    expect(item.params.storedTotalCost).toBeUndefined()
+    expect(item.params.designUsageFee).toBeUndefined()
+    expect(item.params.usage_fee).toBeUndefined()
+    expect(item.params.pricingMeta).toBeUndefined()
+  })
 })

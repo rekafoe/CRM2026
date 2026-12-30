@@ -6,6 +6,12 @@ const INTERNAL_PARAM_KEYS = new Set([
   '_crmPendingNoLayoutPayload',
   '_crmCalculationSnapshot',
   'crmCalculateConfiguration',
+  // Служебные ценовые/авторские поля: клиент не может блокировать пересчёт или подменять гонорар.
+  'priceLockedByCalculator',
+  'storedTotalCost',
+  'designUsageFee',
+  'usage_fee',
+  'pricingMeta',
   // editorDraftToken — контракт checkout редактора; нужен до prepareWebsiteItemsWithEditorDrafts
   'designEditorMode',
 ]);

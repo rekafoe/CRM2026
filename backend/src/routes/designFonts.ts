@@ -13,6 +13,7 @@ import {
   updateDesignFont,
 } from '../services/designFontService'
 import { isFontUploadExtension } from '../config/upload'
+import { canUseDesignCatalog } from '../services/designTemplateAccess'
 import { guessFontFamilyFromFilename } from '../utils/fontFamilyNormalize'
 
 const router = Router()
@@ -49,9 +50,19 @@ router.get('/', authenticate, asyncHandler(async (_req: Request, res: Response) 
   res.json(fonts)
 }))
 
+function requireFontStaff(req: Request, res: Response, next: () => void): void {
+  const user = (req as AuthenticatedRequest).user
+  if (!user?.id || !canUseDesignCatalog(user.role)) {
+    res.status(403).json({ error: 'Изменение библиотеки шрифтов доступно сотрудникам CRM' })
+    return
+  }
+  next()
+}
+
 router.post(
   '/batch',
   authenticate,
+  requireFontStaff,
   fontBatchUpload.array('files', 500),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const files = req.files
@@ -69,6 +80,7 @@ router.post(
 router.post(
   '/',
   authenticate,
+  requireFontStaff,
   fontUpload.single('file'),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const file = req.file
@@ -121,6 +133,7 @@ router.get('/:id/content', authenticate, asyncHandler(async (req: Request, res: 
 router.put(
   '/:id',
   authenticate,
+  requireFontStaff,
   fontUpload.single('file'),
   asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
     const id = Number(req.params.id)
@@ -150,7 +163,7 @@ router.put(
   }),
 )
 
-router.delete('/:id', authenticate, asyncHandler(async (req: Request, res: Response) => {
+router.delete('/:id', authenticate, requireFontStaff, asyncHandler(async (req: Request, res: Response) => {
   const id = Number(req.params.id)
   if (!Number.isFinite(id) || id <= 0) {
     res.status(400).json({ error: 'Некорректный ID' })
