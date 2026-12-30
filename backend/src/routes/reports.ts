@@ -2,7 +2,7 @@ import { Router } from 'express'
 import { asyncHandler, AuthenticatedRequest } from '../middleware'
 import { getDb } from '../config/database'
 import { hasColumn } from '../utils/tableSchemaCache'
-import { sqlOrderTotalAfterDiscount } from '../utils/orderAmountsSql'
+import { SQL_ITEMS_SUBTOTAL_BY_ORDER, sqlOrderTotalAfterDiscount } from '../utils/orderAmountsSql'
 import {
   ORDER_ITEM_PRODUCT_JOIN,
   orderItemProductGroupKeyExpr,
@@ -17,7 +17,7 @@ import {
   getDepartmentCashActual,
   upsertDepartmentCashActual,
 } from '../services/departmentCashActualService'
-import { computeCashForReportDate } from '../utils/reportOrderCash'
+import { computeCashForReportDate, shouldIncludeOrderInCashRegister } from '../utils/reportOrderCash'
 import { loadMonthCashCounterDaily } from '../services/cashCounterMonthService'
 import { datesInMonth } from '../utils/calendarMonth'
 import {
@@ -25,6 +25,8 @@ import {
   parseFulfillmentDepartmentId,
   isWaitingStatusSql,
   notWaitingStatusSql,
+  paidPrepaymentStatusSql,
+  unpaidPrepaymentStatusSql,
   revenueOrdersCondition,
   scopeByFulfillmentDepartment,
   effectiveLocationDepartmentExpr,
@@ -100,9 +102,9 @@ function getAnalyticsDateRange(query: Record<string, unknown>): {
     return {
       startDate,
       endDate,
-      dateParams: [startDate.toISOString(), endDate.toISOString()],
+      dateParams: [dateFrom, dateTo],
       dateFilter: (alias: string) => {
-        const p = createdExpr(alias)
+        const p = `substr(${createdExpr(alias)}, 1, 10)`
         return `${p} >= ? AND ${p} <= ?`
       }
     }
@@ -110,12 +112,13 @@ function getAnalyticsDateRange(query: Record<string, unknown>): {
   const days = parseInt(String(query.period ?? '30'), 10) || 30
   const startDate = new Date()
   startDate.setDate(startDate.getDate() - days)
+  const startStr = startDate.toISOString().slice(0, 10)
   return {
     startDate,
     endDate: null,
-    dateParams: [startDate.toISOString()],
+    dateParams: [startStr],
     dateFilter: (alias: string) => {
-      const p = createdExpr(alias)
+      const p = `substr(${createdExpr(alias)}, 1, 10)`
       return `${p} >= ?`
     }
   }
@@ -225,24 +228,34 @@ router.get('/daily/:date/summary', asyncHandler(async (req, res) => {
     d,
   )
   let hasPrepayCol = false
+  let hasPaymentChannel = false
   try {
     hasPrepayCol = await hasColumn('orders', 'prepaymentUpdatedAt')
+    hasPaymentChannel = await hasColumn('orders', 'payment_channel')
   } catch {
     hasPrepayCol = false
+    hasPaymentChannel = false
   }
   const prepayDateFilter = hasPrepayCol
-    ? `substr(prepaymentUpdatedAt, 1, 10) = ? AND prepaymentUpdatedAt IS NOT NULL`
-    : `substr(COALESCE(createdAt, created_at), 1, 10) = ?`
+    ? `substr(COALESCE(prepaymentUpdatedAt, created_at, createdAt), 1, 10) = ?`
+    : `substr(COALESCE(created_at, createdAt), 1, 10) = ?`
+  const paidPrepay = paidPrepaymentStatusSql('')
+  const unpaidPrepay = unpaidPrepaymentStatusSql('')
+  const isInvoice = hasPaymentChannel
+    ? "(LOWER(TRIM(COALESCE(prepaymentStatus, ''))) = 'bank' OR LOWER(TRIM(COALESCE(payment_channel, ''))) = 'invoice')"
+    : "(LOWER(TRIM(COALESCE(prepaymentStatus, ''))) = 'bank')"
   const prepay = await db.get<any>(
     `SELECT 
-        COALESCE(SUM(CASE WHEN prepaymentStatus IN ('paid','successful') THEN prepaymentAmount ELSE 0 END),0) as paid_amount,
-        COALESCE(SUM(CASE WHEN prepaymentStatus NOT IN ('paid','successful') THEN prepaymentAmount ELSE 0 END),0) as pending_amount,
-        COALESCE(SUM(prepaymentAmount),0) as total_amount,
-        COALESCE(SUM(CASE WHEN prepaymentStatus IN ('paid','successful') THEN 1 ELSE 0 END),0) as paid_count,
-        COALESCE(SUM(CASE WHEN paymentMethod = 'online' AND prepaymentStatus IN ('paid','successful') THEN prepaymentAmount ELSE 0 END),0) as online_paid_amount,
-        COALESCE(SUM(CASE WHEN paymentMethod = 'offline' AND prepaymentStatus IN ('paid','successful') THEN prepaymentAmount ELSE 0 END),0) as offline_paid_amount,
-        COALESCE(SUM(CASE WHEN paymentMethod = 'online' THEN 1 ELSE 0 END),0) as online_count,
-        COALESCE(SUM(CASE WHEN paymentMethod = 'offline' THEN 1 ELSE 0 END),0) as offline_count
+        COALESCE(SUM(CASE WHEN ${paidPrepay} THEN COALESCE(prepaymentAmount, 0) ELSE 0 END), 0) as paid_amount,
+        COALESCE(SUM(CASE WHEN ${unpaidPrepay} THEN COALESCE(prepaymentAmount, 0) ELSE 0 END), 0) as pending_amount,
+        COALESCE(SUM(COALESCE(prepaymentAmount, 0)), 0) as total_amount,
+        COALESCE(SUM(CASE WHEN ${paidPrepay} AND COALESCE(prepaymentAmount, 0) > 0 THEN 1 ELSE 0 END), 0) as paid_count,
+        COALESCE(SUM(CASE WHEN ${isInvoice} AND ${paidPrepay} THEN COALESCE(prepaymentAmount, 0) ELSE 0 END), 0) as invoice_paid_amount,
+        COALESCE(SUM(CASE WHEN LOWER(COALESCE(paymentMethod, '')) = 'online' AND NOT ${isInvoice} AND ${paidPrepay} THEN COALESCE(prepaymentAmount, 0) ELSE 0 END), 0) as online_paid_amount,
+        COALESCE(SUM(CASE WHEN LOWER(COALESCE(paymentMethod, '')) != 'online' AND NOT ${isInvoice} AND ${paidPrepay} THEN COALESCE(prepaymentAmount, 0) ELSE 0 END), 0) as offline_paid_amount,
+        COALESCE(SUM(CASE WHEN ${isInvoice} AND ${paidPrepay} AND COALESCE(prepaymentAmount, 0) > 0 THEN 1 ELSE 0 END), 0) as invoice_count,
+        COALESCE(SUM(CASE WHEN LOWER(COALESCE(paymentMethod, '')) = 'online' AND NOT ${isInvoice} AND ${paidPrepay} AND COALESCE(prepaymentAmount, 0) > 0 THEN 1 ELSE 0 END), 0) as online_count,
+        COALESCE(SUM(CASE WHEN LOWER(COALESCE(paymentMethod, '')) != 'online' AND NOT ${isInvoice} AND ${paidPrepay} AND COALESCE(prepaymentAmount, 0) > 0 THEN 1 ELSE 0 END), 0) as offline_count
        FROM orders WHERE ${prepayDateFilter} AND ${notWaitingStatusSql('status')}`,
     d,
   )
@@ -422,8 +435,20 @@ router.get('/daily-cash-by-month', asyncHandler(async (req, res) => {
     )
     monthParams.push(month)
   }
+  let hasPaymentChannelCash = false
+  let hasIsInternalCash = false
+  try {
+    hasPaymentChannelCash = await hasColumn('orders', 'payment_channel')
+    hasIsInternalCash = await hasColumn('orders', 'is_internal')
+  } catch { /* ignore */ }
+  const paymentChannelCashSelect = hasPaymentChannelCash
+    ? hasIsInternalCash
+      ? "CASE WHEN COALESCE(o.is_internal,0)=1 THEN 'internal' ELSE COALESCE(o.payment_channel, 'cash') END as payment_channel"
+      : "COALESCE(o.payment_channel, 'cash') as payment_channel"
+    : "'cash' as payment_channel"
   const orders = await db.all<any>(
-    `SELECT o.id, o.userId as user_id, o.prepaymentAmount, o.prepaymentStatus,
+    `SELECT o.id, o.userId as user_id, o.prepaymentAmount, o.prepaymentStatus, o.paymentMethod,
+            ${paymentChannelCashSelect},
             COALESCE(o.created_at, o.createdAt) as created_at,
             ${prepayCol}
        FROM orders o
@@ -474,6 +499,7 @@ router.get('/daily-cash-by-month', asyncHandler(async (req, res) => {
         },
         day,
       )
+      if (!shouldIncludeOrderInCashRegister(o, day, cash)) continue
       const uid = o.user_id != null ? Number(o.user_id) : 0
       addCash(day, uid, cash)
     }
@@ -623,33 +649,47 @@ router.get('/analytics/financial/profitability', asyncHandler(async (req, res) =
     ORDER BY total_revenue DESC
   `, orderScopeParams)
 
+  const hasPaymentChannelFin = await hasColumn('orders', 'payment_channel').catch(() => false)
+  const paidPrepay = paidPrepaymentStatusSql('')
+  const unpaidPrepay = unpaidPrepaymentStatusSql('')
+  const isInvoice = hasPaymentChannelFin
+    ? "(LOWER(TRIM(COALESCE(prepaymentStatus, ''))) = 'bank' OR LOWER(TRIM(COALESCE(payment_channel, ''))) = 'invoice')"
+    : "(LOWER(TRIM(COALESCE(prepaymentStatus, ''))) = 'bank')"
+
   const paymentAnalysis = await db.get<any>(`
-    SELECT COUNT(CASE WHEN paymentMethod = 'online' THEN 1 END) as online_orders,
-      COUNT(CASE WHEN paymentMethod = 'offline' THEN 1 END) as offline_orders,
-      COUNT(CASE WHEN paymentMethod = 'telegram' THEN 1 END) as telegram_orders,
-      SUM(CASE WHEN paymentMethod = 'online' AND prepaymentStatus IN ('paid','successful') THEN prepaymentAmount ELSE 0 END) as online_revenue,
-      SUM(CASE WHEN paymentMethod = 'offline' AND prepaymentStatus IN ('paid','successful') THEN prepaymentAmount ELSE 0 END) as offline_revenue,
-      SUM(CASE WHEN paymentMethod = 'telegram' AND prepaymentStatus IN ('paid','successful') THEN prepaymentAmount ELSE 0 END) as telegram_revenue,
-      AVG(CASE WHEN prepaymentStatus IN ('paid','successful') THEN prepaymentAmount END) as avg_payment_amount
+    SELECT
+      COUNT(CASE WHEN LOWER(COALESCE(paymentMethod, '')) = 'online' AND NOT ${isInvoice} AND ${paidPrepay} AND COALESCE(prepaymentAmount, 0) > 0 THEN 1 END) as online_orders,
+      COUNT(CASE WHEN ${isInvoice} AND ${paidPrepay} AND COALESCE(prepaymentAmount, 0) > 0 THEN 1 END) as invoice_orders,
+      COUNT(CASE WHEN LOWER(COALESCE(paymentMethod, '')) NOT IN ('online', 'telegram') AND NOT ${isInvoice} AND ${paidPrepay} AND COALESCE(prepaymentAmount, 0) > 0 THEN 1 END) as offline_orders,
+      COUNT(CASE WHEN LOWER(COALESCE(paymentMethod, '')) = 'telegram' AND NOT ${isInvoice} AND ${paidPrepay} AND COALESCE(prepaymentAmount, 0) > 0 THEN 1 END) as telegram_orders,
+      COALESCE(SUM(CASE WHEN LOWER(COALESCE(paymentMethod, '')) = 'online' AND NOT ${isInvoice} AND ${paidPrepay} THEN COALESCE(prepaymentAmount, 0) ELSE 0 END), 0) as online_revenue,
+      COALESCE(SUM(CASE WHEN ${isInvoice} AND ${paidPrepay} THEN COALESCE(prepaymentAmount, 0) ELSE 0 END), 0) as invoice_revenue,
+      COALESCE(SUM(CASE WHEN LOWER(COALESCE(paymentMethod, '')) NOT IN ('online', 'telegram') AND NOT ${isInvoice} AND ${paidPrepay} THEN COALESCE(prepaymentAmount, 0) ELSE 0 END), 0) as offline_revenue,
+      COALESCE(SUM(CASE WHEN LOWER(COALESCE(paymentMethod, '')) = 'telegram' AND NOT ${isInvoice} AND ${paidPrepay} THEN COALESCE(prepaymentAmount, 0) ELSE 0 END), 0) as telegram_revenue,
+      AVG(CASE WHEN ${paidPrepay} AND COALESCE(prepaymentAmount, 0) > 0 THEN prepaymentAmount END) as avg_payment_amount
     FROM orders WHERE ${orderScopeNoAlias}
   `, orderScopeNoAliasParams)
 
   const prepaymentAnalysis = await db.get<any>(`
-    SELECT COUNT(CASE WHEN prepaymentStatus IN ('paid','successful') THEN 1 END) as paid_prepayments,
-      COUNT(CASE WHEN prepaymentStatus NOT IN ('paid','successful') THEN 1 END) as pending_prepayments,
-      SUM(CASE WHEN prepaymentStatus IN ('paid','successful') THEN prepaymentAmount ELSE 0 END) as total_paid_prepayment,
-      SUM(CASE WHEN prepaymentStatus NOT IN ('paid','successful') THEN prepaymentAmount ELSE 0 END) as total_pending_prepayment,
-      AVG(CASE WHEN prepaymentStatus IN ('paid','successful') THEN prepaymentAmount END) as avg_paid_prepayment
-    FROM orders WHERE ${orderScopeNoAlias} AND prepaymentAmount > 0
+    SELECT
+      COUNT(CASE WHEN ${paidPrepay} THEN 1 END) as paid_prepayments,
+      COUNT(CASE WHEN ${unpaidPrepay} THEN 1 END) as pending_prepayments,
+      COALESCE(SUM(CASE WHEN ${paidPrepay} THEN COALESCE(prepaymentAmount, 0) ELSE 0 END), 0) as total_paid_prepayment,
+      COALESCE(SUM(CASE WHEN ${unpaidPrepay} THEN COALESCE(prepaymentAmount, 0) ELSE 0 END), 0) as total_pending_prepayment,
+      AVG(CASE WHEN ${paidPrepay} THEN prepaymentAmount END) as avg_paid_prepayment
+    FROM orders WHERE ${orderScopeNoAlias} AND COALESCE(prepaymentAmount, 0) > 0
   `, orderScopeNoAliasParams)
 
   const createdExpr = 'COALESCE(o.createdAt, o.created_at)'
-  const currentRangeCondition = endDate
-    ? `${createdExpr} >= ? AND ${createdExpr} <= ? AND ${notCancelled}${fulfillment.clause}`
-    : `${createdExpr} >= ? AND ${notCancelled}${fulfillment.clause}`
-  const currentRangeParams = endDate
-    ? [startDate.toISOString(), endDate.toISOString(), ...fulfillment.params]
-    : [startDate.toISOString(), ...fulfillment.params]
+  const createdDateExpr = `substr(${createdExpr}, 1, 10)`
+  const startDateStr = startDate.toISOString().slice(0, 10)
+  const endDateStr = endDate ? endDate.toISOString().slice(0, 10) : null
+  const currentRangeCondition = endDateStr
+    ? `${createdDateExpr} >= ? AND ${createdDateExpr} <= ? AND ${notCancelled}${fulfillment.clause}`
+    : `${createdDateExpr} >= ? AND ${notCancelled}${fulfillment.clause}`
+  const currentRangeParams = endDateStr
+    ? [startDateStr, endDateStr, ...fulfillment.params]
+    : [startDateStr, ...fulfillment.params]
 
   const avgCheckTrend = await db.all<any>(`
     WITH order_totals AS (
@@ -690,7 +730,7 @@ router.get('/analytics/financial/profitability', asyncHandler(async (req, res) =
   const compareSpanMs = Math.max(24 * 60 * 60 * 1000, compareEnd.getTime() - startDate.getTime())
   const prevEnd = new Date(startDate.getTime() - 1)
   const prevStart = new Date(prevEnd.getTime() - compareSpanMs)
-  const prevRangeParams = [prevStart.toISOString(), prevEnd.toISOString()]
+  const prevRangeParams = [prevStart.toISOString().slice(0, 10), prevEnd.toISOString().slice(0, 10)]
   const prevAvgRow = await db.get<any>(`
     WITH order_totals AS (
       SELECT
@@ -698,7 +738,7 @@ router.get('/analytics/financial/profitability', asyncHandler(async (req, res) =
         (1 - COALESCE(o.discount_percent, 0) / 100.0) * COALESCE(SUM(i.price * i.quantity), 0) as order_total
       FROM orders o
       LEFT JOIN items i ON i.orderId = o.id
-      WHERE ${createdExpr} >= ? AND ${createdExpr} <= ? AND ${notWaitingStatusSql('o.status')}
+      WHERE ${createdDateExpr} >= ? AND ${createdDateExpr} <= ? AND ${notWaitingStatusSql('o.status')}
       GROUP BY o.id
     )
     SELECT COALESCE(AVG(order_total), 0) as avg_check, COUNT(order_id) as orders_count
@@ -761,7 +801,8 @@ router.get('/analytics/orders/status-funnel', asyncHandler(async (req, res) => {
       COUNT(CASE WHEN status >= 3 AND ${notWaitingPlain} THEN 1 END) as in_progress_orders,
       COUNT(CASE WHEN status >= 4 AND ${notWaitingPlain} THEN 1 END) as ready_orders,
       COUNT(CASE WHEN ${completedStatusSql('status')} THEN 1 END) as completed_orders,
-      COUNT(CASE WHEN ${totalActiveCond} THEN 1 END) as total_active
+      COUNT(CASE WHEN ${totalActiveCond} THEN 1 END) as total_active,
+      COUNT(CASE WHEN ${totalActiveCond} THEN 1 END) as total_created
     FROM orders WHERE ${orderScopeNoAlias}
     GROUP BY DATE(COALESCE(createdAt, created_at)) ORDER BY date DESC
   `, orderScopeNoAliasParams)
@@ -801,15 +842,11 @@ router.get('/analytics/revenue/yearly', asyncHandler(async (req, res) => {
     SELECT
       strftime('%Y-%m', COALESCE(o.createdAt, o.created_at)) AS month,
       COUNT(*) AS orders,
-      SUM(COALESCE(i_totals.raw_total, 0) * (1 - COALESCE(o.discount_percent, 0) / 100.0)) AS revenue
+      SUM(COALESCE(i_totals.totalAmount, 0) * (1 - COALESCE(o.discount_percent, 0) / 100.0)) AS revenue
     FROM orders o
-    LEFT JOIN (
-      SELECT i.orderId AS order_id, SUM(i.price * i.quantity) AS raw_total
-      FROM items i
-      GROUP BY i.orderId
-    ) i_totals ON i_totals.order_id = o.id
+    LEFT JOIN (${SQL_ITEMS_SUBTOTAL_BY_ORDER}) i_totals ON i_totals.orderId = o.id
     WHERE
-      COALESCE(o.createdAt, o.created_at) >= date('now', '-12 months')
+      substr(COALESCE(o.createdAt, o.created_at), 1, 10) >= date('now', '-12 months')
       AND ${revenueCond}
       ${fulfillment.clause}
     GROUP BY month
@@ -851,13 +888,10 @@ router.get('/analytics/revenue/by-location', asyncHandler(async (req, res) => {
     SELECT ${groupExpr} as department_id,
            MAX(d.name) as name,
            COUNT(*) as orders,
-           SUM(COALESCE(i_totals.raw_total, 0) * (1 - COALESCE(o.discount_percent, 0) / 100.0)) as revenue
+           SUM(COALESCE(i_totals.totalAmount, 0) * (1 - COALESCE(o.discount_percent, 0) / 100.0)) as revenue
     FROM orders o
     ${deptJoin}
-    LEFT JOIN (
-      SELECT i.orderId as order_id, SUM(i.price * i.quantity) as raw_total
-      FROM items i GROUP BY i.orderId
-    ) i_totals ON i_totals.order_id = o.id
+    LEFT JOIN (${SQL_ITEMS_SUBTOTAL_BY_ORDER}) i_totals ON i_totals.orderId = o.id
     WHERE ${dateCond} AND ${revenueCond}
     GROUP BY ${groupExpr}
   `, dateParams)
@@ -906,12 +940,9 @@ router.get('/analytics/revenue/by-location', asyncHandler(async (req, res) => {
     const monthRows = await db.all<Array<{ month: string; orders: number; revenue: number }>>(`
       SELECT strftime('%Y-%m', COALESCE(o.createdAt, o.created_at)) as month,
              COUNT(*) as orders,
-             SUM(COALESCE(i_totals.raw_total, 0) * (1 - COALESCE(o.discount_percent, 0) / 100.0)) as revenue
+             SUM(COALESCE(i_totals.totalAmount, 0) * (1 - COALESCE(o.discount_percent, 0) / 100.0)) as revenue
       FROM orders o
-      LEFT JOIN (
-        SELECT i.orderId as order_id, SUM(i.price * i.quantity) as raw_total
-        FROM items i GROUP BY i.orderId
-      ) i_totals ON i_totals.order_id = o.id
+      LEFT JOIN (${SQL_ITEMS_SUBTOTAL_BY_ORDER}) i_totals ON i_totals.orderId = o.id
       WHERE ${dateCond} AND ${revenueCond}
       GROUP BY month
       ORDER BY month
@@ -965,13 +996,10 @@ router.get('/analytics/pnl', asyncHandler(async (req, res) => {
   const revenueRows = await db.all<Array<{ department_id: number | null; name: string | null; revenue: number }>>(`
     SELECT ${groupExpr} as department_id,
            MAX(d.name) as name,
-           SUM(COALESCE(i_totals.raw_total, 0) * (1 - COALESCE(o.discount_percent, 0) / 100.0)) as revenue
+           SUM(COALESCE(i_totals.totalAmount, 0) * (1 - COALESCE(o.discount_percent, 0) / 100.0)) as revenue
     FROM orders o
     ${deptJoin}
-    LEFT JOIN (
-      SELECT i.orderId as order_id, SUM(i.price * i.quantity) as raw_total
-      FROM items i GROUP BY i.orderId
-    ) i_totals ON i_totals.order_id = o.id
+    LEFT JOIN (${SQL_ITEMS_SUBTOTAL_BY_ORDER}) i_totals ON i_totals.orderId = o.id
     WHERE ${dateCond} AND ${revenueCond}
     GROUP BY ${groupExpr}
   `, revenueParams)
@@ -1061,6 +1089,9 @@ router.get('/analytics/orders/list', asyncHandler(async (req, res) => {
   const offsetRaw = Number(req.query.offset ?? 0)
   const offset = Math.max(0, Number.isFinite(offsetRaw) ? offsetRaw : 0)
   const hasIsCancelledList = await hasColumn('orders', 'is_cancelled')
+  const hasPaymentChannelList = await hasColumn('orders', 'payment_channel').catch(() => false)
+  const paidPrepayList = paidPrepaymentStatusSql('o')
+  const unpaidPrepayList = unpaidPrepaymentStatusSql('o')
   const cancelledListCond = hasIsCancelledList ? 'COALESCE(o.is_cancelled, 0) = 1' : 'o.status = 0'
   const notCancelledListCond = hasIsCancelledList
     ? `(${notWaitingStatusSql('o.status')} AND COALESCE(o.is_cancelled, 0) = 0)`
@@ -1081,10 +1112,10 @@ router.get('/analytics/orders/list', asyncHandler(async (req, res) => {
       where.push(revenueOrdersCondition('o'))
     } else if (statusFilter === 'paid') {
       where.push(notWaitingStatusSql('o.status'))
-      where.push(`o.prepaymentStatus IN ('paid','successful')`)
+      where.push(paidPrepayList)
     } else if (statusFilter === 'pending_payment') {
       where.push(notCancelledListCond)
-      where.push(`COALESCE(o.prepaymentAmount, 0) > 0 AND o.prepaymentStatus NOT IN ('paid','successful')`)
+      where.push(unpaidPrepayList)
     } else if (statusFilter === 'completed') {
       where.push(completedStatusSql('o.status'))
     } else if (statusFilter === 'cancelled') {
@@ -1107,11 +1138,11 @@ router.get('/analytics/orders/list', asyncHandler(async (req, res) => {
     if (reasonFilter === 'cancellation_no_prepayment') {
       where.push(`${cancelledListCond} AND COALESCE(o.prepaymentAmount, 0) = 0`)
     } else if (reasonFilter === 'cancellation_unpaid_prepayment') {
-      where.push(`${cancelledListCond} AND COALESCE(o.prepaymentAmount, 0) > 0 AND o.prepaymentStatus NOT IN ('paid','successful')`)
+      where.push(`${cancelledListCond} AND ${unpaidPrepayList}`)
     } else if (reasonFilter === 'cancellation_after_paid') {
-      where.push(`${cancelledListCond} AND o.prepaymentStatus IN ('paid','successful')`)
+      where.push(`${cancelledListCond} AND ${paidPrepayList}`)
     } else if (reasonFilter === 'delay_waiting_payment') {
-      where.push(`${notWaitingStatusSql('o.status')} AND o.status IN (1,2,3,4,5,6) AND COALESCE(o.prepaymentAmount, 0) > 0 AND o.prepaymentStatus NOT IN ('paid','successful') AND ${ageHoursExpr} > 24`)
+      where.push(`${notWaitingStatusSql('o.status')} AND o.status IN (1,2,3,4,5,6) AND ${unpaidPrepayList} AND ${ageHoursExpr} > 24`)
     } else if (reasonFilter === 'delay_long_production') {
       where.push(`${notWaitingStatusSql('o.status')} AND o.status IN (3,4) AND ${ageHoursExpr} > 48`)
     } else if (reasonFilter === 'delay_initial_stuck') {
@@ -1134,11 +1165,7 @@ router.get('/analytics/orders/list', asyncHandler(async (req, res) => {
     FROM orders o
     LEFT JOIN users u ON u.id = o.userId
     LEFT JOIN order_statuses os ON os.id = o.status
-    LEFT JOIN (
-      SELECT i.orderId as order_id, SUM(i.price * i.quantity) as raw_total
-      FROM items i
-      GROUP BY i.orderId
-    ) i_totals ON i_totals.order_id = o.id
+    LEFT JOIN (${SQL_ITEMS_SUBTOTAL_BY_ORDER}) i_totals ON i_totals.orderId = o.id
     WHERE ${where.join(' AND ')}
   `
 
@@ -1146,7 +1173,7 @@ router.get('/analytics/orders/list', asyncHandler(async (req, res) => {
   const summaryRow = await db.get<{ total_orders: number; total_revenue: number }>(`
     SELECT
       COUNT(*) as total_orders,
-      SUM(COALESCE(i_totals.raw_total, 0) * (1 - COALESCE(o.discount_percent, 0) / 100.0)) as total_revenue
+      SUM(COALESCE(i_totals.totalAmount, 0) * (1 - COALESCE(o.discount_percent, 0) / 100.0)) as total_revenue
     ${orderBaseQuery}
   `, params)
 
@@ -1155,15 +1182,27 @@ router.get('/analytics/orders/list', asyncHandler(async (req, res) => {
       o.id,
       o.number,
       o.status,
+      COALESCE(o.createdAt, o.created_at) as created_at,
       COALESCE(os.name, CASE WHEN o.status = 0 THEN 'Отменён (пул)' ELSE CAST(o.status AS TEXT) END) as status_name,
       o.prepaymentStatus as prepayment_status,
-      CASE WHEN o.prepaymentStatus IN ('paid','successful') THEN 'Оплачен' WHEN o.prepaymentStatus IS NULL OR o.prepaymentStatus = '' THEN '—' ELSE o.prepaymentStatus END as prepayment_status_label,
+      CASE
+        WHEN LOWER(TRIM(COALESCE(o.prepaymentStatus, ''))) = 'bank' THEN 'Оплачен (по счёту)'
+        WHEN LOWER(TRIM(COALESCE(o.prepaymentStatus, ''))) IN ('paid', 'successful', 'succeeded', 'completed') THEN
+          CASE WHEN LOWER(COALESCE(o.paymentMethod, '')) = 'online' THEN 'Оплачен (онлайн)' ELSE 'Оплачен' END
+        WHEN ${paidPrepayList} THEN 'Оплачен'
+        WHEN LOWER(TRIM(COALESCE(o.prepaymentStatus, ''))) = 'pending' THEN 'Ожидает оплаты'
+        WHEN LOWER(TRIM(COALESCE(o.prepaymentStatus, ''))) = 'failed' THEN 'Ошибка оплаты'
+        WHEN COALESCE(o.prepaymentAmount, 0) = 0 THEN 'Без предоплаты'
+        WHEN o.prepaymentStatus IS NULL OR TRIM(o.prepaymentStatus) = '' THEN '—'
+        ELSE o.prepaymentStatus
+      END as prepayment_status_label,
       o.paymentMethod as payment_method,
+      ${hasPaymentChannelList ? "COALESCE(o.payment_channel, 'cash')" : "'cash'"} as payment_channel,
       COALESCE(o.prepaymentAmount, 0) as prepayment_amount,
       COALESCE(o.discount_percent, 0) as discount_percent,
       u.id as user_id,
       COALESCE(u.name, u.email, 'Без оператора') as user_name,
-      COALESCE(i_totals.raw_total, 0) * (1 - COALESCE(o.discount_percent, 0) / 100.0) as order_total
+      COALESCE(i_totals.totalAmount, 0) * (1 - COALESCE(o.discount_percent, 0) / 100.0) as order_total
     ${orderBaseQuery}
     ORDER BY COALESCE(o.createdAt, o.created_at) DESC
     LIMIT ? OFFSET ?
@@ -1209,16 +1248,19 @@ router.get('/analytics/orders/reasons', asyncHandler(async (req, res) => {
     "SELECT name FROM sqlite_master WHERE type='table' AND name='order_cancellation_events'"
   ))
 
+  const paidPrepayReasons = paidPrepaymentStatusSql('o')
+  const unpaidPrepayReasons = unpaidPrepaymentStatusSql('o')
+
   let cancellationRows: any[] = []
   if (hasCancellationEvents) {
     const eventWhere: string[] = []
     const eventParams: any[] = []
     if (endDate) {
-      eventWhere.push("e.created_at >= ? AND e.created_at <= ?")
-      eventParams.push(startDate.toISOString(), endDate.toISOString())
+      eventWhere.push("substr(e.created_at, 1, 10) >= ? AND substr(e.created_at, 1, 10) <= ?")
+      eventParams.push(startDate.toISOString().slice(0, 10), endDate.toISOString().slice(0, 10))
     } else {
-      eventWhere.push("e.created_at >= ?")
-      eventParams.push(startDate.toISOString())
+      eventWhere.push("substr(e.created_at, 1, 10) >= ?")
+      eventParams.push(startDate.toISOString().slice(0, 10))
     }
     if (fulfillment.clause) {
       eventWhere.push(fulfillment.clause.trim().replace(/^AND\s+/i, '').replace(/\bo\./g, 'ord.'))
@@ -1241,14 +1283,14 @@ router.get('/analytics/orders/reasons', asyncHandler(async (req, res) => {
       SELECT
         CASE
           WHEN COALESCE(o.prepaymentAmount, 0) = 0 THEN 'Без предоплаты'
-          WHEN o.prepaymentStatus IN ('paid','successful') THEN 'После оплаченной предоплаты'
-          WHEN COALESCE(o.prepaymentAmount, 0) > 0 AND o.prepaymentStatus NOT IN ('paid','successful') THEN 'Неоплаченная предоплата'
+          WHEN ${paidPrepayReasons} THEN 'После оплаченной предоплаты'
+          WHEN ${unpaidPrepayReasons} THEN 'Неоплаченная предоплата'
           ELSE 'Прочие'
         END as reason,
         CASE
           WHEN COALESCE(o.prepaymentAmount, 0) = 0 THEN 'cancellation_no_prepayment'
-          WHEN o.prepaymentStatus IN ('paid','successful') THEN 'cancellation_after_paid'
-          WHEN COALESCE(o.prepaymentAmount, 0) > 0 AND o.prepaymentStatus NOT IN ('paid','successful') THEN 'cancellation_unpaid_prepayment'
+          WHEN ${paidPrepayReasons} THEN 'cancellation_after_paid'
+          WHEN ${unpaidPrepayReasons} THEN 'cancellation_unpaid_prepayment'
           ELSE 'cancellation_other'
         END as reason_code,
         COUNT(*) as count
@@ -1263,13 +1305,13 @@ router.get('/analytics/orders/reasons', asyncHandler(async (req, res) => {
   const delayedRows = await db.all<any>(`
     SELECT
       CASE
-        WHEN COALESCE(o.prepaymentAmount, 0) > 0 AND o.prepaymentStatus NOT IN ('paid','successful') AND (JULIANDAY('now') - JULIANDAY(COALESCE(o.createdAt, o.created_at))) * 24 > 24 THEN 'Ожидание предоплаты >24ч'
+        WHEN ${unpaidPrepayReasons} AND (JULIANDAY('now') - JULIANDAY(COALESCE(o.createdAt, o.created_at))) * 24 > 24 THEN 'Ожидание предоплаты >24ч'
         WHEN o.status IN (3,4) AND (JULIANDAY('now') - JULIANDAY(COALESCE(o.createdAt, o.created_at))) * 24 > 48 THEN 'Длительное производство >48ч'
         WHEN o.status IN (1,2) AND (JULIANDAY('now') - JULIANDAY(COALESCE(o.createdAt, o.created_at))) * 24 > 24 THEN 'Долго в начальных статусах >24ч'
         ELSE 'Прочие задержки'
       END as reason,
       CASE
-        WHEN COALESCE(o.prepaymentAmount, 0) > 0 AND o.prepaymentStatus NOT IN ('paid','successful') AND (JULIANDAY('now') - JULIANDAY(COALESCE(o.createdAt, o.created_at))) * 24 > 24 THEN 'delay_waiting_payment'
+        WHEN ${unpaidPrepayReasons} AND (JULIANDAY('now') - JULIANDAY(COALESCE(o.createdAt, o.created_at))) * 24 > 24 THEN 'delay_waiting_payment'
         WHEN o.status IN (3,4) AND (JULIANDAY('now') - JULIANDAY(COALESCE(o.createdAt, o.created_at))) * 24 > 48 THEN 'delay_long_production'
         WHEN o.status IN (1,2) AND (JULIANDAY('now') - JULIANDAY(COALESCE(o.createdAt, o.created_at))) * 24 > 24 THEN 'delay_initial_stuck'
         ELSE 'delay_other'

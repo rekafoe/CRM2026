@@ -312,19 +312,37 @@ router.get('/full/:date', asyncHandler(async (req, res) => {
   let hasCancelled = false
   let hasContact = false
   let hasOpenedOn = false
+  let hasPaymentChannel = false
+  let hasIsInternal = false
+  let hasDiscountPercent = false
+  let hasBonusSpent = false
   try {
     hasCancelled = await hasColumn('orders', 'is_cancelled')
     hasContact = await hasColumn('orders', 'contact_user_id')
     hasOpenedOn = await hasColumn('orders', 'opened_on')
+    hasPaymentChannel = await hasColumn('orders', 'payment_channel')
+    hasIsInternal = await hasColumn('orders', 'is_internal')
+    hasDiscountPercent = await hasColumn('orders', 'discount_percent')
+    hasBonusSpent = await hasColumn('orders', 'bonus_spent')
   } catch { /* ignore */ }
   const cancelledSql = hasCancelled ? 'AND COALESCE(o.is_cancelled, 0) = 0' : ''
   const contactSql = !isGlobal && hasContact ? `OR ${contactOnlyOnDaySql({ hasOpenedOn })}` : ''
+  const paymentChannelSelect = hasPaymentChannel
+    ? hasIsInternal
+      ? "CASE WHEN COALESCE(o.is_internal,0)=1 THEN 'internal' ELSE COALESCE(o.payment_channel, 'cash') END as payment_channel"
+      : "COALESCE(o.payment_channel, 'cash') as payment_channel"
+    : "'cash' as payment_channel"
+  const discountPercentSelect = hasDiscountPercent ? 'o.discount_percent' : '0 as discount_percent'
+  const bonusSpentSelect = hasBonusSpent ? 'o.bonus_spent' : '0 as bonus_spent'
   const personalParams = isGlobal
     ? [...dayFilter.params]
     : [...dayFilter.params, targetUserId, ...(hasContact ? [targetUserId, d] : [])]
   const orders = await db.all<any>(
     `SELECT o.id, o.number, o.status, o.createdAt, o.created_at, o.customerName, o.customerPhone, o.customerEmail,
-            o.prepaymentAmount, o.prepaymentStatus, o.paymentUrl, o.paymentId, o.userId,
+            o.prepaymentAmount, o.prepaymentStatus, o.paymentMethod, o.paymentUrl, o.paymentId, o.userId,
+            ${paymentChannelSelect},
+            ${discountPercentSelect},
+            ${bonusSpentSelect},
             ${hasPrepaymentUpdatedAt ? 'o.prepaymentUpdatedAt' : 'NULL as prepaymentUpdatedAt'}
        FROM orders o
       WHERE ${isGlobal

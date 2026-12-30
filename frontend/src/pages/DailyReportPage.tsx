@@ -262,6 +262,10 @@ export const DailyReportPage: React.FC = () => {
                     <span>Оффлайн</span>
                     <span><MoneyAmount value={summary.prepayment?.offline_paid_amount || 0} decimals={0} /></span>
                   </div>
+                  <div className="order-total__line">
+                    <span>По счёту</span>
+                    <span><MoneyAmount value={summary.prepayment?.invoice_paid_amount || 0} decimals={0} /></span>
+                  </div>
                 </div>
                 <div className="order-total">
                   <div className="order-total__line">

@@ -10,6 +10,7 @@ interface PrepaymentModalProps {
   orderNumber: string;
   currentAmount?: number;
   currentPaymentMethod?: 'online' | 'offline' | 'telegram';
+  currentPrepaymentStatus?: string;
   currentEmail?: string;
   totalOrderAmount?: number;
   /** pool: оплата при выдаче из пула — дата кассы = сегодня, без «назначить на меня» */
@@ -62,6 +63,7 @@ export const PrepaymentModal: React.FC<PrepaymentModalProps> = ({
   orderNumber,
   currentAmount = 0,
   currentPaymentMethod = 'offline',
+  currentPrepaymentStatus,
   currentEmail = '',
   totalOrderAmount = 0,
   context = 'default',
@@ -97,11 +99,17 @@ export const PrepaymentModal: React.FC<PrepaymentModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
-    syncFromCurrentAmount(parseNumberFlexible(currentAmount, 0));
+    const parsedCurrentAmount = parseNumberFlexible(currentAmount, 0);
+    syncFromCurrentAmount(parsedCurrentAmount);
     setEmail(currentEmail);
-    setPaymentMethod(invoiceSettlement ? 'offline' : currentPaymentMethod || 'offline');
+    const shouldDefaultOnline =
+      !invoiceSettlement &&
+      parsedCurrentAmount > 0 &&
+      currentPaymentMethod === 'online' &&
+      String(currentPrepaymentStatus ?? '').trim().toLowerCase() === 'pending';
+    setPaymentMethod(shouldDefaultOnline ? 'online' : 'offline');
     setAssignToMe(false);
-  }, [isOpen, currentAmount, currentEmail, currentPaymentMethod, invoiceSettlement, syncFromCurrentAmount]);
+  }, [isOpen, currentAmount, currentEmail, currentPaymentMethod, currentPrepaymentStatus, invoiceSettlement, syncFromCurrentAmount]);
 
   const amountNum = useMemo(() => {
     const fromAmount = parseNumberFlexible(amount, 0);

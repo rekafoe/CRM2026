@@ -7,6 +7,7 @@ import { trySyncWebsiteOrderStatusFromCrm } from './websiteOrderStatusSyncServic
 import { tryEnqueueWebsiteOrderCompletedEmail } from './websiteOrderEmailService';
 import { CustomerBonusService } from '../modules/customers/services/customerBonusService';
 import { sqlOrderSubtotalSubquery } from '../utils/orderAmountsSql';
+import { collectedPrepaymentAmount } from '../utils/orderAmounts';
 import { resolveInvoiceIssueSettlement } from '../utils/invoiceIssueCash';
 import { OrderService } from '../modules/orders/services/orderService';
 import { findOrderStatusId } from '../utils/orderStatusCatalog';
@@ -491,12 +492,16 @@ export class OrderManagementService {
           const totalAmount = amounts.totalAmount;
           // invoice: без prepaid или баланс юрлица уже 0 (partial bank + legal_payments) — не выдумывать offline/cash.
           const { skipOfflineSeal, remainder } = await resolveInvoiceIssueSettlement(order, totalAmount);
+          const alreadyFullySettled =
+            remainder <= 0.004 &&
+            totalAmount > 0 &&
+            collectedPrepaymentAmount(order) >= totalAmount - 0.004;
 
           let hasPrepaymentUpdatedAt = false;
           try { hasPrepaymentUpdatedAt = await hasColumn('orders', 'prepaymentUpdatedAt'); } catch { /* ignore */ }
           const paymentId = `ISSUE-${Date.now()}-${orderId}`;
           const completedId = await findOrderStatusId(db, 'completed', 7);
-          if (skipOfflineSeal) {
+          if (skipOfflineSeal || alreadyFullySettled) {
             await db.run(
               `UPDATE orders SET updated_at = datetime('now','localtime'), status = ? WHERE id = ?`,
               completedId, orderId,

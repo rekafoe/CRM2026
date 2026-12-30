@@ -17,7 +17,7 @@ export const FinancialAnalytics: React.FC<FinancialAnalyticsProps> = ({ data }) 
       <div className="reports-metrics-grid">
         <div className="reports-metric">
           <div className="reports-metric-value">
-            {data.paymentAnalysis.online_orders + data.paymentAnalysis.offline_orders + data.paymentAnalysis.telegram_orders}
+            {data.paymentAnalysis.online_orders + data.paymentAnalysis.offline_orders + data.paymentAnalysis.telegram_orders + Number(data.paymentAnalysis.invoice_orders || 0)}
           </div>
           <div className="reports-metric-label">
             Всего платежей
@@ -75,6 +75,17 @@ export const FinancialAnalytics: React.FC<FinancialAnalyticsProps> = ({ data }) 
             </div>
             <div style={{ fontSize: '11px', color: 'var(--text-primary)' }}>
               <MoneyAmount value={data.paymentAnalysis.offline_revenue || 0} decimals={0} />
+            </div>
+          </div>
+          <div style={{ textAlign: 'center', flex: '1', minWidth: '120px' }}>
+            <div style={{ fontSize: '18px', fontWeight: 'bold', color: '#0ea5e9' }}>
+              {data.paymentAnalysis.invoice_orders || 0}
+            </div>
+            <div style={{ fontSize: '12px', color: 'var(--text-secondary)' }}>
+              По счёту
+            </div>
+            <div style={{ fontSize: '11px', color: 'var(--text-primary)' }}>
+              <MoneyAmount value={data.paymentAnalysis.invoice_revenue || 0} decimals={0} />
             </div>
           </div>
           <div style={{ textAlign: 'center', flex: '1', minWidth: '120px' }}>

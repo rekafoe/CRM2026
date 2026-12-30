@@ -1274,6 +1274,8 @@ export class OrderService {
     if (shouldClearDefaultPrepaymentForLegal({
       customerType,
       paymentChannel: order.payment_channel,
+      paymentMethod: order.paymentMethod,
+      prepaymentStatus: order.prepaymentStatus,
       prepaymentAmount: order.prepaymentAmount,
       orderTotal: amounts.totalAmount,
     })) {

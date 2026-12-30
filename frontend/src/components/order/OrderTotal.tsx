@@ -1,7 +1,7 @@
 import React from 'react';
 import { AppIcon } from '../ui/AppIcon';
 import { BynSymbol } from '../ui/BynSymbol';
-import { isPaidPrepaymentStatus } from '../../utils/numberInput';
+import { isSettledPrepaymentStatus } from '../../utils/numberInput';
 
 export interface OrderAmountsDisplayProps {
   subtotal: number;
@@ -56,7 +56,8 @@ export const OrderTotal: React.FC<OrderAmountsDisplayProps> = ({
     typeof debtFromApi === 'number' && Number.isFinite(debtFromApi)
       ? debtFromApi
       : Math.max(0, Math.round((total - prepayment) * 100) / 100);
-  const isPaid = isPaidPrepaymentStatus(prepaymentStatus) || String(prepaymentStatus ?? '').toLowerCase() === 'bank';
+  const isBank = String(prepaymentStatus ?? '').trim().toLowerCase() === 'bank';
+  const isPaid = isSettledPrepaymentStatus(prepaymentStatus);
 
   if (variant === 'passport') {
     const paidNote = isPaid && prepayment > 0 ? 'оплачено' : '';
@@ -205,7 +206,11 @@ export const OrderTotal: React.FC<OrderAmountsDisplayProps> = ({
             <span className="order-total__prepayment-label">
               <AppIcon name="card" size="xs" />
               Предоплата (
-              {paymentMethod === 'online' ? (
+              {isBank ? (
+                <>
+                  <AppIcon name="building" size="xs" /> По счёту
+                </>
+              ) : paymentMethod === 'online' ? (
                 <>
                   <AppIcon name="wallet" size="xs" /> Онлайн
                 </>

@@ -1024,15 +1024,17 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({
       try {
         const d = new Date();
         const issueDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-        await issueOrder(orderId, issueDate);
+        const { data } = await issueOrder(orderId, issueDate);
         toast.success('Заказ выдан', 'Долг закрыт, заказ переведён в «Выдан»');
         const order = ordersRef.current.find((o) => o.id === orderId);
         const total = order ? getOrderAmounts(order).total : 0;
+        const saved = data as Partial<Order> | undefined;
         updateOrderInList(orderId, {
-          status: completedOrderStatusId() as Order['status'],
-          prepaymentAmount: total,
-          prepaymentStatus: 'paid',
-          paymentMethod: 'offline',
+          status: (saved?.status ?? completedOrderStatusId()) as Order['status'],
+          prepaymentAmount: saved?.prepaymentAmount ?? order?.prepaymentAmount ?? total,
+          prepaymentStatus: saved?.prepaymentStatus ?? order?.prepaymentStatus ?? 'paid',
+          paymentMethod: saved?.paymentMethod ?? order?.paymentMethod ?? 'offline',
+          prepaymentUpdatedAt: saved?.prepaymentUpdatedAt ?? order?.prepaymentUpdatedAt,
         });
       } catch (err: unknown) {
         logger.error('Issue order failed', err);
@@ -1802,6 +1804,7 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({
           orderNumber={selectedOrder.number || ''}
           currentAmount={selectedOrder.prepaymentAmount}
           currentPaymentMethod={selectedOrder.paymentMethod}
+          currentPrepaymentStatus={selectedOrder.prepaymentStatus}
           currentEmail={selectedOrder.customerEmail || ''}
           totalOrderAmount={getOrderTotal(selectedOrder)}
           context="pool"

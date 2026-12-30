@@ -21,7 +21,7 @@ import { tryEnqueueWebsiteOrderCompletedEmail } from '../services/websiteOrderEm
 import { CustomerBonusService } from '../modules/customers/services/customerBonusService'
 import { LegalDiscountOrderService } from '../modules/legal-discounts/legalDiscountOrderService'
 import { OrderRepository } from '../repositories/orderRepository'
-import { attachAmountsToOrder } from '../utils/orderAmounts'
+import { attachAmountsToOrder, collectedPrepaymentAmount } from '../utils/orderAmounts'
 import {
   createBePaidCheckout,
   BePaidCheckoutError,
@@ -1446,6 +1446,10 @@ router.post('/:id/issue', asyncHandler(async (req, res) => {
   const total = amounts.totalAmount
   // invoice: без prepaid или баланс юрлица уже 0 (partial bank + legal_payments) — не выдумывать offline/cash.
   const { skipOfflineSeal, remainder } = await resolveInvoiceIssueSettlement(order, total)
+  const alreadyFullySettled =
+    remainder <= 0.004 &&
+    total > 0 &&
+    collectedPrepaymentAmount(order) >= total - 0.004
 
   // Дата выдачи: из body.issued_on (дата, выбранная пользователем) или date('now','localtime').
   const bodyDate = (req.body as any)?.issued_on
@@ -1459,7 +1463,7 @@ router.post('/:id/issue', asyncHandler(async (req, res) => {
   const paymentId = `ISSUE-${Date.now()}-${id}`
   // prepaymentUpdatedAt = дата выдачи (today), чтобы заказ попадал в отчёты по этой дате
   const issueDateTime = `${today} 12:00:00`
-  if (skipOfflineSeal) {
+  if (skipOfflineSeal || alreadyFullySettled) {
     await db.run(
       'UPDATE orders SET updated_at = ?, status = ? WHERE id = ?',
       issueDateTime, completedId, id
@@ -1563,9 +1567,34 @@ router.post('/:id/prepay', asyncHandler(async (req, res) => {
   // в баланс юрлица сумма попадает как кредит заказа.
   const invoice = String(order.payment_channel || '').toLowerCase() === 'invoice'
   const paymentMethod = invoice ? 'online' : requestedMethod
+  const existingStatusLower = String(order.prepaymentStatus ?? '').trim().toLowerCase()
+  const existingMethodLower = String(order.paymentMethod ?? '').trim().toLowerCase()
+  const existingPrepay = Number(order.prepaymentAmount ?? 0)
+  const alreadyPaidOnline =
+    !invoice &&
+    paymentMethod === 'online' &&
+    existingMethodLower === 'online' &&
+    ['paid', 'successful', 'succeeded', 'completed'].includes(existingStatusLower) &&
+    existingPrepay > 0
+
   let paymentId: string | null = null
   let paymentUrl: string | null = null
-  const prepaymentStatus = invoice ? 'bank' : paymentMethod === 'offline' ? 'paid' : 'pending'
+  let prepaymentStatus = invoice ? 'bank' : paymentMethod === 'offline' ? 'paid' : 'pending'
+
+  if (alreadyPaidOnline) {
+    if (Math.abs(existingPrepay - amount) >= 0.005) {
+      res.status(400).json({ message: 'Заказ уже оплачен онлайн. Для доплаты используйте отправку ссылки на доплату.' })
+      return
+    }
+    const assignToMe = (req.body as any)?.assignToMe === true || (req.body as any)?.assignToMe === 'true'
+    const authUser = (req as any).user as { id: number } | undefined
+    if (assignToMe && authUser?.id) {
+      await db.run('UPDATE orders SET userId = ?, updated_at = datetime(\'now\') WHERE id = ?', authUser.id, id)
+    }
+    const updated = await db.get<any>('SELECT * FROM orders WHERE id = ?', id)
+    res.json(orderForApi(updated))
+    return
+  }
 
   if (!invoice && paymentMethod === 'online') {
     const email = String(order.customerEmail || '').trim()

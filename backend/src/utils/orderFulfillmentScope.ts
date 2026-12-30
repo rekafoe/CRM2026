@@ -76,12 +76,34 @@ export function notWaitingStatusSql(statusColumn = 'status'): string {
 }
 
 /**
+ * Предоплата фактически получена или зачтена по счёту (bank), включая legacy-офлайн с суммой > 0 и пустым статусом.
+ * Используется в аналитике и выручке (физическая касса дня по-прежнему отсекает bank/online в reportOrderCash.ts).
+ */
+export function paidPrepaymentStatusSql(alias = ''): string {
+  const p = alias ? `${alias}.` : ''
+  return `(
+    LOWER(TRIM(COALESCE(${p}prepaymentStatus, ''))) IN ('paid', 'successful', 'succeeded', 'completed', 'bank')
+    OR (
+      COALESCE(${p}prepaymentAmount, 0) > 0
+      AND TRIM(COALESCE(${p}prepaymentStatus, '')) = ''
+      AND LOWER(TRIM(COALESCE(${p}paymentMethod, ''))) NOT IN ('online', 'telegram')
+    )
+  )`
+}
+
+/** Предоплата указана (> 0), но ещё не подтверждена (pending / failed / online без статуса и т.д.). */
+export function unpaidPrepaymentStatusSql(alias = ''): string {
+  const p = alias ? `${alias}.` : ''
+  return `(COALESCE(${p}prepaymentAmount, 0) > 0 AND NOT ${paidPrepaymentStatusSql(alias)})`
+}
+
+/**
  * Заказ в выручке: оплачен или завершён (код completed, либо прежний status 7),
  * и это уже не просчёт и не «Ожидает».
  */
 export function revenueOrdersCondition(alias: string): string {
   const p = alias ? `${alias}.` : ''
-  return `${notWaitingStatusSql(`${p}status`)} AND (${completedStatusSql(`${p}status`)} OR ${p}prepaymentStatus IN ('paid', 'successful'))`
+  return `${notWaitingStatusSql(`${p}status`)} AND (${completedStatusSql(`${p}status`)} OR ${paidPrepaymentStatusSql(alias)})`
 }
 
 /** status = 0 — просчёт, его суммы не входят в денежные итоги. NULL не отсекаем. */

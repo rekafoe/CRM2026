@@ -1,7 +1,7 @@
 import { Router } from 'express'
 import { asyncHandler } from '../../../middleware'
 import { getDb } from '../../../config/database'
-import { notWaitingStatusSql } from '../../../utils/orderFulfillmentScope'
+import { notWaitingStatusSql, paidPrepaymentStatusSql, unpaidPrepaymentStatusSql } from '../../../utils/orderFulfillmentScope'
 
 const router = Router()
 
@@ -24,16 +24,21 @@ router.get('/daily/:date/summary', asyncHandler(async (req, res) => {
      JOIN orders o ON o.id = i.orderId
     WHERE substr(o.createdAt,1,10) = ? AND ${notWaitingStatusSql('o.status')}`, d
   )
+  const paidPrepay = paidPrepaymentStatusSql('')
+  const unpaidPrepay = unpaidPrepaymentStatusSql('')
+  const isInvoice = "(LOWER(TRIM(COALESCE(prepaymentStatus, ''))) = 'bank')"
   const prepay = await db.get<any>(
     `SELECT 
-        COALESCE(SUM(CASE WHEN prepaymentStatus IN ('paid','successful') THEN prepaymentAmount ELSE 0 END),0) as paid_amount,
-        COALESCE(SUM(CASE WHEN prepaymentStatus NOT IN ('paid','successful') THEN prepaymentAmount ELSE 0 END),0) as pending_amount,
-        COALESCE(SUM(prepaymentAmount),0) as total_amount,
-        COALESCE(SUM(CASE WHEN prepaymentStatus IN ('paid','successful') THEN 1 ELSE 0 END),0) as paid_count,
-        COALESCE(SUM(CASE WHEN paymentMethod = 'online' AND prepaymentStatus IN ('paid','successful') THEN prepaymentAmount ELSE 0 END),0) as online_paid_amount,
-        COALESCE(SUM(CASE WHEN paymentMethod = 'offline' AND prepaymentStatus IN ('paid','successful') THEN prepaymentAmount ELSE 0 END),0) as offline_paid_amount,
-        COALESCE(SUM(CASE WHEN paymentMethod = 'online' THEN 1 ELSE 0 END),0) as online_count,
-        COALESCE(SUM(CASE WHEN paymentMethod = 'offline' THEN 1 ELSE 0 END),0) as offline_count
+        COALESCE(SUM(CASE WHEN ${paidPrepay} THEN COALESCE(prepaymentAmount, 0) ELSE 0 END), 0) as paid_amount,
+        COALESCE(SUM(CASE WHEN ${unpaidPrepay} THEN COALESCE(prepaymentAmount, 0) ELSE 0 END), 0) as pending_amount,
+        COALESCE(SUM(COALESCE(prepaymentAmount, 0)), 0) as total_amount,
+        COALESCE(SUM(CASE WHEN ${paidPrepay} AND COALESCE(prepaymentAmount, 0) > 0 THEN 1 ELSE 0 END), 0) as paid_count,
+        COALESCE(SUM(CASE WHEN ${isInvoice} AND ${paidPrepay} THEN COALESCE(prepaymentAmount, 0) ELSE 0 END), 0) as invoice_paid_amount,
+        COALESCE(SUM(CASE WHEN LOWER(COALESCE(paymentMethod, '')) = 'online' AND NOT ${isInvoice} AND ${paidPrepay} THEN COALESCE(prepaymentAmount, 0) ELSE 0 END), 0) as online_paid_amount,
+        COALESCE(SUM(CASE WHEN LOWER(COALESCE(paymentMethod, '')) != 'online' AND NOT ${isInvoice} AND ${paidPrepay} THEN COALESCE(prepaymentAmount, 0) ELSE 0 END), 0) as offline_paid_amount,
+        COALESCE(SUM(CASE WHEN ${isInvoice} AND ${paidPrepay} AND COALESCE(prepaymentAmount, 0) > 0 THEN 1 ELSE 0 END), 0) as invoice_count,
+        COALESCE(SUM(CASE WHEN LOWER(COALESCE(paymentMethod, '')) = 'online' AND NOT ${isInvoice} AND ${paidPrepay} AND COALESCE(prepaymentAmount, 0) > 0 THEN 1 ELSE 0 END), 0) as online_count,
+        COALESCE(SUM(CASE WHEN LOWER(COALESCE(paymentMethod, '')) != 'online' AND NOT ${isInvoice} AND ${paidPrepay} AND COALESCE(prepaymentAmount, 0) > 0 THEN 1 ELSE 0 END), 0) as offline_count
        FROM orders WHERE substr(createdAt,1,10) = ? AND ${notWaitingStatusSql('status')}`, d
   )
   const materials = await db.all<any>(

@@ -73,6 +73,12 @@ export function isPaidPrepaymentStatus(status: string | null | undefined): boole
   return s === 'paid' || s === 'successful';
 }
 
+/** Оплачена или зачтена по счёту (для отображения статуса оплаты в UI, не для физической кассы). */
+export function isSettledPrepaymentStatus(status: string | null | undefined): boolean {
+  const s = String(status ?? '').trim().toLowerCase();
+  return isPaidPrepaymentStatus(s) || s === 'succeeded' || s === 'completed' || s === 'bank';
+}
+
 /**
  * Уже полученные деньги (долг = итог − эта сумма).
  * Ожидающая ссылка BePaid и неуспешная оплата не считаются.

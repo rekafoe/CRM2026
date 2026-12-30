@@ -60,6 +60,7 @@ export const OrderModals: React.FC<OrderModalsProps> = ({
           orderNumber={selectedOrder.number}
           currentAmount={selectedOrder.prepaymentAmount}
           currentPaymentMethod={selectedOrder.paymentMethod === 'telegram' ? 'online' : selectedOrder.paymentMethod}
+          currentPrepaymentStatus={selectedOrder.prepaymentStatus}
           currentEmail={selectedOrder.customerEmail || ''}
           totalOrderAmount={getOrderAmounts(selectedOrder).total}
           invoiceSettlement={selectedOrder.payment_channel === 'invoice'}

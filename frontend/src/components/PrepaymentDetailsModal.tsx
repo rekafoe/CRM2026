@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { isPaidPrepaymentStatus, parseNumberFlexible } from '../utils/numberInput';
+import { isSettledPrepaymentStatus, parseNumberFlexible } from '../utils/numberInput';
 import { Order } from '../types';
 import { createPrepaymentLink } from '../api';
 import { MoneyAmount } from './ui';
@@ -49,7 +49,9 @@ export const PrepaymentDetailsModal: React.FC<PrepaymentDetailsModalProps> = ({
   if (!isOpen || !order) return null;
 
   const hasPrepayment = order.prepaymentAmount && order.prepaymentAmount > 0;
-  const isPaid = isPaidPrepaymentStatus(order.prepaymentStatus);
+  const isBank = String(order.prepaymentStatus ?? '').trim().toLowerCase() === 'bank';
+  const isInvoice = isBank || String(order.payment_channel ?? '').trim().toLowerCase() === 'invoice';
+  const isPaid = isSettledPrepaymentStatus(order.prepaymentStatus);
   
   // Расчёт общей суммы заказа и долга
   const totalOrderAmount = order.items?.reduce((sum, item) => {
@@ -91,7 +93,7 @@ export const PrepaymentDetailsModal: React.FC<PrepaymentDetailsModalProps> = ({
                   <div className="status-header">
                     <span className="status-label">Статус предоплаты</span>
                     <span className={`status-badge ${isPaid ? 'paid' : 'pending'}`}>
-                      {isPaid ? 'Оплачено' : 'Ожидает оплаты'}
+                      {isBank ? 'Оплачено (по счёту)' : isPaid ? 'Оплачено' : 'Ожидает оплаты'}
                     </span>
                   </div>
                   <div className="amount-display">
@@ -100,8 +102,8 @@ export const PrepaymentDetailsModal: React.FC<PrepaymentDetailsModalProps> = ({
                   </div>
                   <div className="payment-method-display">
                     <span className="method-label">Способ оплаты:</span>
-                    <span className={`method-badge ${order.paymentMethod === 'online' ? 'online' : order.paymentMethod === 'telegram' ? 'telegram' : 'offline'}`}>
-                      {order.paymentMethod === 'online' ? 'Онлайн' : order.paymentMethod === 'telegram' ? 'Telegram' : 'Оффлайн'}
+                    <span className={`method-badge ${isInvoice ? 'offline' : order.paymentMethod === 'online' ? 'online' : order.paymentMethod === 'telegram' ? 'telegram' : 'offline'}`}>
+                      {isInvoice ? 'По счёту' : order.paymentMethod === 'online' ? 'Онлайн' : order.paymentMethod === 'telegram' ? 'Telegram' : 'Оффлайн'}
                     </span>
                   </div>
                 </div>

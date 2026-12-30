@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { isPaidPrepaymentStatus } from '../utils/numberInput';
+import { isSettledPrepaymentStatus } from '../utils/numberInput';
 import { Order } from '../types';
 import { createPrepaymentLink } from '../api';
 import { MoneyAmount } from './ui';
@@ -43,7 +43,8 @@ export const CompactPrepaymentSection: React.FC<CompactPrepaymentSectionProps> =
   };
 
   const hasPrepayment = order.prepaymentAmount && order.prepaymentAmount > 0;
-  const isPaid = isPaidPrepaymentStatus(order.prepaymentStatus);
+  const isBank = String(order.prepaymentStatus ?? '').trim().toLowerCase() === 'bank';
+  const isPaid = isSettledPrepaymentStatus(order.prepaymentStatus);
 
   return (
     <div className="compact-prepayment-section">
@@ -54,7 +55,7 @@ export const CompactPrepaymentSection: React.FC<CompactPrepaymentSectionProps> =
           <span className="prepayment-status">
             {hasPrepayment ? (
               <span className={`status-badge ${isPaid ? 'paid' : 'pending'}`}>
-                {isPaid ? 'Оплачено' : 'Ожидает оплаты'}
+                {isBank ? 'Оплачено (по счёту)' : isPaid ? 'Оплачено' : 'Ожидает оплаты'}
               </span>
             ) : (
               'Не установлена'

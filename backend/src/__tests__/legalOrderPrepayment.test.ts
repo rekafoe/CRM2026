@@ -119,5 +119,23 @@ describe('предоплата юрлица', () => {
         orderTotal: 100,
       })
     ).toBe(false)
+    expect(
+      shouldClearDefaultPrepaymentForLegal({
+        customerType: 'legal',
+        paymentChannel: 'cash',
+        paymentMethod: 'online',
+        prepaymentAmount: 100,
+        orderTotal: 100,
+      })
+    ).toBe(false)
+    expect(
+      shouldClearDefaultPrepaymentForLegal({
+        customerType: 'legal',
+        paymentChannel: 'cash',
+        prepaymentStatus: 'bank',
+        prepaymentAmount: 100,
+        orderTotal: 100,
+      })
+    ).toBe(false)
   })
 })

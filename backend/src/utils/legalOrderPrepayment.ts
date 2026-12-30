@@ -62,10 +62,15 @@ export function shouldAutoFillCashPrepayment(input: {
 export function shouldClearDefaultPrepaymentForLegal(input: {
   customerType?: string | null
   paymentChannel?: string | null
+  paymentMethod?: string | null
+  prepaymentStatus?: string | null
   prepaymentAmount?: unknown
   orderTotal: number
 }): boolean {
   if (normalized(input.customerType) !== 'legal') return false
   if (normalized(input.paymentChannel) === 'invoice') return false
+  const method = normalized(input.paymentMethod)
+  const status = normalized(input.prepaymentStatus)
+  if (method === 'online' || method === 'telegram' || status === 'bank') return false
   return isFullSyncedPrepayment(input.prepaymentAmount, input.orderTotal)
 }

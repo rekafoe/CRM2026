@@ -615,9 +615,11 @@ export const getFinancialProfitabilityAnalytics = (params?: AnalyticsQueryParams
       online_orders: number;
       offline_orders: number;
       telegram_orders: number;
+      invoice_orders?: number;
       online_revenue: number;
       offline_revenue: number;
       telegram_revenue: number;
+      invoice_revenue?: number;
       avg_payment_amount: number;
     };
     prepaymentAnalysis: {
@@ -735,7 +737,9 @@ export const getAnalyticsOrdersList = (params?: AnalyticsQueryParams & { status?
       status: number;
       created_at: string;
       prepayment_status?: string | null;
+      prepayment_status_label?: string;
       payment_method?: string | null;
+      payment_channel?: string | null;
       prepayment_amount: number;
       discount_percent: number;
       user_id?: number | null;

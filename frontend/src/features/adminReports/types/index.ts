@@ -58,9 +58,11 @@ export interface PaymentAnalysis {
   online_orders: number;
   offline_orders: number;
   telegram_orders: number;
+  invoice_orders?: number;
   online_revenue: number;
   offline_revenue: number;
   telegram_revenue: number;
+  invoice_revenue?: number;
   avg_payment_amount: number;
 }
 

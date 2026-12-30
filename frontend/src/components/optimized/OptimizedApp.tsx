@@ -599,6 +599,7 @@ export const OptimizedApp: React.FC<OptimizedAppProps> = ({ onClose }) => {
           orderNumber={selectedOrder.number}
           currentAmount={selectedOrder.prepaymentAmount}
           currentPaymentMethod={selectedOrder.paymentMethod === 'telegram' ? 'online' : selectedOrder.paymentMethod}
+          currentPrepaymentStatus={selectedOrder.prepaymentStatus}
           currentEmail={selectedOrder.customerEmail || ''}
           totalOrderAmount={getOrderAmounts(selectedOrder).total}
           invoiceSettlement={selectedOrder.payment_channel === 'invoice'}
