@@ -21,6 +21,8 @@ export interface InstagramConversation {
   createdAt: string;
   updatedAt: string;
   canReplyWindow: boolean;
+  awaitingReply: boolean;
+  waitingSince: string | null;
 }
 
 export interface InstagramMessage {
@@ -58,10 +60,17 @@ export interface InstagramAiDraftToolTrace {
   summary?: string;
 }
 
+export interface AiClientDraftWarning {
+  code: 'unverified_price' | 'unauthorized_discount' | 'internal_leak' | 'policy_violation';
+  severity: 'high' | 'medium';
+  message: string;
+}
+
 export interface InstagramAiDraftResult {
   reply: string;
   toolCalls: InstagramAiDraftToolTrace[];
   model: string;
+  warnings?: AiClientDraftWarning[];
 }
 
 export type AiReplyExampleStatus = 'pending' | 'approved' | 'rejected';

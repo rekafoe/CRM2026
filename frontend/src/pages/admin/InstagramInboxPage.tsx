@@ -13,6 +13,7 @@ import {
   InstagramFilterStatus,
   InstagramMessage,
 } from '../../services/instagram';
+import { formatWaitingSla } from './chatSla';
 import './InstagramInboxPage.css';
 
 function displayName(conv: InstagramConversation): string {
@@ -88,7 +89,8 @@ export const InstagramInboxPage: React.FC<InstagramInboxPageProps> = ({
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [aiDraftLoading, setAiDraftLoading] = useState(false);
-  const [aiDraftMeta, setAiDraftMeta] = useState<Pick<InstagramAiDraftResult, 'model' | 'toolCalls'> | null>(null);
+  const [aiDraftMeta, setAiDraftMeta] = useState<Pick<InstagramAiDraftResult, 'model' | 'toolCalls' | 'warnings'> | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [lastAiDraftText, setLastAiDraftText] = useState<string | null>(null);
   const [copiedDraft, setCopiedDraft] = useState(false);
   const [savingExample, setSavingExample] = useState(false);
@@ -126,6 +128,15 @@ export const InstagramInboxPage: React.FC<InstagramInboxPageProps> = ({
     () => conversations.find((c) => c.id === selectedId) || null,
     [conversations, selectedId],
   );
+  const selectedSla = useMemo(
+    () => (selected && selected.awaitingReply ? formatWaitingSla(selected.waitingSince, nowMs) : null),
+    [selected, nowMs],
+  );
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -312,7 +323,7 @@ export const InstagramInboxPage: React.FC<InstagramInboxPageProps> = ({
       if (selectedIdRef.current !== targetConvId || aiDraftReqSeqRef.current !== reqSeq) return;
       setDraft(res.reply);
       setLastAiDraftText(res.reply);
-      setAiDraftMeta({ model: res.model, toolCalls: res.toolCalls || [] });
+      setAiDraftMeta({ model: res.model, toolCalls: res.toolCalls || [], warnings: res.warnings || [] });
     } catch (err) {
       if (selectedIdRef.current !== targetConvId || aiDraftReqSeqRef.current !== reqSeq) return;
       setError(err instanceof Error ? err.message : 'Не удалось сгенерировать черновик AI');
@@ -607,30 +618,48 @@ export const InstagramInboxPage: React.FC<InstagramInboxPageProps> = ({
                 </button>
               </div>
             ) : (
-              conversations.map((conv) => (
-                <button
-                  key={conv.id}
-                  type="button"
-                  className={`ig-conv-row${conv.id === selectedId ? ' is-selected' : ''}`}
-                  onClick={() => setSelectedId(conv.id)}
-                >
-                  <div className="ig-avatar">
-                    {conv.avatarUrl ? <img src={conv.avatarUrl} alt="" /> : initials(conv)}
-                  </div>
-                  <div className="ig-conv-body">
-                    <div className="ig-conv-top">
-                      <span className="ig-conv-name">{displayName(conv)}</span>
-                      <span className="ig-conv-time">{formatListTime(conv.lastMessageAt)}</span>
+              conversations.map((conv) => {
+                const sla = conv.awaitingReply ? formatWaitingSla(conv.waitingSince, nowMs) : null;
+                const slaClass = sla?.level === 'critical'
+                  ? ' is-sla-critical'
+                  : sla?.level === 'warning'
+                    ? ' is-sla-warning'
+                    : '';
+                return (
+                  <button
+                    key={conv.id}
+                    type="button"
+                    className={`ig-conv-row${conv.awaitingReply ? ' is-waiting' : ''}${slaClass}${conv.id === selectedId ? ' is-selected' : ''}`}
+                    onClick={() => setSelectedId(conv.id)}
+                  >
+                    <div className="ig-avatar">
+                      {conv.avatarUrl ? <img src={conv.avatarUrl} alt="" /> : initials(conv)}
                     </div>
-                    <div className="ig-conv-bottom">
-                      <span className="ig-conv-preview">{conv.lastMessagePreview || 'Без текста'}</span>
-                      {conv.unreadCount > 0 ? (
-                        <span className="ig-unread-badge">{conv.unreadCount}</span>
-                      ) : null}
+                    <div className="ig-conv-body">
+                      <div className="ig-conv-top">
+                        <span className="ig-conv-name">{displayName(conv)}</span>
+                        <span className="ig-conv-time">{formatListTime(conv.lastMessageAt)}</span>
+                      </div>
+                      <div className="ig-conv-bottom">
+                        <span className="ig-conv-preview">{conv.lastMessagePreview || 'Без текста'}</span>
+                        <span className="ig-conv-badges">
+                          {sla ? (
+                            <span
+                              className={`ig-sla-badge is-${sla.level}`}
+                              title="Время ожидания ответа клиента"
+                            >
+                              {sla.label}
+                            </span>
+                          ) : null}
+                          {conv.unreadCount > 0 ? (
+                            <span className="ig-unread-badge">{conv.unreadCount}</span>
+                          ) : null}
+                        </span>
+                      </div>
                     </div>
-                  </div>
-                </button>
-              ))
+                  </button>
+                );
+              })
             )}
           </div>
         </aside>
@@ -658,6 +687,14 @@ export const InstagramInboxPage: React.FC<InstagramInboxPageProps> = ({
                       >
                         {selected.canReplyWindow ? 'Окно ответа 24ч открыто' : 'Окно ответа 24ч истекло'}
                       </span>
+                      {selectedSla ? (
+                        <span
+                          className={`ig-sla-badge is-${selectedSla.level}`}
+                          title="Время ожидания ответа клиента"
+                        >
+                          {selectedSla.label}
+                        </span>
+                      ) : null}
                     </div>
                   </div>
                 </div>
@@ -714,6 +751,24 @@ export const InstagramInboxPage: React.FC<InstagramInboxPageProps> = ({
                   <div className="ig-composer__notice">
                     Сейчас настроен только просмотр. Вы можете сгенерировать и скопировать черновик AI, а чтобы отправлять ответы прямо из CRM — добавьте{' '}
                     <code>INSTAGRAM_ACCESS_TOKEN</code> в переменные окружения бэкенда.
+                  </div>
+                ) : null}
+                {aiDraftMeta?.warnings && aiDraftMeta.warnings.length > 0 ? (
+                  <div
+                    className={`ig-ai-warnings${aiDraftMeta.warnings.some((w) => w.severity === 'high') ? ' is-high' : ' is-medium'}`}
+                    role="alert"
+                  >
+                    <div className="ig-ai-warnings__title">
+                      <AppIcon name="warning" size="xs" />
+                      <span>Проверьте черновик AI перед отправкой ({aiDraftMeta.warnings.length})</span>
+                    </div>
+                    <ul className="ig-ai-warnings__list">
+                      {aiDraftMeta.warnings.map((w, i) => (
+                        <li key={`${w.code}-${i}`} className={`ig-ai-warnings__item is-${w.severity}`}>
+                          {w.message}
+                        </li>
+                      ))}
+                    </ul>
                   </div>
                 ) : null}
                 <div className="ig-composer__row">

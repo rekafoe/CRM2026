@@ -20,6 +20,7 @@ import {
   InstagramAiDraftResult,
 } from '../../services/instagram';
 import { InstagramHeaderControls, InstagramInboxPage } from './InstagramInboxPage';
+import { formatWaitingSla } from './chatSla';
 import './ChatsPage.css';
 
 const FILTERS: Array<{ id: ChatFilter; label: string }> = [
@@ -442,7 +443,8 @@ export const ChatsPage: React.FC = () => {
   const [newTitle, setNewTitle] = useState('');
   const [newBody, setNewBody] = useState('');
   const [aiDraftLoading, setAiDraftLoading] = useState(false);
-  const [aiDraftMeta, setAiDraftMeta] = useState<Pick<InstagramAiDraftResult, 'model' | 'toolCalls'> | null>(null);
+  const [aiDraftMeta, setAiDraftMeta] = useState<Pick<InstagramAiDraftResult, 'model' | 'toolCalls' | 'warnings'> | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [lastAiDraftText, setLastAiDraftText] = useState<string | null>(null);
   const [copiedDraft, setCopiedDraft] = useState(false);
   const [savingExample, setSavingExample] = useState(false);
@@ -474,6 +476,12 @@ export const ChatsPage: React.FC = () => {
   const isAdmin = me?.role === 'admin';
   const isCustomerMode = mode === 'site' || mode === 'telegram';
   const selected = conversations.find((item) => item.id === selectedId) || null;
+  const selectedSla = useMemo(
+    () => (selected && selected.channel !== 'staff' && selected.awaitingReply
+      ? formatWaitingSla(selected.waitingSince, nowMs)
+      : null),
+    [selected, nowMs],
+  );
   const pinnedNotes = useMemo(
     () => messages.filter((message) => message.direction === 'note'),
     [messages],
@@ -717,6 +725,11 @@ export const ChatsPage: React.FC = () => {
     if (!isAdmin || !isCustomerMode) return;
     void loadExamples('pending');
   }, [isAdmin, isCustomerMode, loadExamples]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     if (mode === 'instagram') return;
@@ -1048,7 +1061,7 @@ export const ChatsPage: React.FC = () => {
       setDraft(res.reply);
       setInserted(null);
       setLastAiDraftText(res.reply);
-      setAiDraftMeta({ model: res.model, toolCalls: res.toolCalls || [] });
+      setAiDraftMeta({ model: res.model, toolCalls: res.toolCalls || [], warnings: res.warnings || [] });
     } catch (err) {
       if (selectedIdRef.current !== targetConvId || aiDraftReqSeqRef.current !== reqSeq) return;
       setError(err instanceof Error ? err.message : 'Не удалось сгенерировать черновик AI');
@@ -1512,6 +1525,14 @@ export const ChatsPage: React.FC = () => {
             {!loading && conversations.map((chat) => {
               const label = assignment(chat);
               const open = chat.id === selectedId;
+              const sla = chat.channel !== 'staff' && chat.awaitingReply
+                ? formatWaitingSla(chat.waitingSince, nowMs)
+                : null;
+              const slaClass = sla?.level === 'critical'
+                ? ' is-sla-critical'
+                : sla?.level === 'warning'
+                  ? ' is-sla-warning'
+                  : '';
               const statusClass = chat.status === 'closed'
                 ? 'is-closed'
                 : !chat.assignedUserId && chat.channel !== 'staff'
@@ -1524,7 +1545,7 @@ export const ChatsPage: React.FC = () => {
               return (
                 <article
                   key={chat.id}
-                  className={`chats-row ${statusClass}${open ? ' is-on' : ''}`}
+                  className={`chats-row ${statusClass}${slaClass}${open ? ' is-on' : ''}`}
                 >
                   <button type="button" className="chats-who" onClick={() => choose(chat.id)}>
                     <ChatAvatar name={chat.customerName} avatarUrl={chat.customerAvatarUrl} />
@@ -1547,7 +1568,17 @@ export const ChatsPage: React.FC = () => {
                             <span className="chats-row-tag">{chat.orderRef}</span>
                           )}
                         </span>
-                        {chat.operatorUnread > 0 && <span className="chats-badge">{chat.operatorUnread}</span>}
+                        <span className="chats-foot-right">
+                          {sla && (
+                            <span
+                              className={`chats-sla-badge is-${sla.level}`}
+                              title="Время ожидания ответа клиента"
+                            >
+                              {sla.label}
+                            </span>
+                          )}
+                          {chat.operatorUnread > 0 && <span className="chats-badge">{chat.operatorUnread}</span>}
+                        </span>
                       </span>
                     </span>
                   </button>
@@ -1608,6 +1639,14 @@ export const ChatsPage: React.FC = () => {
                 <div className="chats-head-main">
                   <div className="chats-head-title-row">
                     <h2>{selected.customerName}</h2>
+                    {selectedSla && (
+                      <span
+                        className={`chats-sla-badge is-${selectedSla.level}`}
+                        title="Время ожидания ответа клиента"
+                      >
+                        {selectedSla.label}
+                      </span>
+                    )}
                     {selected.channel !== 'staff' && pinnedNotes.length > 0 && (
                       <button
                         type="button"
@@ -2009,6 +2048,24 @@ export const ChatsPage: React.FC = () => {
                         </button>
                       </div>
                     )}
+                    {isAdmin && selected.channel !== 'staff' && composerMode === 'reply' && aiDraftMeta?.warnings && aiDraftMeta.warnings.length > 0 ? (
+                      <div
+                        className={`chats-ai-warnings${aiDraftMeta.warnings.some((w) => w.severity === 'high') ? ' is-high' : ' is-medium'}`}
+                        role="alert"
+                      >
+                        <div className="chats-ai-warnings__title">
+                          <AppIcon name="warning" size="xs" />
+                          <span>Проверьте черновик AI перед отправкой ({aiDraftMeta.warnings.length})</span>
+                        </div>
+                        <ul className="chats-ai-warnings__list">
+                          {aiDraftMeta.warnings.map((w, i) => (
+                            <li key={`${w.code}-${i}`} className={`chats-ai-warnings__item is-${w.severity}`}>
+                              {w.message}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
                     <textarea
                       ref={textareaRef}
                       rows={1}
