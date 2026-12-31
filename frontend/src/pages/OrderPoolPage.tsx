@@ -46,6 +46,7 @@ import {
 } from '../components/order/orderStatusCode';
 import { OrderTotal } from '../components/order/OrderTotal';
 import { OrderBonusControl } from '../components/order/OrderBonusControl';
+import { OrderPromoCodeControl } from '../components/order/OrderPromoCodeControl';
 import { FilesModal } from '../components/FilesModal';
 import { PrepaymentModal } from '../components/PrepaymentModal';
 import { PrepaymentDetailsModal } from '../components/PrepaymentDetailsModal';
@@ -1619,6 +1620,18 @@ export const OrderPoolPage: React.FC<OrderPoolPageProps> = ({
                           void refreshSingleOrder(selectedOrder.id, selectedOrder.notes || '');
                         }}
                         onSuccess={(msg) => toast.success('Бонусы', msg)}
+                        onError={(msg) => toast.error('Ошибка', msg)}
+                      />
+                      <OrderPromoCodeControl
+                        orderId={selectedOrder.id}
+                        discountPercent={amounts.discountPercent}
+                        bonusSpent={amounts.bonusSpent}
+                        isCancelled={selectedOrder.is_cancelled === 1}
+                        isCompleted={isCompletedOrderStatusId(Number(selectedOrder.status))}
+                        onUpdated={() => {
+                          void refreshSingleOrder(selectedOrder.id, selectedOrder.notes || '');
+                        }}
+                        onSuccess={(msg) => toast.success('Промокод', msg)}
                         onError={(msg) => toast.error('Ошибка', msg)}
                       />
                       <OrderTotal

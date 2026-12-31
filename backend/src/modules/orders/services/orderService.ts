@@ -28,6 +28,7 @@ import { CustomerBonusService } from '../../customers/services/customerBonusServ
 import { ALLOWED_CUSTOMER_DISCOUNT_PERCENTS } from '../../customers/services/customerService'
 import { LegalDiscountOrderService } from '../../legal-discounts/legalDiscountOrderService'
 import { LegalDiscountRepository } from '../../legal-discounts/legalDiscountRepository'
+import { resolvePromoCodeDiscount } from '../../../constants/promoCodes'
 import { isPoolStatusId } from '../../../utils/orderStatusCatalog'
 import { logger } from '../../../utils/logger'
 import { MINIAPP_CHECKOUT_STATE_FINALIZED, type MiniappCheckoutState } from '../../../utils/miniappCheckoutState'
@@ -1940,6 +1941,90 @@ export class OrderService {
     return OrderService.orderForApi(
       attachAmountsToOrder({ ...(updated as any), items: withItems }) as Order
     ) as Order
+  }
+
+  static async applyOrderPromoCode(
+    id: number,
+    rawCode: string,
+    actor?: { id?: number; role?: string },
+  ): Promise<{ order: Order; promoCode: string; discountPercent: number }> {
+    const promo = resolvePromoCodeDiscount(rawCode)
+    if (!promo) {
+      const err = new Error('Промокод не найден')
+      ;(err as any).status = 400
+      throw err
+    }
+
+    const db = await getDb()
+    const hasLocked = await hasColumn('orders', 'discount_locked').catch(() => false)
+    const hasSource = await hasColumn('orders', 'discount_source').catch(() => false)
+    const hasBreakdown = await hasColumn('orders', 'discount_breakdown_json').catch(() => false)
+    const order = await db.get<{
+      id: number
+      discount_locked?: number | null
+      discount_source?: string | null
+    }>(
+      `SELECT id${hasLocked ? ', COALESCE(discount_locked, 0) as discount_locked' : ''}${hasSource ? ", COALESCE(discount_source, 'none') as discount_source" : ''} FROM orders WHERE id = ?`,
+      [id],
+    )
+    if (!order) {
+      throw new Error('Заказ не найден')
+    }
+    if (hasLocked && Number(order.discount_locked) === 1 && actor?.role !== 'admin') {
+      const lim = actor ? await LegalDiscountRepository.resolveEffectiveRoleLimit(db, actor) : null
+      if (!lim?.canUnlockOrderDiscount) {
+        throw new Error('Скидка заказа зафиксирована после выпуска документа или завершения. Снять замок может администратор.')
+      }
+    }
+    if (await hasColumn('orders', 'bonus_spent').catch(() => false)) {
+      const row = await db.get<{ bonus_spent?: number | null }>(
+        'SELECT bonus_spent FROM orders WHERE id = ?',
+        [id],
+      )
+      if (Number(row?.bonus_spent ?? 0) > 0) {
+        throw new Error('Нельзя применить промокод к заказу со списанными бонусами — сначала верните бонусы')
+      }
+    }
+
+    if (hasSource && order.discount_source === 'auto_legal') {
+      await LegalDiscountOrderService.restoreOrderBasePrices(id, { db })
+    }
+
+    const breakdownJson = JSON.stringify({
+      source: 'promo',
+      promoCode: promo.code,
+      discountPercent: promo.discountPercent,
+      appliedByUserId: actor?.id ?? null,
+    })
+
+    if (hasSource && hasBreakdown) {
+      await db.run(
+        "UPDATE orders SET discount_percent = ?, discount_source = 'promo', discount_breakdown_json = ?, updated_at = datetime('now') WHERE id = ?",
+        [promo.discountPercent, breakdownJson, id],
+      )
+    } else if (hasSource) {
+      await db.run(
+        "UPDATE orders SET discount_percent = ?, discount_source = 'promo', updated_at = datetime('now') WHERE id = ?",
+        [promo.discountPercent, id],
+      )
+    } else {
+      await db.run(
+        "UPDATE orders SET discount_percent = ?, updated_at = datetime('now') WHERE id = ?",
+        [promo.discountPercent, id],
+      )
+    }
+
+    const updated = await db.get<any>('SELECT * FROM orders WHERE id = ?', [id])
+    const withItems = await OrderRepository.getItemsByOrderId(id)
+    const apiOrder = OrderService.orderForApi(
+      attachAmountsToOrder({ ...(updated as any), items: withItems }) as Order,
+    ) as Order
+
+    return {
+      order: apiOrder,
+      promoCode: promo.code,
+      discountPercent: promo.discountPercent,
+    }
   }
 
   static async updateOrderStatus(id: number, status: number, userId?: number, cancelReason?: string) {
