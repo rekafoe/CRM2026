@@ -5,6 +5,7 @@ describe('resolvePromoCodeDiscount', () => {
     expect(resolvePromoCodeDiscount('  SORRY30 ')).toEqual({
       code: 'sorry30',
       discountPercent: 30,
+      maxUsesPerCustomer: 1,
     })
     expect(resolvePromoCodeDiscount('PrintMore2026')).toEqual({
       code: 'printmore2026',

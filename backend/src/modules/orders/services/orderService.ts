@@ -1959,12 +1959,25 @@ export class OrderService {
     const hasLocked = await hasColumn('orders', 'discount_locked').catch(() => false)
     const hasSource = await hasColumn('orders', 'discount_source').catch(() => false)
     const hasBreakdown = await hasColumn('orders', 'discount_breakdown_json').catch(() => false)
+    const hasCustomerId = await hasColumn('orders', 'customer_id').catch(() => false)
+    const hasCustomerPhone = await hasColumn('orders', 'customerPhone').catch(() => false)
+    const hasCustomerEmail = await hasColumn('orders', 'customerEmail').catch(() => false)
+    const hasIsCancelled = await hasColumn('orders', 'is_cancelled').catch(() => false)
     const order = await db.get<{
       id: number
       discount_locked?: number | null
       discount_source?: string | null
+      customer_id?: number | null
+      customerPhone?: string | null
+      customerEmail?: string | null
     }>(
-      `SELECT id${hasLocked ? ', COALESCE(discount_locked, 0) as discount_locked' : ''}${hasSource ? ", COALESCE(discount_source, 'none') as discount_source" : ''} FROM orders WHERE id = ?`,
+      `SELECT id` +
+        `${hasLocked ? ', COALESCE(discount_locked, 0) as discount_locked' : ''}` +
+        `${hasSource ? ", COALESCE(discount_source, 'none') as discount_source" : ''}` +
+        `${hasCustomerId ? ', customer_id' : ''}` +
+        `${hasCustomerPhone ? ', customerPhone' : ''}` +
+        `${hasCustomerEmail ? ', customerEmail' : ''}` +
+        ` FROM orders WHERE id = ?`,
       [id],
     )
     if (!order) {
@@ -1983,6 +1996,46 @@ export class OrderService {
       )
       if (Number(row?.bonus_spent ?? 0) > 0) {
         throw new Error('Нельзя применить промокод к заказу со списанными бонусами — сначала верните бонусы')
+      }
+    }
+
+    if (promo.maxUsesPerCustomer && hasSource && hasBreakdown) {
+      const clauses: string[] = []
+      const params: Array<string | number> = [id]
+      if (hasCustomerId && order.customer_id != null && Number(order.customer_id) > 0) {
+        clauses.push('customer_id = ?')
+        params.push(Number(order.customer_id))
+      }
+      const phoneDigits = String(order.customerPhone ?? '').replace(/\D/g, '')
+      if (hasCustomerPhone && phoneDigits.length >= 9) {
+        const tail = phoneDigits.slice(-9)
+        clauses.push(
+          "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(customerPhone, ''), '+', ''), ' ', ''), '-', ''), '(', ''), ')', '') LIKE ?",
+        )
+        params.push(`%${tail}`)
+      }
+      const emailNorm = String(order.customerEmail ?? '').trim().toLowerCase()
+      if (hasCustomerEmail && emailNorm) {
+        clauses.push('LOWER(TRIM(COALESCE(customerEmail, ""))) = ?')
+        params.push(emailNorm)
+      }
+      if (clauses.length > 0) {
+        params.push(`%"promoCode":"${promo.code}"%`)
+        const existingUse = await db.get<{ cnt?: number }>(
+          `SELECT COUNT(*) as cnt FROM orders WHERE id != ?` +
+            `${hasIsCancelled ? ' AND COALESCE(is_cancelled, 0) = 0' : ''}` +
+            ` AND (${clauses.join(' OR ')})` +
+            ` AND discount_source = 'promo'` +
+            ` AND discount_breakdown_json LIKE ?`,
+          params,
+        )
+        if (Number(existingUse?.cnt ?? 0) >= promo.maxUsesPerCustomer) {
+          const err = new Error(
+            `Промокод ${promo.code} уже использован этим клиентом (доступен ${promo.maxUsesPerCustomer} раз)`,
+          )
+          ;(err as any).status = 409
+          throw err
+        }
       }
     }
 
