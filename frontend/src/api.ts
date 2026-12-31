@@ -132,6 +132,12 @@ export const updateOrderCustomer = (id: number, customer_id: number | null) =>
 /** Скидка на заказ: 0, 5, 10, 15, 20, 25 (%) */
 export const updateOrderDiscount = (orderId: number, discount_percent: number) =>
   api.put<Order>(`/orders/${orderId}/discount`, { discount_percent });
+/** Применить промокод к существующему заказу (например printmore2026, sorry30) */
+export const applyOrderPromoCode = (orderId: number, code: string) =>
+  api.post<{ order: Order; promoCode: string; discountPercent: number }>(
+    `/orders/${orderId}/promo-code`,
+    { code },
+  );
 /** Канал оплаты: cash (касса), invoice (счёт), not_cashed, internal (внутренние работы) */
 export const updateOrderPaymentChannel = (orderId: number, payment_channel: 'cash' | 'invoice' | 'not_cashed' | 'internal') =>
   api.put<Order>(`/orders/${orderId}/payment-channel`, { payment_channel });

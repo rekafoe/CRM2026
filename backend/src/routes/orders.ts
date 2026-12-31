@@ -767,6 +767,7 @@ router.post('/with-auto-deduction', asyncHandler(OrderController.createOrderWith
 router.put('/:id/status', asyncHandler(OrderController.updateOrderStatus))
 router.put('/:id/customer', asyncHandler(OrderController.updateOrderCustomer))
 router.put('/:id/discount', asyncHandler(OrderController.updateOrderDiscount))
+router.post('/:id/promo-code', asyncHandler(OrderController.applyOrderPromoCode))
 router.post('/:id/recalculate-discount', asyncHandler(async (req, res) => {
   const id = Number(req.params.id)
   if (!Number.isInteger(id) || id <= 0) {

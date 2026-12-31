@@ -1156,6 +1156,39 @@ export class OrderController {
     }
   }
 
+  static async applyOrderPromoCode(req: Request, res: Response) {
+    try {
+      const id = Number(req.params.id)
+      const { code } = req.body as { code?: string }
+      const authUser = (req as any).user as { id?: number; role?: string } | undefined
+      if (!Number.isInteger(id) || id <= 0) {
+        res.status(400).json({ error: 'Неверный ID заказа' })
+        return
+      }
+      if (typeof code !== 'string' || !code.trim()) {
+        res.status(400).json({ error: 'Введите промокод' })
+        return
+      }
+      const result = await OrderService.applyOrderPromoCode(id, code, authUser)
+      res.json(result)
+    } catch (error: any) {
+      const msg = error?.message ?? ''
+      const status =
+        error?.status === 400
+          ? 400
+          : msg.includes('не найден') && !msg.includes('Промокод')
+            ? 404
+            : msg.includes('зафиксирована')
+              ? 409
+              : msg.includes('бонус') || msg.includes('Промокод')
+                ? 400
+                : 500
+      res.status(status).json({
+        error: status === 500 ? getSafeServerErrorMessage('Ошибка применения промокода', error) : msg,
+      })
+    }
+  }
+
   static async updateOrderPaymentChannel(req: Request, res: Response) {
     try {
       const id = Number(req.params.id)
