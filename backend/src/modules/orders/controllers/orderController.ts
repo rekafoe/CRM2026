@@ -1174,15 +1174,17 @@ export class OrderController {
     } catch (error: any) {
       const msg = error?.message ?? ''
       const status =
-        error?.status === 400
-          ? 400
-          : msg.includes('не найден') && !msg.includes('Промокод')
-            ? 404
-            : msg.includes('зафиксирована')
-              ? 409
-              : msg.includes('бонус') || msg.includes('Промокод')
-                ? 400
-                : 500
+        error?.status === 409
+          ? 409
+          : error?.status === 400
+            ? 400
+            : msg.includes('не найден') && !msg.includes('Промокод')
+              ? 404
+              : msg.includes('зафиксирована')
+                ? 409
+                : msg.includes('бонус') || msg.includes('Промокод')
+                  ? 400
+                  : 500
       res.status(status).json({
         error: status === 500 ? getSafeServerErrorMessage('Ошибка применения промокода', error) : msg,
       })
