@@ -746,10 +746,10 @@ export const getPnL = (params?: AnalyticsPeriodParams & {
   });
 
 export const getLocationProfitability = (params?: AnalyticsPeriodParams & { trend_months?: number }) =>
-  api.get<any>('/reports/analytics/location-profitability', { params });
+  api.get<any>('/reports/analytics/location-profitability', { params, timeout: 60000 });
 
 export const getCompanyFinancialSummary = (params?: AnalyticsPeriodParams & { months?: number }) =>
-  api.get<any>('/reports/analytics/company-summary', { params });
+  api.get<any>('/reports/analytics/company-summary', { params, timeout: 60000 });
 
 export const getAnalyticsOrdersList = (params?: AnalyticsQueryParams & { status?: string; reason_filter?: string; limit?: number; offset?: number }) =>
   api.get<{

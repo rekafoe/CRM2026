@@ -43,6 +43,7 @@ const initialState: AnalyticsState = {
 
 export const useAnalytics = () => {
   const [state, setState] = useState<AnalyticsState>(initialState);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const stateRef = useRef(state);
   useEffect(() => { stateRef.current = state; }, [state]);
 
@@ -65,6 +66,7 @@ export const useAnalytics = () => {
     const payroll = pnlOptions?.includePayroll ?? s.includePayroll;
     const cogs = pnlOptions?.includeCogs ?? s.includeCogs;
     setState(prev => ({ ...prev, isLoading: true }));
+    setLoadError(null);
     try {
       const data = await AnalyticsService.loadAnalyticsForTab(t, p, d, { includePayroll: payroll, includeCogs: cogs });
       setState(prev => ({
@@ -88,10 +90,15 @@ export const useAnalytics = () => {
         includePayroll: payroll,
         includeCogs: cogs,
       }));
-    } catch (error) {
+    } catch (error: any) {
       console.error('Error loading analytics:', error);
+      const status = error?.response?.status;
+      const serverMsg = error?.response?.data?.message || error?.response?.data?.error;
+      const msg = status === 404
+        ? 'Эндпоинт отчёта не найден на сервере (нужно обновить/перезапустить backend)'
+        : serverMsg || error?.message || 'Не удалось загрузить отчёт';
+      setLoadError(String(msg));
       setState(prev => ({ ...prev, isLoading: false }));
-      throw error;
     }
   }, []);
 
@@ -131,6 +138,7 @@ export const useAnalytics = () => {
 
   return {
     ...state,
+    loadError,
     periodParams,
     loadAnalytics,
     setActiveTab,

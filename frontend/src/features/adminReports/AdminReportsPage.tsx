@@ -63,6 +63,7 @@ export const AdminReportsPage: React.FC<AdminReportsPageProps> = ({ onBack }) =>
     companyReportData,
     pnlData,
     isLoading,
+    loadError,
     period,
     dateFrom,
     dateTo,
@@ -1462,7 +1463,19 @@ export const AdminReportsPage: React.FC<AdminReportsPageProps> = ({ onBack }) =>
               <CompanyFinancialReport data={companyReportData} />
             ) : (
               <div className="reports-empty">
-                {isLoading ? 'Формируем отчётность компании...' : 'Нет данных для отчётности'}
+                {isLoading ? 'Формируем отчётность компании...' : (
+                  <>
+                    <div>{loadError || 'Нет данных для отчётности'}</div>
+                    <button
+                      type="button"
+                      onClick={() => void refreshAnalytics()}
+                      className="reports-filter-reset"
+                      style={{ marginTop: 12 }}
+                    >
+                      Повторить загрузку
+                    </button>
+                  </>
+                )}
               </div>
             )
           )}

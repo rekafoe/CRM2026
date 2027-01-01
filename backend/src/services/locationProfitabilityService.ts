@@ -450,20 +450,55 @@ export async function queryOrderFlows(
     paid_amount: number
     payment_kind: 'cash' | 'online' | 'invoice'
   }>>(
-    `SELECT o.id,
-            substr(${createdExpr}, 1, 10) AS order_date,
-            substr(${createdExpr}, 1, 7) AS month,
-            ${sourceExpr} AS source,
-            ${originExpr} AS origin_department_id,
-            ${fulfillmentExpr} AS fulfillment_department_id,
-            ${orderTotalExpr} AS revenue,
-            ${paidExpr} AS paid_amount,
-            ${paymentKindExpr} AS payment_kind
-       FROM orders o
-       LEFT JOIN (${SQL_ITEMS_SUBTOTAL_BY_ORDER}) i_totals ON i_totals.orderId = o.id
-      WHERE substr(${createdExpr}, 1, 10) >= ?
-        AND substr(${createdExpr}, 1, 10) <= ?
-        AND ${extraFilters.join(' AND ')}`,
+    `WITH scoped_orders AS (
+       SELECT o.id,
+              substr(${createdExpr}, 1, 10) AS order_date,
+              substr(${createdExpr}, 1, 7) AS month,
+              ${sourceExpr} AS source,
+              ${originExpr} AS origin_department_id,
+              ${fulfillmentExpr} AS fulfillment_department_id,
+              o.status,
+              o.discount_percent,
+              ${hasBonus ? 'o.bonus_spent' : '0 AS bonus_spent'},
+              o.prepaymentAmount,
+              o.prepaymentStatus,
+              ${hasPaymentChannel ? 'o.payment_channel' : "'' AS payment_channel"},
+              ${hasPaymentMethod ? 'o.paymentMethod' : "'' AS paymentMethod"}
+         FROM orders o
+        WHERE substr(${createdExpr}, 1, 10) >= ?
+          AND substr(${createdExpr}, 1, 10) <= ?
+          AND ${extraFilters.join(' AND ')}
+     ),
+     i_totals AS (
+       SELECT orderId, SUM(price * quantity) AS totalAmount
+         FROM items
+        WHERE orderId IN (SELECT id FROM scoped_orders)
+        GROUP BY orderId
+     )
+     SELECT o.id,
+            o.order_date,
+            o.month,
+            o.source,
+            o.origin_department_id,
+            o.fulfillment_department_id,
+            MAX(0, COALESCE(i_totals.totalAmount, 0) * (1 - COALESCE(o.discount_percent, 0) / 100.0) - COALESCE(o.bonus_spent, 0)) AS revenue,
+            CASE
+              WHEN ${isCompletedSql} AND LOWER(TRIM(COALESCE(o.payment_channel, ''))) != 'not_cashed'
+                THEN MAX(0, COALESCE(i_totals.totalAmount, 0) * (1 - COALESCE(o.discount_percent, 0) / 100.0) - COALESCE(o.bonus_spent, 0))
+              WHEN ${isPaidPrepaySql}
+                THEN MIN(
+                  MAX(0, COALESCE(i_totals.totalAmount, 0) * (1 - COALESCE(o.discount_percent, 0) / 100.0) - COALESCE(o.bonus_spent, 0)),
+                  MAX(0, COALESCE(o.prepaymentAmount, 0))
+                )
+              ELSE 0
+            END AS paid_amount,
+            CASE
+              WHEN LOWER(TRIM(COALESCE(o.payment_channel, ''))) = 'invoice' OR LOWER(TRIM(COALESCE(o.prepaymentStatus, ''))) = 'bank' THEN 'invoice'
+              WHEN LOWER(TRIM(COALESCE(o.paymentMethod, ''))) IN ('online', 'telegram') THEN 'online'
+              ELSE 'cash'
+            END AS payment_kind
+       FROM scoped_orders o
+       LEFT JOIN i_totals ON i_totals.orderId = o.id`,
     [dateFrom, dateTo],
   )
 
@@ -526,14 +561,18 @@ export async function buildLocationProfitabilityReport(options: {
     deptMeta.set(Number(d.id), { name: d.name, code: d.code ?? null })
   }
 
-  // 1. Один общий диапазон для заказов и одна синхронизация расходов вместо повторных проходов
+  // 1. Синхронизируем расходы ТОЛЬКО за выбранный период (не за 6-12 мес. истории, чтобы не упираться в таймаут)
   const months = buildMonthList(dateTo, trendMonthsCount)
   const trendFrom = monthStartDate(months[0])
   const trendTo = monthEndDate(months[months.length - 1])
   const fullFrom = dateFrom < trendFrom ? dateFrom : trendFrom
   const fullTo = dateTo > trendTo ? dateTo : trendTo
 
-  await ensureExpensesSynced(fullFrom, fullTo)
+  try {
+    await ensureExpensesSynced(dateFrom, dateTo)
+  } catch {
+    // Не блокируем отчёт, если автосинк временно занят
+  }
 
   const [allOrders, periodExpenses, trendExpenses] = await Promise.all([
     queryOrderFlows(db, fullFrom, fullTo),

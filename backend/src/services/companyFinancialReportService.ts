@@ -283,11 +283,15 @@ export async function buildCompanyFinancialReport(options: {
   const annualFrom = `${monthList[0]}-01`
   const annualTo = monthEndDate(monthList[monthList.length - 1])
 
-  // Единый охватывающий диапазон: ОДНА синхронизация расходов и ОДИН запрос по заказам вместо 6!
+  // Единый охватывающий диапазон для чтения; синхронизируем расходы ТОЛЬКО за выбранный период (не 12 мес. подряд!)
   const fullFrom = [dateFrom, prev.dateFrom, annualFrom].sort()[0]
   const fullTo = [dateTo, prev.dateTo, annualTo].sort().slice(-1)[0]
 
-  await ensureExpensesSynced(fullFrom, fullTo)
+  try {
+    await ensureExpensesSynced(dateFrom, dateTo)
+  } catch {
+    // Не блокируем отчёт, если автосинк временно занят
+  }
 
   const hasDeptTable = Boolean(
     await db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='departments'"),
