@@ -280,6 +280,27 @@ export const AdminReportsPage: React.FC<AdminReportsPageProps> = ({ onBack }) =>
     loadAnalytics(activeTab, { period }, departmentId, { includePayroll, includeCogs });
   };
 
+  const shiftCalendarMonth = (delta: number) => {
+    let baseYear: number;
+    let baseMonthIndex: number;
+    if (dateFrom && /^\d{4}-\d{2}-\d{2}$/.test(dateFrom)) {
+      const [y, m] = dateFrom.split('-').map(Number);
+      baseYear = y;
+      baseMonthIndex = m - 1;
+    } else {
+      const now = new Date();
+      baseYear = now.getFullYear();
+      baseMonthIndex = now.getMonth();
+    }
+    const target = new Date(baseYear, baseMonthIndex + delta, 1);
+    const y = target.getFullYear();
+    const m = target.getMonth();
+    const lastDay = new Date(y, m + 1, 0).getDate();
+    const from = `${y}-${String(m + 1).padStart(2, '0')}-01`;
+    const to = `${y}-${String(m + 1).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`;
+    handleDateRangeChange(from, to);
+  };
+
   const handlePnLToggle = (next: { includePayroll?: boolean; includeCogs?: boolean }) => {
     const payroll = next.includePayroll ?? includePayroll;
     const cogs = next.includeCogs ?? includeCogs;
@@ -836,6 +857,101 @@ export const AdminReportsPage: React.FC<AdminReportsPageProps> = ({ onBack }) =>
         </div>
         </div>
 
+        {/* Filters — в самом верху страницы */}
+        <div className="reports-filters" style={{ marginTop: 12, marginBottom: 12 }}>
+          <div className="reports-filters__row">
+            <div className="reports-filter-group">
+              <label className="reports-filter-label">Период</label>
+              <select
+                value={period}
+                onChange={(e) => handlePeriodChange(Number(e.target.value))}
+                className="reports-filter-input"
+              >
+                <option value={7}>7 дней</option>
+                <option value={14}>14 дней</option>
+                <option value={30}>30 дней</option>
+                <option value={60}>60 дней</option>
+                <option value={90}>90 дней</option>
+              </select>
+            </div>
+            <div className="reports-filter-group">
+              <label className="reports-filter-label">Диапазон дат</label>
+              <div className="reports-filter-dates">
+                <button
+                  type="button"
+                  onClick={() => shiftCalendarMonth(-1)}
+                  className="reports-filter-reset"
+                  title="Переключить на 1 календарный месяц назад"
+                >
+                  ← Предыдущий месяц
+                </button>
+                <input
+                  type="date"
+                  value={dateFrom ?? ''}
+                  onChange={(e) => handleDateRangeChange(e.target.value, dateTo ?? '')}
+                  className="reports-filter-input"
+                />
+                <span className="reports-filter-sep">—</span>
+                <input
+                  type="date"
+                  value={dateTo ?? ''}
+                  onChange={(e) => handleDateRangeChange(dateFrom ?? '', e.target.value)}
+                  className="reports-filter-input"
+                />
+                <button
+                  type="button"
+                  onClick={() => shiftCalendarMonth(1)}
+                  className="reports-filter-reset"
+                  title="Переключить на 1 календарный месяц вперёд"
+                >
+                  →
+                </button>
+                {(dateFrom || dateTo) && (
+                  <button type="button" onClick={clearDateRange} className="reports-filter-reset">
+                    Сбросить
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="reports-filter-group">
+              <label className="reports-filter-label">Департамент / точка</label>
+              <select
+                value={departmentId ?? ''}
+                onChange={(e) => handleDepartmentChange(e.target.value === '' ? '' : Number(e.target.value))}
+                className="reports-filter-input"
+              >
+                <option value="">Все точки</option>
+                {departments.map(d => (
+                  <option key={d.id} value={d.id}>{d.name}</option>
+                ))}
+              </select>
+            </div>
+            {activeTab === 'pnl' && (
+              <div className="reports-filter-group">
+                <label className="reports-filter-label">P&L опции</label>
+                <div className="reports-auto-refresh">
+                  <label className="reports-auto-refresh__toggle">
+                    <input
+                      type="checkbox"
+                      checked={includePayroll}
+                      onChange={(e) => handlePnLToggle({ includePayroll: e.target.checked })}
+                    />
+                    ФОТ
+                  </label>
+                  <label className="reports-auto-refresh__toggle">
+                    <input
+                      type="checkbox"
+                      checked={includeCogs}
+                      onChange={(e) => handlePnLToggle({ includeCogs: e.target.checked })}
+                    />
+                    Себестоимость
+                  </label>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
         {/* Статистика */}
         <div className="reports-stats">
           <div
@@ -1288,85 +1404,6 @@ export const AdminReportsPage: React.FC<AdminReportsPageProps> = ({ onBack }) =>
               {settingsSaving ? 'Сохранение...' : 'Сохранить пороги и планы'}
             </button>
           </div>
-        </div>
-      </div>
-
-      {/* Filters */}
-      <div className="reports-filters">
-        <div className="reports-filters__row">
-          <div className="reports-filter-group">
-            <label className="reports-filter-label">Период</label>
-            <select
-              value={period}
-              onChange={(e) => handlePeriodChange(Number(e.target.value))}
-              className="reports-filter-input"
-            >
-              <option value={7}>7 дней</option>
-              <option value={14}>14 дней</option>
-              <option value={30}>30 дней</option>
-              <option value={60}>60 дней</option>
-              <option value={90}>90 дней</option>
-            </select>
-          </div>
-          <div className="reports-filter-group">
-            <label className="reports-filter-label">Диапазон дат</label>
-            <div className="reports-filter-dates">
-              <input
-                type="date"
-                value={dateFrom ?? ''}
-                onChange={(e) => handleDateRangeChange(e.target.value, dateTo ?? '')}
-                className="reports-filter-input"
-              />
-              <span className="reports-filter-sep">—</span>
-              <input
-                type="date"
-                value={dateTo ?? ''}
-                onChange={(e) => handleDateRangeChange(dateFrom ?? '', e.target.value)}
-                className="reports-filter-input"
-              />
-              {(dateFrom || dateTo) && (
-                <button type="button" onClick={clearDateRange} className="reports-filter-reset">
-                  Сбросить
-                </button>
-              )}
-            </div>
-          </div>
-          <div className="reports-filter-group">
-            <label className="reports-filter-label">Департамент / точка</label>
-            <select
-              value={departmentId ?? ''}
-              onChange={(e) => handleDepartmentChange(e.target.value === '' ? '' : Number(e.target.value))}
-              className="reports-filter-input"
-            >
-              <option value="">Все точки</option>
-              {departments.map(d => (
-                <option key={d.id} value={d.id}>{d.name}</option>
-              ))}
-            </select>
-          </div>
-          {activeTab === 'pnl' && (
-            <div className="reports-filter-group">
-              <label className="reports-filter-label">P&L опции</label>
-              <div className="reports-auto-refresh">
-                <label className="reports-auto-refresh__toggle">
-                  <input
-                    type="checkbox"
-                    checked={includePayroll}
-                    onChange={(e) => handlePnLToggle({ includePayroll: e.target.checked })}
-                  />
-                  ФОТ
-                </label>
-                <label className="reports-auto-refresh__toggle">
-                  <input
-                    type="checkbox"
-                    checked={includeCogs}
-                    onChange={(e) => handlePnLToggle({ includeCogs: e.target.checked })}
-                  />
-                  Себестоимость
-                </label>
-              </div>
-            </div>
-          )}
         </div>
       </div>
 
