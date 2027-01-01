@@ -6,9 +6,31 @@ interface CompanyFinancialReportProps {
   data: CompanyFinancialReportData;
 }
 
+const MONTH_NAMES_RU: Record<string, string> = {
+  '01': 'Январь',
+  '02': 'Февраль',
+  '03': 'Март',
+  '04': 'Апрель',
+  '05': 'Май',
+  '06': 'Июнь',
+  '07': 'Июль',
+  '08': 'Август',
+  '09': 'Сентябрь',
+  '10': 'Октябрь',
+  '11': 'Ноябрь',
+  '12': 'Декабрь',
+};
+
+function formatMonthLabel(ym: string): string {
+  const [y, m] = ym.split('-');
+  return MONTH_NAMES_RU[m] ? `${MONTH_NAMES_RU[m]} ${y}` : ym;
+}
+
 export const CompanyFinancialReport: React.FC<CompanyFinancialReportProps> = ({ data }) => {
   const [includeWarehouseMaterials, setIncludeWarehouseMaterials] = useState(false);
   const [extraCogsPct, setExtraCogsPct] = useState(0);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showFullYear, setShowFullYear] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
 
   const { summary, previous_period, locations_summary, monthly_statement, annual_totals } = data;
@@ -31,9 +53,7 @@ export const CompanyFinancialReport: React.FC<CompanyFinancialReportProps> = ({ 
     const variableCosts = summary.breakeven.variable_costs + warehouseCost + extraCogs;
     const variableRatio = rev > 0 ? Math.min(0.99, Math.max(0, variableCosts / rev)) : 0;
     const breakevenRevenue = fixedCosts > 0 && variableRatio < 0.99 ? fixedCosts / (1 - variableRatio) : fixedCosts === 0 ? 0 : null;
-    const safetyMargin = breakevenRevenue != null ? rev - breakevenRevenue : null;
 
-    // Пересчёт 12 мес. с учётом выбранных опций COGS
     let cumProfit = 0;
     const monthly = monthly_statement.map((m) => {
       const mWarehouse = includeWarehouseMaterials ? m.warehouse_materials : 0;
@@ -54,37 +74,67 @@ export const CompanyFinancialReport: React.FC<CompanyFinancialReportProps> = ({ 
 
     const annualTotalOut = monthly.reduce((s, m) => s + m.adjusted_expenses, 0);
     const annualProfit = Math.round((annual_totals.revenue - annualTotalOut) * 100) / 100;
-    const annualCash = Math.round((annual_totals.paid - annualTotalOut) * 100) / 100;
-    const annualMargin = annual_totals.revenue > 0 ? (annualProfit / annual_totals.revenue) * 100 : null;
     const profitableMonths = monthly.filter((m) => m.adjusted_profit > 0).length;
     const lossMonths = monthly.filter((m) => m.adjusted_profit < 0).length;
+
+    const materialsTotal = Math.round((summary.expenses.cogs + warehouseCost + extraCogs) * 100) / 100;
+    const expenseBars = [
+      { label: 'Зарплаты сотрудникам', amount: summary.expenses.payroll, color: '#3b82f6' },
+      { label: 'Аренда, коммуналка и прочее', amount: summary.expenses.opex, color: '#6366f1' },
+      { label: 'Налоги', amount: summary.expenses.tax, color: '#f59e0b' },
+      { label: 'Материалы и себестоимость', amount: materialsTotal, color: '#8b5cf6' },
+    ]
+      .filter((b) => b.amount > 0)
+      .sort((a, b) => b.amount - a.amount)
+      .map((b) => ({
+        ...b,
+        pct: totalOut > 0 ? (b.amount / totalOut) * 100 : 0,
+      }));
 
     return {
       warehouseCost,
       extraCogs,
+      materialsTotal,
       totalOut,
       netProfit,
       cashFlowNet,
       marginPct,
       verdict,
       breakevenRevenue,
-      safetyMargin,
       monthly,
       annualTotalOut,
       annualProfit,
-      annualCash,
-      annualMargin,
       profitableMonths,
       lossMonths,
+      expenseBars,
     };
   }, [summary, monthly_statement, annual_totals, includeWarehouseMaterials, extraCogsPct]);
 
-  const verdictStyle =
+  const verdictMeta =
     adjusted.verdict === 'profit'
-      ? { bg: 'rgba(16, 185, 129, 0.10)', border: 'rgba(16, 185, 129, 0.45)', color: '#047857', label: 'ФИРМА В ПЛЮСЕ' }
+      ? {
+          bg: 'rgba(16, 185, 129, 0.09)',
+          border: 'rgba(16, 185, 129, 0.4)',
+          color: '#047857',
+          title: 'Фирма работает в плюс',
+        }
       : adjusted.verdict === 'loss'
-        ? { bg: 'rgba(220, 53, 69, 0.10)', border: 'rgba(220, 53, 69, 0.45)', color: '#b91c1c', label: 'ФИРМА В МИНУСЕ' }
-        : { bg: 'rgba(245, 158, 11, 0.12)', border: 'rgba(245, 158, 11, 0.45)', color: '#b45309', label: 'ФИРМА НА ГРАНИ НУЛЯ' };
+        ? {
+            bg: 'rgba(220, 53, 69, 0.08)',
+            border: 'rgba(220, 53, 69, 0.4)',
+            color: '#b91c1c',
+            title: 'Фирма работает в минус',
+          }
+        : {
+            bg: 'rgba(245, 158, 11, 0.10)',
+            border: 'rgba(245, 158, 11, 0.4)',
+            color: '#b45309',
+            title: 'Фирма около нуля',
+          };
+
+  const visibleMonths = showFullYear
+    ? [...adjusted.monthly].reverse()
+    : [...adjusted.monthly].slice(-6).reverse();
 
   const handleExportReportXlsx = async () => {
     setIsExporting(true);
@@ -94,67 +144,40 @@ export const CompanyFinancialReport: React.FC<CompanyFinancialReportProps> = ({ 
 
       const summarySheet = [
         { Показатель: 'Период', Значение: `${data.period.date_from} — ${data.period.date_to}` },
-        { Показатель: 'Статус фирмы', Значение: verdictStyle.label },
-        { Показатель: 'Выручка (начислено)', Значение: summary.revenue },
-        { Показатель: 'Фактически оплачено (Cash In)', Значение: summary.cashflow.paid_total },
-        { Показатель: 'в т.ч. Касса (нал/терминал)', Значение: summary.cashflow.cash },
-        { Показатель: 'в т.ч. Онлайн-оплаты', Значение: summary.cashflow.online },
-        { Показатель: 'в т.ч. Безнал / счёт', Значение: summary.cashflow.invoice },
-        { Показатель: 'Дебиторка (долг клиентов)', Значение: summary.cashflow.debt },
-        { Показатель: 'Расходы всего (по таблице expenses)', Значение: summary.expenses.total },
-        { Показатель: 'в т.ч. ОПEX / аренда / прочее', Значение: summary.expenses.opex },
-        { Показатель: 'в т.ч. ФОТ (зарплаты)', Значение: summary.expenses.payroll },
+        { Показатель: 'Результат', Значение: verdictMeta.title },
+        { Показатель: 'Выручка (заказы за период)', Значение: summary.revenue },
+        { Показатель: 'Фактически оплачено клиентами', Значение: summary.cashflow.paid_total },
+        { Показатель: 'Недооплачено клиентами (долги)', Значение: summary.cashflow.debt },
+        { Показатель: 'Расходы всего', Значение: adjusted.totalOut },
+        { Показатель: 'в т.ч. Зарплаты', Значение: summary.expenses.payroll },
+        { Показатель: 'в т.ч. Аренда и прочее', Значение: summary.expenses.opex },
         { Показатель: 'в т.ч. Налоги', Значение: summary.expenses.tax },
-        { Показатель: 'в т.ч. Материалы (COGS в расходах)', Значение: summary.expenses.cogs },
-        { Показатель: 'Списания со склада (учтено в отчёте)', Значение: adjusted.warehouseCost },
-        { Показатель: `Доп. себестоимость (${extraCogsPct}%)`, Значение: adjusted.extraCogs },
-        { Показатель: 'Итого затраты', Значение: adjusted.totalOut },
-        { Показатель: 'Чистая прибыль (P&L)', Значение: adjusted.netProfit },
-        { Показатель: 'Рентабельность, %', Значение: adjusted.marginPct != null ? Number(adjusted.marginPct.toFixed(2)) : '-' },
-        { Показатель: 'Денежный поток (Cash Flow)', Значение: adjusted.cashFlowNet },
-        { Показатель: 'Точка безубыточности (выручка)', Значение: adjusted.breakevenRevenue != null ? Math.round(adjusted.breakevenRevenue) : '-' },
+        { Показатель: 'в т.ч. Материалы', Значение: adjusted.materialsTotal },
+        { Показатель: 'Прибыль / Убыток', Значение: adjusted.netProfit },
+        { Показатель: 'Рентабельность, %', Значение: adjusted.marginPct != null ? Number(adjusted.marginPct.toFixed(1)) : '-' },
       ];
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summarySheet), 'Сводка фирмы');
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summarySheet), 'Итоги фирмы');
 
       const monthlySheet = adjusted.monthly.map((m) => ({
-        Месяц: m.month,
+        Месяц: formatMonthLabel(m.month),
         Заказов: m.orders,
         Выручка: m.revenue,
-        Оплачено: m.paid,
         Расходы: m.adjusted_expenses,
-        'ОПEX': m.opex,
-        'ФОТ': m.payroll,
-        'Налоги': m.tax,
-        'Прибыль (P&L)': m.adjusted_profit,
-        'Cash Flow': m.adjusted_cash_flow,
-        'Маржа %': m.adjusted_margin_pct != null ? Number(m.adjusted_margin_pct.toFixed(1)) : '-',
-        'Накопленная прибыль': m.adjusted_cumulative,
+        'Прибыль / Убыток': m.adjusted_profit,
       }));
-      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(monthlySheet), 'По месяцам (12 мес)');
-
-      if (summary.expenses.by_category.length > 0) {
-        const expSheet = summary.expenses.by_category.map((c) => ({
-          Категория: c.category_name,
-          Тип: c.kind,
-          Сумма: c.amount,
-          'Доля %': c.share_pct,
-        }));
-        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(expSheet), 'Структура расходов');
-      }
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(monthlySheet), 'По месяцам');
 
       if (locations_summary.length > 0) {
         const locSheet = locations_summary.map((l) => ({
           Точка: l.name,
-          'Выручка (адрес)': l.revenue_sales_point,
-          'Выручка (исполнение)': l.revenue_fulfillment,
+          'Принесла (свой трафик + онлайн)': l.revenue_sales_point,
           Расходы: l.expenses,
-          'P&L адреса': l.result_sales_point,
-          'P&L площадки': l.result_fulfillment,
+          'Итог точки': l.result_sales_point,
         }));
-        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(locSheet), 'Вклад точек');
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(locSheet), 'По точкам');
       }
 
-      XLSX.writeFile(wb, `company-financial-report-${data.period.date_from}_${data.period.date_to}.xlsx`);
+      XLSX.writeFile(wb, `otchet-firmy-${data.period.date_from}_${data.period.date_to}.xlsx`);
     } finally {
       setIsExporting(false);
     }
@@ -162,13 +185,14 @@ export const CompanyFinancialReport: React.FC<CompanyFinancialReportProps> = ({ 
 
   return (
     <div className="reports-metrics" style={{ marginBottom: '20px' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 14 }}>
+      {/* Шапка отчёта */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 16 }}>
         <div>
-          <h4 className="reports-metrics-title" style={{ marginBottom: 2 }}>
-            Сводная финансовая отчётность компании
+          <h4 className="reports-metrics-title" style={{ marginBottom: 2, fontSize: 18 }}>
+            Итоги работы фирмы
           </h4>
           <div className="reports-user-info">
-            Период: <b>{data.period.date_from}</b> — <b>{data.period.date_to}</b> ({data.period.days} дн.) · сравнение с {previous_period.date_from} — {previous_period.date_to}
+            Период: <b>{data.period.date_from}</b> — <b>{data.period.date_to}</b>
           </div>
         </div>
         <button
@@ -177,383 +201,367 @@ export const CompanyFinancialReport: React.FC<CompanyFinancialReportProps> = ({ 
           onClick={handleExportReportXlsx}
           disabled={isExporting}
         >
-          {isExporting ? 'Формируем Excel...' : 'Скачать отчётность (XLSX)'}
+          {isExporting ? 'Готовим файл...' : 'Скачать в Excel'}
         </button>
       </div>
 
-      {/* Главный баннер: ФИРМА В ПЛЮСЕ или В МИНУСЕ */}
+      {/* БЛОК 1: ГЛАВНЫЙ ОТВЕТ В 1 ВЗГЛЯД — простая формула Выручка − Расходы = Итог */}
       <div
         style={{
-          padding: '16px 18px',
-          borderRadius: 12,
-          background: verdictStyle.bg,
-          border: `1.5px solid ${verdictStyle.border}`,
-          marginBottom: 16,
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: 16,
+          padding: '20px 22px',
+          borderRadius: 14,
+          background: verdictMeta.bg,
+          border: `1.5px solid ${verdictMeta.border}`,
+          marginBottom: 20,
         }}
       >
-        <div>
-          <div style={{ fontSize: 18, fontWeight: 800, color: verdictStyle.color, letterSpacing: '0.02em' }}>
-            {verdictStyle.label}
+        <div style={{ fontSize: 13, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em', color: verdictMeta.color }}>
+          {verdictMeta.title}
+        </div>
+
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+            gap: 16,
+            marginTop: 14,
+            alignItems: 'center',
+          }}
+        >
+          <div style={{ background: 'var(--bg-primary, #fff)', padding: '14px 16px', borderRadius: 10 }}>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary, #64748b)' }}>1. Заработали (выручка)</div>
+            <div style={{ fontSize: 24, fontWeight: 700, marginTop: 4 }}>
+              <MoneyAmount value={summary.revenue} decimals={0} />
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary, #64748b)', marginTop: 2 }}>
+              {summary.orders_count} заказов
+            </div>
           </div>
-          <div style={{ fontSize: 14, marginTop: 4 }}>
-            Чистая прибыль (P&L):{' '}
-            <strong style={{ color: verdictStyle.color }}>
+
+          <div style={{ background: 'var(--bg-primary, #fff)', padding: '14px 16px', borderRadius: 10 }}>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary, #64748b)' }}>2. Потратили (все расходы)</div>
+            <div style={{ fontSize: 24, fontWeight: 700, marginTop: 4, color: '#b91c1c' }}>
+              −<MoneyAmount value={adjusted.totalOut} decimals={0} />
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary, #64748b)', marginTop: 2 }}>
+              аренда, зарплаты, налоги{adjusted.materialsTotal > 0 ? ', материалы' : ''}
+            </div>
+          </div>
+
+          <div
+            style={{
+              background: 'var(--bg-primary, #fff)',
+              padding: '14px 16px',
+              borderRadius: 10,
+              border: `1.5px solid ${verdictMeta.border}`,
+            }}
+          >
+            <div style={{ fontSize: 12, color: 'var(--text-secondary, #64748b)' }}>3. Итог (прибыль / убыток)</div>
+            <div style={{ fontSize: 26, fontWeight: 800, marginTop: 4, color: verdictMeta.color }}>
               {adjusted.netProfit > 0 ? '+' : ''}
               <MoneyAmount value={adjusted.netProfit} decimals={0} />
-            </strong>
-            {adjusted.marginPct != null && (
-              <> (рентабельность <b>{adjusted.marginPct.toFixed(1)}%</b>)</>
-            )}
-            {' · '}
-            Реальный денежный поток (Cash Flow):{' '}
-            <strong style={{ color: adjusted.cashFlowNet >= 0 ? '#047857' : '#b91c1c' }}>
-              {adjusted.cashFlowNet > 0 ? '+' : ''}
-              <MoneyAmount value={adjusted.cashFlowNet} decimals={0} />
-            </strong>
-          </div>
-          <div className="reports-user-info" style={{ marginTop: 4 }}>
-            К прошлому периоду: выручка{' '}
-            <b>
-              {previous_period.revenue_delta_pct != null
-                ? `${previous_period.revenue_delta_pct >= 0 ? '+' : ''}${previous_period.revenue_delta_pct.toFixed(1)}%`
-                : '—'}
-            </b>
-            {' · '}расходы{' '}
-            <b>
-              {previous_period.expenses_delta_pct != null
-                ? `${previous_period.expenses_delta_pct >= 0 ? '+' : ''}${previous_period.expenses_delta_pct.toFixed(1)}%`
-                : '—'}
-            </b>
-            {' · '}прибыль{' '}
-            <b>
-              {previous_period.profit_delta_amount >= 0 ? '+' : ''}
-              <MoneyAmount value={previous_period.profit_delta_amount} decimals={0} />
-            </b>
-          </div>
-        </div>
-
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 14, alignItems: 'center' }}>
-          <label className="reports-auto-refresh__toggle" style={{ fontSize: 13 }}>
-            <input
-              type="checkbox"
-              checked={includeWarehouseMaterials}
-              onChange={(e) => setIncludeWarehouseMaterials(e.target.checked)}
-            />
-            Учесть списания со склада (
-            <MoneyAmount value={summary.warehouse_materials_cost} decimals={0} />)
-          </label>
-          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
-            Доп. COGS %:
-            <input
-              type="number"
-              min={0}
-              max={80}
-              step={5}
-              className="reports-filter-input"
-              style={{ width: 70 }}
-              value={extraCogsPct}
-              onChange={(e) => setExtraCogsPct(Math.max(0, Math.min(80, Number(e.target.value) || 0)))}
-            />
-          </label>
-        </div>
-      </div>
-
-      {/* Ключевые KPI компании */}
-      <div className="reports-metrics-grid">
-        <div className="reports-metric">
-          <div className="reports-metric-value">
-            <MoneyAmount value={summary.revenue} decimals={0} />
-          </div>
-          <div className="reports-metric-label">
-            Выручка ({summary.orders_count} зак., ср. чек {Math.round(summary.avg_check)})
-          </div>
-        </div>
-        <div className="reports-metric">
-          <div className="reports-metric-value">
-            <MoneyAmount value={summary.cashflow.paid_total} decimals={0} />
-          </div>
-          <div className="reports-metric-label">
-            Оплачено (собираемость {summary.cashflow.collection_rate_pct != null ? `${summary.cashflow.collection_rate_pct.toFixed(0)}%` : '—'})
-          </div>
-        </div>
-        <div className="reports-metric">
-          <div className="reports-metric-value">
-            <MoneyAmount value={adjusted.totalOut} decimals={0} />
-          </div>
-          <div className="reports-metric-label">
-            Все затраты компании
-          </div>
-        </div>
-        <div className="reports-metric">
-          <div className="reports-metric-value" style={{ color: summary.cashflow.debt > 0 ? '#b45309' : undefined }}>
-            <MoneyAmount value={summary.cashflow.debt} decimals={0} />
-          </div>
-          <div className="reports-metric-label">
-            Дебиторка (недооплачено клиентами)
-          </div>
-        </div>
-        <div className="reports-metric">
-          <div className="reports-metric-value">
-            {adjusted.breakevenRevenue != null ? <MoneyAmount value={adjusted.breakevenRevenue} decimals={0} /> : '—'}
-          </div>
-          <div className="reports-metric-label">
-            Точка безубыточности (мин. выручка)
-          </div>
-        </div>
-        <div className="reports-metric">
-          <div
-            className="reports-metric-value"
-            style={{ color: (adjusted.safetyMargin ?? 0) >= 0 ? 'var(--accent-primary)' : '#dc3545' }}
-          >
-            {adjusted.safetyMargin != null ? (
-              <>
-                {adjusted.safetyMargin > 0 ? '+' : ''}
-                <MoneyAmount value={adjusted.safetyMargin} decimals={0} />
-              </>
-            ) : '—'}
-          </div>
-          <div className="reports-metric-label">
-            {(adjusted.safetyMargin ?? 0) >= 0 ? 'Запас прочности выше нуля' : 'Не хватает выручки до нуля'}
-          </div>
-        </div>
-      </div>
-
-      {/* Готовый отчёт ОПиУ + Cash Flow за период */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 16, marginTop: 18 }}>
-        <div className="reports-drilldown-table-wrap">
-          <h5 className="reports-metrics-title" style={{ fontSize: 14, marginBottom: 8 }}>
-            Отчёт о прибылях и убытках (ОПиУ) + Cash Flow
-          </h5>
-          <table className="reports-drilldown-table">
-            <thead>
-              <tr>
-                <th>Статья</th>
-                <th style={{ textAlign: 'right' }}>Сумма</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td><strong>Выручка всего (начислено)</strong></td>
-                <td style={{ textAlign: 'right' }}><strong><MoneyAmount value={summary.revenue} decimals={0} /></strong></td>
-              </tr>
-              <tr>
-                <td style={{ paddingLeft: 20 }}>Офлайн (CRM)</td>
-                <td style={{ textAlign: 'right' }}><MoneyAmount value={summary.revenue_by_channel.crm} decimals={0} /></td>
-              </tr>
-              <tr>
-                <td style={{ paddingLeft: 20 }}>Сайт / Telegram / MiniApp</td>
-                <td style={{ textAlign: 'right' }}>
-                  <MoneyAmount
-                    value={
-                      summary.revenue_by_channel.website
-                      + summary.revenue_by_channel.telegram
-                      + summary.revenue_by_channel.mini_app
-                    }
-                    decimals={0}
-                  />
-                </td>
-              </tr>
-              <tr>
-                <td><strong>Поступления денег (Cash In)</strong></td>
-                <td style={{ textAlign: 'right' }}><strong><MoneyAmount value={summary.cashflow.paid_total} decimals={0} /></strong></td>
-              </tr>
-              <tr>
-                <td style={{ paddingLeft: 20 }}>Касса (нал / терминал) · Онлайн · Безнал</td>
-                <td style={{ textAlign: 'right', fontSize: 12 }}>
-                  <MoneyAmount value={summary.cashflow.cash} decimals={0} /> ·{' '}
-                  <MoneyAmount value={summary.cashflow.online} decimals={0} /> ·{' '}
-                  <MoneyAmount value={summary.cashflow.invoice} decimals={0} />
-                </td>
-              </tr>
-              <tr>
-                <td><strong>Расходы всего</strong></td>
-                <td style={{ textAlign: 'right', color: '#dc3545' }}><strong>−<MoneyAmount value={adjusted.totalOut} decimals={0} /></strong></td>
-              </tr>
-              <tr>
-                <td style={{ paddingLeft: 20 }}>ОПEX (аренда, коммуналка, прочее)</td>
-                <td style={{ textAlign: 'right' }}><MoneyAmount value={summary.expenses.opex} decimals={0} /></td>
-              </tr>
-              <tr>
-                <td style={{ paddingLeft: 20 }}>ФОТ (зарплаты)</td>
-                <td style={{ textAlign: 'right' }}><MoneyAmount value={summary.expenses.payroll} decimals={0} /></td>
-              </tr>
-              <tr>
-                <td style={{ paddingLeft: 20 }}>Налоги</td>
-                <td style={{ textAlign: 'right' }}><MoneyAmount value={summary.expenses.tax} decimals={0} /></td>
-              </tr>
-              <tr>
-                <td style={{ paddingLeft: 20 }}>Материалы / COGS (расходы + склад/доп.)</td>
-                <td style={{ textAlign: 'right' }}>
-                  <MoneyAmount value={summary.expenses.cogs + adjusted.warehouseCost + adjusted.extraCogs} decimals={0} />
-                </td>
-              </tr>
-              <tr style={{ background: 'var(--bg-secondary, #f8fafc)' }}>
-                <td><strong>Чистая прибыль (P&L)</strong></td>
-                <td style={{ textAlign: 'right', fontWeight: 700, color: adjusted.netProfit >= 0 ? 'var(--accent-primary)' : '#dc3545' }}>
-                  {adjusted.netProfit > 0 ? '+' : ''}
-                  <MoneyAmount value={adjusted.netProfit} decimals={0} />
-                </td>
-              </tr>
-              <tr style={{ background: 'var(--bg-secondary, #f8fafc)' }}>
-                <td><strong>Чистый денежный поток (Cash Flow)</strong></td>
-                <td style={{ textAlign: 'right', fontWeight: 700, color: adjusted.cashFlowNet >= 0 ? 'var(--accent-primary)' : '#dc3545' }}>
-                  {adjusted.cashFlowNet > 0 ? '+' : ''}
-                  <MoneyAmount value={adjusted.cashFlowNet} decimals={0} />
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        {/* Структура расходов и вклад точек */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          <div className="reports-drilldown-table-wrap">
-            <h5 className="reports-metrics-title" style={{ fontSize: 14, marginBottom: 8 }}>
-              Вклад точек в итог компании
-            </h5>
-            <table className="reports-drilldown-table">
-              <thead>
-                <tr>
-                  <th>Точка</th>
-                  <th>Выручка (адрес)</th>
-                  <th>Расходы</th>
-                  <th>P&L адреса</th>
-                  <th>P&L площадки</th>
-                </tr>
-              </thead>
-              <tbody>
-                {locations_summary.map((l) => (
-                  <tr key={l.department_id}>
-                    <td><strong>{l.name}</strong></td>
-                    <td><MoneyAmount value={l.revenue_sales_point} decimals={0} /></td>
-                    <td><MoneyAmount value={l.expenses} decimals={0} /></td>
-                    <td style={{ color: l.result_sales_point >= 0 ? 'var(--accent-primary)' : '#dc3545', fontWeight: 600 }}>
-                      <MoneyAmount value={l.result_sales_point} decimals={0} />
-                    </td>
-                    <td style={{ color: l.result_fulfillment >= 0 ? 'var(--accent-primary)' : '#dc3545' }}>
-                      <MoneyAmount value={l.result_fulfillment} decimals={0} />
-                    </td>
-                  </tr>
-                ))}
-                {summary.expenses.company_wide_total > 0 && (
-                  <tr>
-                    <td>Общефирменные расходы</td>
-                    <td>—</td>
-                    <td><MoneyAmount value={summary.expenses.company_wide_total} decimals={0} /></td>
-                    <td style={{ color: '#dc3545' }}>−<MoneyAmount value={summary.expenses.company_wide_total} decimals={0} /></td>
-                    <td style={{ color: '#dc3545' }}>−<MoneyAmount value={summary.expenses.company_wide_total} decimals={0} /></td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          {summary.expenses.by_category.length > 0 && (
-            <div className="reports-drilldown-table-wrap">
-              <h5 className="reports-metrics-title" style={{ fontSize: 14, marginBottom: 8 }}>
-                Топ статей расходов за период
-              </h5>
-              <table className="reports-drilldown-table">
-                <thead>
-                  <tr>
-                    <th>Категория</th>
-                    <th>Сумма</th>
-                    <th>Доля</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {summary.expenses.by_category.slice(0, 8).map((c, idx) => (
-                    <tr key={`${c.category_name}-${idx}`}>
-                      <td>{c.category_name}</td>
-                      <td><MoneyAmount value={c.amount} decimals={0} /></td>
-                      <td>{c.share_pct.toFixed(1)}%</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
             </div>
+            <div style={{ fontSize: 12, color: 'var(--text-secondary, #64748b)', marginTop: 2 }}>
+              {adjusted.marginPct != null ? `Рентабельность ${adjusted.marginPct.toFixed(1)}%` : 'Нет выручки за период'}
+            </div>
+          </div>
+        </div>
+
+        <div style={{ marginTop: 14, fontSize: 13, color: 'var(--text-primary, #1e293b)', display: 'flex', flexWrap: 'wrap', gap: 18 }}>
+          <span>
+            Фактически получено денег от клиентов: <b><MoneyAmount value={summary.cashflow.paid_total} decimals={0} /></b>
+          </span>
+          {summary.cashflow.debt > 0 && (
+            <span style={{ color: '#b45309' }}>
+              Клиенты ещё должны: <b><MoneyAmount value={summary.cashflow.debt} decimals={0} /></b>
+            </span>
+          )}
+          {adjusted.breakevenRevenue != null && adjusted.breakevenRevenue > 0 && (
+            <span>
+              Чтобы выходить в ноль, нужно выручки от <b><MoneyAmount value={adjusted.breakevenRevenue} decimals={0} /></b>
+            </span>
           )}
         </div>
       </div>
 
-      {/* Помесячная отчётность компании за 12 месяцев */}
-      <div style={{ marginTop: 20 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
-          <h5 className="reports-metrics-title" style={{ fontSize: 14, marginBottom: 0 }}>
-            Помесячная отчётность компании за {annual_totals.months_count} мес.
+      {/* БЛОК 2: ДВЕ ПРОСТЫЕ КАРТОЧКИ — "Куда ушли деньги" и "Какие точки в плюсе / минусе" */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 18, marginBottom: 20 }}>
+        {/* Куда ушли деньги */}
+        <div
+          style={{
+            padding: 16,
+            borderRadius: 12,
+            border: '1px solid var(--border-color, #e2e8f0)',
+            background: 'var(--bg-primary, #fff)',
+          }}
+        >
+          <h5 className="reports-metrics-title" style={{ fontSize: 15, marginBottom: 12 }}>
+            Куда ушли деньги
           </h5>
-          <div className="reports-user-info">
-            Прибыльных мес.: <b style={{ color: '#047857' }}>{adjusted.profitableMonths}</b> · Убыточных:{' '}
-            <b style={{ color: '#b91c1c' }}>{adjusted.lossMonths}</b> · Итог за год:{' '}
-            <b style={{ color: adjusted.annualProfit >= 0 ? '#047857' : '#b91c1c' }}>
-              {adjusted.annualProfit > 0 ? '+' : ''}
-              <MoneyAmount value={adjusted.annualProfit} decimals={0} />
-            </b>
+          {adjusted.expenseBars.length === 0 ? (
+            <div className="reports-user-info">За этот период расходы не заведены.</div>
+          ) : (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              {adjusted.expenseBars.map((bar) => (
+                <div key={bar.label}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, marginBottom: 4 }}>
+                    <span>{bar.label}</span>
+                    <span>
+                      <b><MoneyAmount value={bar.amount} decimals={0} /></b>{' '}
+                      <span className="reports-user-info">({bar.pct.toFixed(0)}%)</span>
+                    </span>
+                  </div>
+                  <div style={{ height: 8, borderRadius: 6, background: 'var(--bg-secondary, #f1f5f9)', overflow: 'hidden' }}>
+                    <div
+                      style={{
+                        width: `${Math.max(2, Math.min(100, bar.pct))}%`,
+                        height: '100%',
+                        background: bar.color,
+                        borderRadius: 6,
+                      }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          {summary.expenses.company_wide_total > 0 && (
+            <div className="reports-user-info" style={{ marginTop: 12, fontSize: 12 }}>
+              Из них общие расходы фирмы (без привязки к точке): <b><MoneyAmount value={summary.expenses.company_wide_total} decimals={0} /></b>
+            </div>
+          )}
+        </div>
+
+        {/* Какие точки в плюсе, какие в минусе */}
+        <div
+          style={{
+            padding: 16,
+            borderRadius: 12,
+            border: '1px solid var(--border-color, #e2e8f0)',
+            background: 'var(--bg-primary, #fff)',
+          }}
+        >
+          <h5 className="reports-metrics-title" style={{ fontSize: 15, marginBottom: 4 }}>
+            Результат по точкам
+          </h5>
+          <div className="reports-user-info" style={{ marginBottom: 10, fontSize: 12 }}>
+            Считаем только то, что приносит сама точка (свои клиенты + онлайн-выдача), без заказов, переданных с другой точки.
+          </div>
+          <div className="reports-drilldown-table-wrap">
+            <table className="reports-drilldown-table">
+              <thead>
+                <tr>
+                  <th>Точка</th>
+                  <th>Принесла</th>
+                  <th>Расходы</th>
+                  <th>Итог</th>
+                </tr>
+              </thead>
+              <tbody>
+                {locations_summary.map((l) => {
+                  const isPlus = l.result_sales_point >= 0;
+                  return (
+                    <tr key={l.department_id}>
+                      <td><strong>{l.name}</strong></td>
+                      <td><MoneyAmount value={l.revenue_sales_point} decimals={0} /></td>
+                      <td><MoneyAmount value={l.expenses} decimals={0} /></td>
+                      <td>
+                        <span
+                          style={{
+                            display: 'inline-block',
+                            padding: '2px 8px',
+                            borderRadius: 6,
+                            fontWeight: 700,
+                            fontSize: 13,
+                            color: isPlus ? '#047857' : '#b91c1c',
+                            background: isPlus ? 'rgba(16, 185, 129, 0.12)' : 'rgba(220, 53, 69, 0.10)',
+                          }}
+                        >
+                          {l.result_sales_point > 0 ? '+' : ''}
+                          <MoneyAmount value={l.result_sales_point} decimals={0} />
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         </div>
+      </div>
+
+      {/* БЛОК 3: КАК ДЕЛА ПО МЕСЯЦАМ (всего 4 понятных столбца) */}
+      <div
+        style={{
+          padding: 16,
+          borderRadius: 12,
+          border: '1px solid var(--border-color, #e2e8f0)',
+          background: 'var(--bg-primary, #fff)',
+          marginBottom: 16,
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, marginBottom: 10 }}>
+          <div>
+            <h5 className="reports-metrics-title" style={{ fontSize: 15, marginBottom: 2 }}>
+              Динамика по месяцам
+            </h5>
+            <div className="reports-user-info" style={{ fontSize: 12 }}>
+              За последние {annual_totals.months_count} мес.: в плюсе{' '}
+              <b style={{ color: '#047857' }}>{adjusted.profitableMonths} мес.</b>, в минусе{' '}
+              <b style={{ color: '#b91c1c' }}>{adjusted.lossMonths} мес.</b> · общий итог за год:{' '}
+              <b style={{ color: adjusted.annualProfit >= 0 ? '#047857' : '#b91c1c' }}>
+                {adjusted.annualProfit > 0 ? '+' : ''}
+                <MoneyAmount value={adjusted.annualProfit} decimals={0} />
+              </b>
+            </div>
+          </div>
+          {adjusted.monthly.length > 6 && (
+            <button
+              type="button"
+              className="reports-filter-reset"
+              onClick={() => setShowFullYear((v) => !v)}
+            >
+              {showFullYear ? 'Показать последние 6 мес.' : `Показать все ${adjusted.monthly.length} мес.`}
+            </button>
+          )}
+        </div>
+
         <div className="reports-drilldown-table-wrap">
           <table className="reports-drilldown-table">
             <thead>
               <tr>
                 <th>Месяц</th>
-                <th>Заказов</th>
-                <th>Выручка</th>
-                <th>Оплачено</th>
-                <th>Расходы</th>
-                <th>Прибыль (P&L)</th>
-                <th>Cash Flow</th>
-                <th>Маржа</th>
-                <th>Накопл. итог</th>
+                <th>Заработали</th>
+                <th>Потратили</th>
+                <th>Итог (+ / −)</th>
               </tr>
             </thead>
             <tbody>
-              {adjusted.monthly.map((m) => (
-                <tr key={m.month}>
-                  <td><strong>{m.month}</strong></td>
-                  <td>{m.orders}</td>
-                  <td><MoneyAmount value={m.revenue} decimals={0} /></td>
-                  <td><MoneyAmount value={m.paid} decimals={0} /></td>
-                  <td><MoneyAmount value={m.adjusted_expenses} decimals={0} /></td>
-                  <td style={{ color: m.adjusted_profit >= 0 ? 'var(--accent-primary)' : '#dc3545', fontWeight: 600 }}>
-                    {m.adjusted_profit > 0 ? '+' : ''}
-                    <MoneyAmount value={m.adjusted_profit} decimals={0} />
-                  </td>
-                  <td style={{ color: m.adjusted_cash_flow >= 0 ? 'var(--accent-primary)' : '#dc3545' }}>
-                    {m.adjusted_cash_flow > 0 ? '+' : ''}
-                    <MoneyAmount value={m.adjusted_cash_flow} decimals={0} />
-                  </td>
-                  <td>{m.adjusted_margin_pct != null ? `${m.adjusted_margin_pct.toFixed(1)}%` : '—'}</td>
-                  <td style={{ color: m.adjusted_cumulative >= 0 ? undefined : '#dc3545' }}>
-                    {m.adjusted_cumulative > 0 ? '+' : ''}
-                    <MoneyAmount value={m.adjusted_cumulative} decimals={0} />
-                  </td>
-                </tr>
-              ))}
-              <tr style={{ background: 'var(--bg-secondary, #f8fafc)', fontWeight: 700 }}>
-                <td>Итого за {annual_totals.months_count} мес.</td>
-                <td>{annual_totals.orders}</td>
-                <td><MoneyAmount value={annual_totals.revenue} decimals={0} /></td>
-                <td><MoneyAmount value={annual_totals.paid} decimals={0} /></td>
-                <td><MoneyAmount value={adjusted.annualTotalOut} decimals={0} /></td>
-                <td style={{ color: adjusted.annualProfit >= 0 ? 'var(--accent-primary)' : '#dc3545' }}>
-                  {adjusted.annualProfit > 0 ? '+' : ''}
-                  <MoneyAmount value={adjusted.annualProfit} decimals={0} />
-                </td>
-                <td style={{ color: adjusted.annualCash >= 0 ? 'var(--accent-primary)' : '#dc3545' }}>
-                  {adjusted.annualCash > 0 ? '+' : ''}
-                  <MoneyAmount value={adjusted.annualCash} decimals={0} />
-                </td>
-                <td>{adjusted.annualMargin != null ? `${adjusted.annualMargin.toFixed(1)}%` : '—'}</td>
-                <td>—</td>
-              </tr>
+              {visibleMonths.map((m) => {
+                const isPlus = m.adjusted_profit >= 0;
+                return (
+                  <tr key={m.month}>
+                    <td><strong>{formatMonthLabel(m.month)}</strong></td>
+                    <td><MoneyAmount value={m.revenue} decimals={0} /></td>
+                    <td><MoneyAmount value={m.adjusted_expenses} decimals={0} /></td>
+                    <td style={{ color: isPlus ? '#047857' : '#b91c1c', fontWeight: 700 }}>
+                      {m.adjusted_profit > 0 ? '+' : ''}
+                      <MoneyAmount value={m.adjusted_profit} decimals={0} />
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
+      </div>
+
+      {/* БЛОК 4 (СВЁРНУТЫЙ ПО УМОЛЧАНИЮ): ПОДРОБНЫЙ РАЗБОР И НАСТРОЙКИ */}
+      <div
+        style={{
+          borderRadius: 12,
+          border: '1px solid var(--border-color, #e2e8f0)',
+          background: 'var(--bg-secondary, #f8fafc)',
+          padding: '12px 16px',
+        }}
+      >
+        <button
+          type="button"
+          onClick={() => setShowAdvanced((v) => !v)}
+          style={{
+            background: 'none',
+            border: 'none',
+            padding: 0,
+            cursor: 'pointer',
+            fontWeight: 600,
+            fontSize: 14,
+            color: 'var(--text-primary, #0f172a)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+          }}
+        >
+          <span>{showAdvanced ? '▾' : '▸'}</span>
+          <span>Подробный разбор (статьи расходов, способы оплаты, сравнение с прошлым периодом, настройка себестоимости)</span>
+        </button>
+
+        {showAdvanced && (
+          <div style={{ marginTop: 14, display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, alignItems: 'center' }}>
+              <label className="reports-auto-refresh__toggle" style={{ fontSize: 13 }}>
+                <input
+                  type="checkbox"
+                  checked={includeWarehouseMaterials}
+                  onChange={(e) => setIncludeWarehouseMaterials(e.target.checked)}
+                />
+                Вычесть списания материалов со склада (
+                <MoneyAmount value={summary.warehouse_materials_cost} decimals={0} />)
+              </label>
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
+                Доп. себестоимость материалов (% от выручки):
+                <input
+                  type="number"
+                  min={0}
+                  max={80}
+                  step={5}
+                  className="reports-filter-input"
+                  style={{ width: 72 }}
+                  value={extraCogsPct}
+                  onChange={(e) => setExtraCogsPct(Math.max(0, Math.min(80, Number(e.target.value) || 0)))}
+                />
+              </label>
+            </div>
+
+            <div className="reports-user-info" style={{ fontSize: 13 }}>
+              <b>Сравнение с прошлым периодом ({previous_period.date_from} — {previous_period.date_to}):</b>{' '}
+              выручка{' '}
+              <b>
+                {previous_period.revenue_delta_pct != null
+                  ? `${previous_period.revenue_delta_pct >= 0 ? '+' : ''}${previous_period.revenue_delta_pct.toFixed(1)}%`
+                  : '—'}
+              </b>
+              , расходы{' '}
+              <b>
+                {previous_period.expenses_delta_pct != null
+                  ? `${previous_period.expenses_delta_pct >= 0 ? '+' : ''}${previous_period.expenses_delta_pct.toFixed(1)}%`
+                  : '—'}
+              </b>
+              , прибыль{' '}
+              <b>
+                {previous_period.profit_delta_amount >= 0 ? '+' : ''}
+                <MoneyAmount value={previous_period.profit_delta_amount} decimals={0} />
+              </b>
+              .
+              <br />
+              <b>Откуда пришли оплаты:</b> нал/терминал — <MoneyAmount value={summary.cashflow.cash} decimals={0} />, онлайн —{' '}
+              <MoneyAmount value={summary.cashflow.online} decimals={0} />, безнал/счёт —{' '}
+              <MoneyAmount value={summary.cashflow.invoice} decimals={0} />.
+            </div>
+
+            {summary.expenses.by_category.length > 0 && (
+              <div className="reports-drilldown-table-wrap">
+                <table className="reports-drilldown-table">
+                  <thead>
+                    <tr>
+                      <th>Статья расхода</th>
+                      <th>Сумма</th>
+                      <th>Доля</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {summary.expenses.by_category.map((c, idx) => (
+                      <tr key={`${c.category_name}-${idx}`}>
+                        <td>{c.category_name}</td>
+                        <td><MoneyAmount value={c.amount} decimals={0} /></td>
+                        <td>{c.share_pct.toFixed(1)}%</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
