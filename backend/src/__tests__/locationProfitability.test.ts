@@ -1,7 +1,10 @@
 import 'dotenv/config'
 import { initDB, getDb } from '../config/database'
 import { up as addOriginDepartmentMigration } from '../migrations/20270101120000_add_order_origin_department'
-import { buildLocationProfitabilityReport } from '../services/locationProfitabilityService'
+import {
+  buildLocationProfitabilityReport,
+  resetExpenseSyncCacheForTests,
+} from '../services/locationProfitabilityService'
 import { buildCompanyFinancialReport } from '../services/companyFinancialReportService'
 import { resetDepartmentColumnCacheForTests } from '../utils/orderFulfillmentScope'
 
@@ -73,6 +76,7 @@ describe('locationProfitabilityService & origin_department_id migration', () => 
   })
 
   afterEach(async () => {
+    resetExpenseSyncCacheForTests()
     const db = await getDb()
     await db.run(`DELETE FROM order_activity_events WHERE order_id IN (SELECT id FROM orders WHERE number LIKE 'TEST-LP-%')`)
     await db.run(`DELETE FROM items WHERE orderId IN (SELECT id FROM orders WHERE number LIKE 'TEST-LP-%')`)

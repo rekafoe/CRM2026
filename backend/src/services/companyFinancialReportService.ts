@@ -1,14 +1,9 @@
 import { getDb } from '../config/database'
 import { hasColumn } from '../utils/tableSchemaCache'
-import { SQL_ITEMS_SUBTOTAL_BY_ORDER } from '../utils/orderAmountsSql'
 import {
-  paidPrepaymentStatusSql,
-  revenueOrdersCondition,
-} from '../utils/orderFulfillmentScope'
-import { completedStatusSql } from '../utils/orderStatusCatalog'
-import {
-  buildLocationProfitabilityReport,
+  ensureExpensesSynced,
   loadDetailedExpensesByDepartment,
+  queryOrderFlows,
 } from './locationProfitabilityService'
 
 export interface CompanyMonthlyRow {
@@ -135,7 +130,6 @@ function computePreviousPeriod(dateFrom: string, dateTo: string): { dateFrom: st
   const toDt = new Date(`${dateTo}T00:00:00.000Z`)
   const days = Math.max(1, Math.round((toDt.getTime() - fromDt.getTime()) / 86400000) + 1)
 
-  // Если выбран ровно календарный месяц (1-е число -> последний день месяца), берём предыдущий календарный месяц
   const isFullCalendarMonth =
     fromDt.getUTCDate() === 1 &&
     new Date(Date.UTC(toDt.getUTCFullYear(), toDt.getUTCMonth() + 1, 0)).getUTCDate() === toDt.getUTCDate() &&
@@ -179,119 +173,40 @@ function monthEndDate(ym: string): string {
   return `${ym}-${String(lastDay).padStart(2, '0')}`
 }
 
-async function loadWarehouseMaterialCostByMonth(
+async function loadWarehouseMaterialCost(
   db: Awaited<ReturnType<typeof getDb>>,
-  dateFrom: string,
-  dateTo: string,
-): Promise<{ total: number; byMonth: Map<string, number> }> {
+  fullFrom: string,
+  fullTo: string,
+  periodFrom: string,
+  periodTo: string,
+): Promise<{ periodTotal: number; byMonth: Map<string, number> }> {
   const byMonth = new Map<string, number>()
-  let total = 0
+  let periodTotal = 0
   try {
     const exists = await db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='material_moves'")
-    if (!exists) return { total: 0, byMonth }
-    const rows = await db.all<Array<{ month: string; total_cost: number }>>(
-      `SELECT substr(created_at, 1, 7) AS month,
+    if (!exists) return { periodTotal: 0, byMonth }
+    const rows = await db.all<Array<{ d: string; total_cost: number }>>(
+      `SELECT substr(created_at, 1, 10) AS d,
               SUM(CASE WHEN delta < 0 THEN -delta * COALESCE(price, 0) ELSE 0 END) AS total_cost
          FROM material_moves
         WHERE substr(created_at, 1, 10) >= ?
           AND substr(created_at, 1, 10) <= ?
-        GROUP BY month`,
-      [dateFrom, dateTo],
+        GROUP BY d`,
+      [fullFrom, fullTo],
     )
     for (const r of rows) {
       const cost = roundMoney(Number(r.total_cost || 0))
-      if (r.month) byMonth.set(r.month, cost)
-      total = roundMoney(total + cost)
+      if (!r.d || cost === 0) continue
+      const m = r.d.slice(0, 7)
+      byMonth.set(m, roundMoney((byMonth.get(m) || 0) + cost))
+      if (r.d >= periodFrom && r.d <= periodTo) {
+        periodTotal = roundMoney(periodTotal + cost)
+      }
     }
   } catch {
     // Graceful fallback
   }
-  return { total, byMonth }
-}
-
-type OrderAggregateRow = {
-  month: string
-  orders: number
-  revenue: number
-  paid: number
-  cash_paid: number
-  online_paid: number
-  invoice_paid: number
-  crm_rev: number
-  website_rev: number
-  telegram_rev: number
-  mini_app_rev: number
-}
-
-async function queryCompanyOrdersAggregated(
-  db: Awaited<ReturnType<typeof getDb>>,
-  dateFrom: string,
-  dateTo: string,
-): Promise<OrderAggregateRow[]> {
-  const hasBonus = await hasColumn('orders', 'bonus_spent').catch(() => false)
-  const hasCancelled = await hasColumn('orders', 'is_cancelled').catch(() => false)
-  const hasInternal = await hasColumn('orders', 'is_internal').catch(() => false)
-  const hasSource = await hasColumn('orders', 'source').catch(() => false)
-  const hasPaymentChannel = await hasColumn('orders', 'payment_channel').catch(() => false)
-  const hasPaymentMethod = await hasColumn('orders', 'paymentMethod').catch(() => false)
-
-  const createdExpr = 'COALESCE(o.createdAt, o.created_at)'
-  const sourceExpr = hasSource ? "LOWER(TRIM(COALESCE(o.source, 'crm')))" : "'crm'"
-  const bonusExpr = hasBonus ? 'COALESCE(o.bonus_spent, 0)' : '0'
-  const orderTotalExpr = `MAX(0, COALESCE(i_totals.totalAmount, 0) * (1 - COALESCE(o.discount_percent, 0) / 100.0) - ${bonusExpr})`
-  const isCompletedSql = completedStatusSql('o.status')
-  const isPaidPrepaySql = paidPrepaymentStatusSql('o')
-  const paymentChannelExpr = hasPaymentChannel ? "LOWER(TRIM(COALESCE(o.payment_channel, '')))" : "''"
-  const paymentMethodExpr = hasPaymentMethod ? "LOWER(TRIM(COALESCE(o.paymentMethod, '')))" : "''"
-
-  const paidExpr = `CASE
-    WHEN ${isCompletedSql} AND ${paymentChannelExpr} != 'not_cashed' THEN ${orderTotalExpr}
-    WHEN ${isPaidPrepaySql} THEN MIN(${orderTotalExpr}, MAX(0, COALESCE(o.prepaymentAmount, 0)))
-    ELSE 0
-  END`
-
-  const isInvoiceSql = `(${paymentChannelExpr} = 'invoice' OR LOWER(TRIM(COALESCE(o.prepaymentStatus, ''))) = 'bank')`
-  const isOnlinePaySql = `(NOT ${isInvoiceSql} AND ${paymentMethodExpr} IN ('online', 'telegram'))`
-
-  const filters: string[] = [revenueOrdersCondition('o')]
-  if (hasCancelled) filters.push('COALESCE(o.is_cancelled, 0) = 0')
-  if (hasInternal) filters.push('COALESCE(o.is_internal, 0) = 0')
-
-  const rows = await db.all<OrderAggregateRow[]>(
-    `SELECT substr(${createdExpr}, 1, 7) AS month,
-            COUNT(*) AS orders,
-            SUM(${orderTotalExpr}) AS revenue,
-            SUM(${paidExpr}) AS paid,
-            SUM(CASE WHEN NOT ${isInvoiceSql} AND NOT ${isOnlinePaySql} THEN ${paidExpr} ELSE 0 END) AS cash_paid,
-            SUM(CASE WHEN ${isOnlinePaySql} THEN ${paidExpr} ELSE 0 END) AS online_paid,
-            SUM(CASE WHEN ${isInvoiceSql} THEN ${paidExpr} ELSE 0 END) AS invoice_paid,
-            SUM(CASE WHEN ${sourceExpr} NOT IN ('website', 'telegram', 'mini_app') THEN ${orderTotalExpr} ELSE 0 END) AS crm_rev,
-            SUM(CASE WHEN ${sourceExpr} = 'website' THEN ${orderTotalExpr} ELSE 0 END) AS website_rev,
-            SUM(CASE WHEN ${sourceExpr} = 'telegram' THEN ${orderTotalExpr} ELSE 0 END) AS telegram_rev,
-            SUM(CASE WHEN ${sourceExpr} = 'mini_app' THEN ${orderTotalExpr} ELSE 0 END) AS mini_app_rev
-       FROM orders o
-       LEFT JOIN (${SQL_ITEMS_SUBTOTAL_BY_ORDER}) i_totals ON i_totals.orderId = o.id
-      WHERE substr(${createdExpr}, 1, 10) >= ?
-        AND substr(${createdExpr}, 1, 10) <= ?
-        AND ${filters.join(' AND ')}
-      GROUP BY month
-      ORDER BY month ASC`,
-    [dateFrom, dateTo],
-  )
-
-  return rows.map((r) => ({
-    month: String(r.month || ''),
-    orders: Number(r.orders || 0),
-    revenue: roundMoney(r.revenue),
-    paid: roundMoney(r.paid),
-    cash_paid: roundMoney(r.cash_paid),
-    online_paid: roundMoney(r.online_paid),
-    invoice_paid: roundMoney(r.invoice_paid),
-    crm_rev: roundMoney(r.crm_rev),
-    website_rev: roundMoney(r.website_rev),
-    telegram_rev: roundMoney(r.telegram_rev),
-    mini_app_rev: roundMoney(r.mini_app_rev),
-  }))
+  return { periodTotal, byMonth }
 }
 
 async function loadMonthlyExpenseBuckets(
@@ -301,7 +216,6 @@ async function loadMonthlyExpenseBuckets(
 ): Promise<Map<string, { total: number; opex: number; payroll: number; tax: number; cogs: number }>> {
   const byMonth = new Map<string, { total: number; opex: number; payroll: number; tax: number; cogs: number }>()
   try {
-    // Синхронизацию уже вызвали в loadDetailedExpensesByDepartment, просто агрегируем по месяцам и типам
     const table = await db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='expenses'")
     if (!table) return byMonth
     const hasCatTable = Boolean(
@@ -369,59 +283,114 @@ export async function buildCompanyFinancialReport(options: {
   const annualFrom = `${monthList[0]}-01`
   const annualTo = monthEndDate(monthList[monthList.length - 1])
 
-  const [
-    periodOrders,
-    prevOrders,
-    periodExp,
-    prevExp,
-    periodMaterials,
-    locReport,
-    annualOrders,
-    annualMaterials,
-  ] = await Promise.all([
-    queryCompanyOrdersAggregated(db, dateFrom, dateTo),
-    queryCompanyOrdersAggregated(db, prev.dateFrom, prev.dateTo),
-    loadDetailedExpensesByDepartment(db, dateFrom, dateTo),
-    loadDetailedExpensesByDepartment(db, prev.dateFrom, prev.dateTo),
-    loadWarehouseMaterialCostByMonth(db, dateFrom, dateTo),
-    buildLocationProfitabilityReport({ dateFrom, dateTo, trendMonths: 1 }),
-    queryCompanyOrdersAggregated(db, annualFrom, annualTo),
-    loadWarehouseMaterialCostByMonth(db, annualFrom, annualTo),
-  ])
+  // Единый охватывающий диапазон: ОДНА синхронизация расходов и ОДИН запрос по заказам вместо 6!
+  const fullFrom = [dateFrom, prev.dateFrom, annualFrom].sort()[0]
+  const fullTo = [dateTo, prev.dateTo, annualTo].sort().slice(-1)[0]
 
-  // Убедимся, что расходы за весь 12-месячный диапазон синхронизированы, затем разложим по месяцам
-  await loadDetailedExpensesByDepartment(db, annualFrom, annualTo)
-  const annualExpByMonth = await loadMonthlyExpenseBuckets(db, annualFrom, annualTo)
+  await ensureExpensesSynced(fullFrom, fullTo)
 
-  // Агрегация текущего периода
-  const cur = periodOrders.reduce(
-    (acc, r) => ({
-      orders: acc.orders + r.orders,
-      revenue: roundMoney(acc.revenue + r.revenue),
-      paid: roundMoney(acc.paid + r.paid),
-      cash_paid: roundMoney(acc.cash_paid + r.cash_paid),
-      online_paid: roundMoney(acc.online_paid + r.online_paid),
-      invoice_paid: roundMoney(acc.invoice_paid + r.invoice_paid),
-      crm_rev: roundMoney(acc.crm_rev + r.crm_rev),
-      website_rev: roundMoney(acc.website_rev + r.website_rev),
-      telegram_rev: roundMoney(acc.telegram_rev + r.telegram_rev),
-      mini_app_rev: roundMoney(acc.mini_app_rev + r.mini_app_rev),
-    }),
-    {
-      orders: 0,
-      revenue: 0,
-      paid: 0,
-      cash_paid: 0,
-      online_paid: 0,
-      invoice_paid: 0,
-      crm_rev: 0,
-      website_rev: 0,
-      telegram_rev: 0,
-      mini_app_rev: 0,
-    },
+  const hasDeptTable = Boolean(
+    await db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='departments'"),
   )
 
-  // Объединяем все расходы периода (точки + общефирменные) и их категории
+  const [
+    allOrders,
+    periodExp,
+    prevExp,
+    annualExpByMonth,
+    materials,
+    departments,
+  ] = await Promise.all([
+    queryOrderFlows(db, fullFrom, fullTo),
+    loadDetailedExpensesByDepartment(db, dateFrom, dateTo, { skipSync: true }),
+    loadDetailedExpensesByDepartment(db, prev.dateFrom, prev.dateTo, { skipSync: true }),
+    loadMonthlyExpenseBuckets(db, annualFrom, annualTo),
+    loadWarehouseMaterialCost(db, fullFrom, fullTo, dateFrom, dateTo),
+    hasDeptTable
+      ? db.all<Array<{ id: number; name: string }>>(
+          `SELECT id, name FROM departments WHERE COALESCE(is_active, 1) = 1 ORDER BY sort_order ASC, name ASC`,
+        )
+      : Promise.resolve([]),
+  ])
+
+  // 1. В памяти за один проход раскладываем заказы на: текущий период, прошлый период, 12 месяцев и точки
+  const cur = {
+    orders: 0,
+    revenue: 0,
+    paid: 0,
+    cash_paid: 0,
+    online_paid: 0,
+    invoice_paid: 0,
+    crm_rev: 0,
+    website_rev: 0,
+    telegram_rev: 0,
+    mini_app_rev: 0,
+  }
+  let prevRev = 0
+  let prevPaid = 0
+
+  const monthOrdersAgg = new Map<string, { orders: number; revenue: number; paid: number }>()
+  const locSalesRev = new Map<number, number>()
+  const locFulfRev = new Map<number, number>()
+
+  for (const o of allOrders) {
+    // 12-месячный агрегат
+    if (o.order_date >= annualFrom && o.order_date <= annualTo) {
+      let mAgg = monthOrdersAgg.get(o.month)
+      if (!mAgg) {
+        mAgg = { orders: 0, revenue: 0, paid: 0 }
+        monthOrdersAgg.set(o.month, mAgg)
+      }
+      mAgg.orders += 1
+      mAgg.revenue = roundMoney(mAgg.revenue + o.revenue)
+      mAgg.paid = roundMoney(mAgg.paid + o.paid_amount)
+    }
+
+    // Предыдущий период
+    if (o.order_date >= prev.dateFrom && o.order_date <= prev.dateTo) {
+      prevRev = roundMoney(prevRev + o.revenue)
+      prevPaid = roundMoney(prevPaid + o.paid_amount)
+    }
+
+    // Текущий период
+    if (o.order_date >= dateFrom && o.order_date <= dateTo) {
+      cur.orders += 1
+      cur.revenue = roundMoney(cur.revenue + o.revenue)
+      cur.paid = roundMoney(cur.paid + o.paid_amount)
+      if (o.payment_kind === 'invoice') cur.invoice_paid = roundMoney(cur.invoice_paid + o.paid_amount)
+      else if (o.payment_kind === 'online') cur.online_paid = roundMoney(cur.online_paid + o.paid_amount)
+      else cur.cash_paid = roundMoney(cur.cash_paid + o.paid_amount)
+
+      const isOnline = o.source === 'website' || o.source === 'telegram' || o.source === 'mini_app'
+      if (o.source === 'website') cur.website_rev = roundMoney(cur.website_rev + o.revenue)
+      else if (o.source === 'telegram') cur.telegram_rev = roundMoney(cur.telegram_rev + o.revenue)
+      else if (o.source === 'mini_app') cur.mini_app_rev = roundMoney(cur.mini_app_rev + o.revenue)
+      else cur.crm_rev = roundMoney(cur.crm_rev + o.revenue)
+
+      // Вклад точек (sales_point = X1 + X2 + Z, fulfillment = X1 + Y + Z)
+      if (o.fulfillment_department_id != null) {
+        locFulfRev.set(
+          o.fulfillment_department_id,
+          roundMoney((locFulfRev.get(o.fulfillment_department_id) || 0) + o.revenue),
+        )
+      }
+      if (isOnline) {
+        if (o.fulfillment_department_id != null) {
+          locSalesRev.set(
+            o.fulfillment_department_id,
+            roundMoney((locSalesRev.get(o.fulfillment_department_id) || 0) + o.revenue),
+          )
+        }
+      } else {
+        const salesDept = o.origin_department_id ?? o.fulfillment_department_id
+        if (salesDept != null) {
+          locSalesRev.set(salesDept, roundMoney((locSalesRev.get(salesDept) || 0) + o.revenue))
+        }
+      }
+    }
+  }
+
+  // 2. Расходы периода
   let deptExpTotal = 0
   let opexTotal = periodExp.companyWide.opex
   let payrollTotal = periodExp.companyWide.payroll
@@ -468,7 +437,7 @@ export async function buildCompanyFinancialReport(options: {
     verdict = 'loss'
   }
 
-  // Точка безубыточности
+  // 3. Точка безубыточности
   const fixedCosts = roundMoney(opexTotal + payrollTotal)
   const variableCosts = roundMoney(cogsTotal + taxTotal)
   const variableRatio = cur.revenue > 0 ? Math.min(0.99, Math.max(0, variableCosts / cur.revenue)) : 0
@@ -483,22 +452,39 @@ export async function buildCompanyFinancialReport(options: {
       ? roundMoney(((cur.revenue - breakevenRevenue) / cur.revenue) * 100)
       : null
 
-  // Предыдущий период
-  const prevRev = roundMoney(prevOrders.reduce((s, r) => s + r.revenue, 0))
-  const prevPaid = roundMoney(prevOrders.reduce((s, r) => s + r.paid, 0))
+  // 4. Предыдущий период
   let prevExpTotal = prevExp.companyWide.total
   for (const dExp of prevExp.byDepartment.values()) {
     prevExpTotal = roundMoney(prevExpTotal + dExp.total)
   }
   const prevProfit = roundMoney(prevRev - prevExpTotal)
 
-  // 12-месячный отчёт
-  const annualOrdersByMonth = new Map<string, OrderAggregateRow>()
-  for (const r of annualOrders) annualOrdersByMonth.set(r.month, r)
+  // 5. Вклад точек
+  const deptIds = new Set<number>(departments.map((d) => Number(d.id)))
+  for (const id of locSalesRev.keys()) deptIds.add(id)
+  for (const id of locFulfRev.keys()) deptIds.add(id)
+  for (const id of periodExp.byDepartment.keys()) deptIds.add(id)
+  const deptNameMap = new Map<number, string>(departments.map((d) => [Number(d.id), d.name]))
 
+  const locations_summary = Array.from(deptIds).map((deptId) => {
+    const revSales = locSalesRev.get(deptId) || 0
+    const revFulf = locFulfRev.get(deptId) || 0
+    const exp = periodExp.byDepartment.get(deptId)?.total || 0
+    return {
+      department_id: deptId,
+      name: deptNameMap.get(deptId) || `Точка #${deptId}`,
+      revenue_sales_point: revSales,
+      revenue_fulfillment: revFulf,
+      expenses: exp,
+      result_sales_point: roundMoney(revSales - exp),
+      result_fulfillment: roundMoney(revFulf - exp),
+    }
+  })
+
+  // 6. 12-месячный отчёт
   let cumulativeProfit = 0
   const monthly_statement: CompanyMonthlyRow[] = monthList.map((m) => {
-    const o = annualOrdersByMonth.get(m)
+    const o = monthOrdersAgg.get(m)
     const e = annualExpByMonth.get(m) ?? { total: 0, opex: 0, payroll: 0, tax: 0, cogs: 0 }
     const rev = o?.revenue ?? 0
     const paid = o?.paid ?? 0
@@ -517,7 +503,7 @@ export async function buildCompanyFinancialReport(options: {
       payroll: e.payroll,
       tax: e.tax,
       cogs: e.cogs,
-      warehouse_materials: annualMaterials.byMonth.get(m) ?? 0,
+      warehouse_materials: materials.byMonth.get(m) ?? 0,
       net_profit: mProfit,
       cash_flow_net: mCashNet,
       margin_pct: rev > 0 ? roundMoney((mProfit / rev) * 100) : null,
@@ -593,7 +579,7 @@ export async function buildCompanyFinancialReport(options: {
         cogs: cogsTotal,
         by_category: byCategory,
       },
-      warehouse_materials_cost: periodMaterials.total,
+      warehouse_materials_cost: materials.periodTotal,
       net_profit: netProfit,
       net_margin_pct: netMarginPct,
       cash_flow_net: cashFlowNet,
@@ -617,15 +603,7 @@ export async function buildCompanyFinancialReport(options: {
       expenses_delta_pct: prevExpTotal > 0 ? roundMoney(((expensesTotal - prevExpTotal) / prevExpTotal) * 100) : null,
       profit_delta_amount: roundMoney(netProfit - prevProfit),
     },
-    locations_summary: locReport.locations.map((l) => ({
-      department_id: l.department_id,
-      name: l.name,
-      revenue_sales_point: l.local_plus_online.revenue,
-      revenue_fulfillment: l.fulfillment_total.revenue,
-      expenses: l.expenses.total,
-      result_sales_point: l.pnl.as_sales_point,
-      result_fulfillment: l.pnl.as_production,
-    })),
+    locations_summary,
     monthly_statement,
     annual_totals: {
       months_count: monthly_statement.length,

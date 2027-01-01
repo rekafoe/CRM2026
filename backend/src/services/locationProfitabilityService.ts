@@ -197,10 +197,56 @@ function classifyExpenseRow(row: { notes?: string | null; category_name?: string
   return 'opex'
 }
 
+const EXPENSE_SYNC_TTL_MS = 30_000
+const expenseSyncCache = new Map<string, { syncedAt: number; promise?: Promise<void> }>()
+
+/**
+ * Дедуплицирует и кэширует на 30 сек синхронизацию ФОТ, налога с оборота и повторяющихся расходов,
+ * чтобы переключение вкладок и составные отчёты не гоняли тяжёлые sync-транзакции по 5 раз подряд.
+ */
+export async function ensureExpensesSynced(dateFrom: string, dateTo: string): Promise<void> {
+  const key = `${dateFrom}..${dateTo}`
+  const now = Date.now()
+  // Если уже есть свежий sync, полностью покрывающий [dateFrom, dateTo], пропускаем
+  for (const [cachedKey, entry] of expenseSyncCache.entries()) {
+    if (now - entry.syncedAt > EXPENSE_SYNC_TTL_MS && !entry.promise) {
+      expenseSyncCache.delete(cachedKey)
+      continue
+    }
+    const [cFrom, cTo] = cachedKey.split('..')
+    if (cFrom <= dateFrom && cTo >= dateTo) {
+      if (entry.promise) {
+        await entry.promise
+      }
+      return
+    }
+  }
+
+  const run = (async () => {
+    await syncPayrollExpenses(dateFrom, dateTo)
+    await syncTurnoverTaxExpenses(dateFrom, dateTo)
+    await syncRecurringExpenses()
+  })()
+
+  expenseSyncCache.set(key, { syncedAt: now, promise: run })
+  try {
+    await run
+    expenseSyncCache.set(key, { syncedAt: Date.now() })
+  } catch (err) {
+    expenseSyncCache.delete(key)
+    throw err
+  }
+}
+
+export function resetExpenseSyncCacheForTests(): void {
+  expenseSyncCache.clear()
+}
+
 export async function loadDetailedExpensesByDepartment(
   db: Awaited<ReturnType<typeof getDb>>,
   dateFrom: string,
   dateTo: string,
+  options?: { skipSync?: boolean },
 ): Promise<{
   byDepartment: Map<number, DepartmentExpensesBreakdown>
   companyWide: DepartmentExpensesBreakdown
@@ -211,9 +257,9 @@ export async function loadDetailedExpensesByDepartment(
   const byMonthAndDepartment = new Map<string, Map<number | null, number>>()
 
   try {
-    await syncPayrollExpenses(dateFrom, dateTo)
-    await syncTurnoverTaxExpenses(dateFrom, dateTo)
-    await syncRecurringExpenses()
+    if (!options?.skipSync) {
+      await ensureExpensesSynced(dateFrom, dateTo)
+    }
 
     const table = await db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='expenses'")
     if (!table) return { byDepartment, companyWide, byMonthAndDepartment }
@@ -321,6 +367,7 @@ export async function loadDetailedExpensesByDepartment(
 
 type RawOrderRow = {
   id: number
+  order_date: string
   month: string
   source: string | null
   origin_department_id: number | null
@@ -330,7 +377,7 @@ type RawOrderRow = {
   payment_kind: 'cash' | 'online' | 'invoice'
 }
 
-async function queryOrderFlows(
+export async function queryOrderFlows(
   db: Awaited<ReturnType<typeof getDb>>,
   dateFrom: string,
   dateTo: string,
@@ -394,6 +441,7 @@ async function queryOrderFlows(
 
   const rows = await db.all<Array<{
     id: number
+    order_date: string
     month: string
     source: string | null
     origin_department_id: number | null
@@ -403,6 +451,7 @@ async function queryOrderFlows(
     payment_kind: 'cash' | 'online' | 'invoice'
   }>>(
     `SELECT o.id,
+            substr(${createdExpr}, 1, 10) AS order_date,
             substr(${createdExpr}, 1, 7) AS month,
             ${sourceExpr} AS source,
             ${originExpr} AS origin_department_id,
@@ -420,6 +469,7 @@ async function queryOrderFlows(
 
   return rows.map((r) => ({
     id: Number(r.id),
+    order_date: String(r.order_date || ''),
     month: String(r.month || ''),
     source: r.source ? String(r.source) : 'crm',
     origin_department_id: r.origin_department_id == null ? null : Number(r.origin_department_id),
@@ -476,11 +526,23 @@ export async function buildLocationProfitabilityReport(options: {
     deptMeta.set(Number(d.id), { name: d.name, code: d.code ?? null })
   }
 
-  // 1. Заказы и расходы за выбранный период
-  const [periodOrders, periodExpenses] = await Promise.all([
-    queryOrderFlows(db, dateFrom, dateTo),
-    loadDetailedExpensesByDepartment(db, dateFrom, dateTo),
+  // 1. Один общий диапазон для заказов и одна синхронизация расходов вместо повторных проходов
+  const months = buildMonthList(dateTo, trendMonthsCount)
+  const trendFrom = monthStartDate(months[0])
+  const trendTo = monthEndDate(months[months.length - 1])
+  const fullFrom = dateFrom < trendFrom ? dateFrom : trendFrom
+  const fullTo = dateTo > trendTo ? dateTo : trendTo
+
+  await ensureExpensesSynced(fullFrom, fullTo)
+
+  const [allOrders, periodExpenses, trendExpenses] = await Promise.all([
+    queryOrderFlows(db, fullFrom, fullTo),
+    loadDetailedExpensesByDepartment(db, dateFrom, dateTo, { skipSync: true }),
+    loadDetailedExpensesByDepartment(db, trendFrom, trendTo, { skipSync: true }),
   ])
+
+  const periodOrders = allOrders.filter((o) => o.order_date >= dateFrom && o.order_date <= dateTo)
+  const trendOrders = allOrders.filter((o) => o.order_date >= trendFrom && o.order_date <= trendTo)
 
   // Убедимся, что все встречающиеся department_id (даже неактивные) попали в список
   const ensureDept = (deptId: number | null) => {
@@ -659,14 +721,7 @@ export async function buildLocationProfitabilityReport(options: {
     }
   }
 
-  // 2. Помесячный тренд (последние N месяцев до dateTo)
-  const months = buildMonthList(dateTo, trendMonthsCount)
-  const trendFrom = monthStartDate(months[0])
-  const trendTo = monthEndDate(months[months.length - 1])
-  const [trendOrders, trendExpenses] = await Promise.all([
-    queryOrderFlows(db, trendFrom, trendTo),
-    loadDetailedExpensesByDepartment(db, trendFrom, trendTo),
-  ])
+  // 2. Помесячный тренд (последние N месяцев до dateTo — используем уже загруженные trendOrders и trendExpenses)
 
   type MonthBucket = {
     own_local: number
