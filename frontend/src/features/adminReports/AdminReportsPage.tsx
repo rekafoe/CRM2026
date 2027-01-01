@@ -58,6 +58,7 @@ export const AdminReportsPage: React.FC<AdminReportsPageProps> = ({ onBack }) =>
     materialsData,
     timeData,
     locationRevenueData,
+    locationProfitabilityData,
     pnlData,
     isLoading,
     period,
@@ -695,6 +696,43 @@ export const AdminReportsPage: React.FC<AdminReportsPageProps> = ({ onBack }) =>
           'Средний чек': r.avg_order_value,
         })),
       });
+    }
+
+    if ((activeTab === 'locations' || activeTab === 'pnl') && locationProfitabilityData?.locations?.length) {
+      sheets.push({
+        name: 'Потоки по точкам',
+        rows: locationProfitabilityData.locations.map((r) => ({
+          Точка: r.name,
+          'X1 Свои (выручка)': r.own_local.revenue,
+          'X1 Свои (зак.)': r.own_local.orders,
+          'X2 Отданы др. точке': r.own_transferred_out.revenue,
+          'Y Переданы сюда': r.transferred_in.revenue,
+          'Z Онлайн-выдача': r.online_pickup.revenue,
+          'Трафик точки (X1+X2)': r.origin_total.revenue,
+          'Исполнение (X1+Y+Z)': r.fulfillment_total.revenue,
+          'Оплачено касса': r.payments.cash,
+          'Оплачено онлайн': r.payments.online,
+          'Оплачено счёт': r.payments.invoice,
+          'Долг': r.payments.debt,
+          'Расходы всего': r.expenses.total,
+          'ОПEX / аренда': r.expenses.opex,
+          'ФОТ': r.expenses.payroll,
+          'Налоги': r.expenses.tax,
+          'P&L адреса': r.pnl.as_sales_point,
+          'P&L площадки': r.pnl.as_production,
+        })),
+      });
+      if (locationProfitabilityData.transfer_matrix.length > 0) {
+        sheets.push({
+          name: 'Передачи между точками',
+          rows: locationProfitabilityData.transfer_matrix.map((t) => ({
+            Откуда: t.from_name,
+            Куда: t.to_name,
+            Заказов: t.orders,
+            Выручка: t.revenue,
+          })),
+        });
+      }
     }
 
     return sheets.filter((s) => s.rows.length > 0);
@@ -1363,8 +1401,8 @@ export const AdminReportsPage: React.FC<AdminReportsPageProps> = ({ onBack }) =>
           )}
           {activeTab === 'time' && timeData && <TimeAnalytics data={timeData} />}
           {activeTab === 'locations' && (
-            locationRevenueData ? (
-              <LocationRevenueAnalytics data={locationRevenueData} />
+            locationRevenueData || locationProfitabilityData ? (
+              <LocationRevenueAnalytics data={locationRevenueData} profitability={locationProfitabilityData} />
             ) : (
               <div className="reports-empty">
                 {isLoading ? 'Загрузка выручки по точкам...' : 'Нет данных по точкам'}
@@ -1372,8 +1410,13 @@ export const AdminReportsPage: React.FC<AdminReportsPageProps> = ({ onBack }) =>
             )
           )}
           {activeTab === 'pnl' && (
-            pnlData ? (
-              <PnLAnalytics data={pnlData} includePayroll={includePayroll} includeCogs={includeCogs} />
+            pnlData || locationProfitabilityData ? (
+              <PnLAnalytics
+                data={pnlData}
+                profitability={locationProfitabilityData}
+                includePayroll={includePayroll}
+                includeCogs={includeCogs}
+              />
             ) : (
               <div className="reports-empty">
                 {isLoading ? 'Загрузка P&L...' : 'Нет данных P&L'}

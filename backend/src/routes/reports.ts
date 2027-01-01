@@ -37,6 +37,10 @@ import { completedStatusSql } from '../utils/orderStatusCatalog'
 import { syncPayrollExpenses } from '../services/payrollExpenseSync'
 import { syncRecurringExpenses } from '../services/recurringExpenseSync'
 import { syncTurnoverTaxExpenses } from '../services/turnoverTaxExpenseSync'
+import {
+  buildLocationProfitabilityReport,
+  loadDetailedExpensesByDepartment,
+} from '../services/locationProfitabilityService'
 
 const router = Router()
 
@@ -1012,21 +1016,33 @@ router.get('/analytics/pnl', asyncHandler(async (req, res) => {
   const unassigned_revenue = Number(revenueByDept.get(null) || 0)
   revenueByDept.delete(null)
 
-  const expensesSummary = await loadExpensesByDepartment(db, dateFromStr, dateToStr)
+  const expensesSummary = await loadDetailedExpensesByDepartment(db, dateFromStr, dateToStr)
 
   const buildLocation = (departmentId: number, name: string) => {
     const revenue = Number(revenueByDept.get(departmentId) || 0)
-    const expenses = Number(expensesSummary.byDepartment.get(departmentId) || 0)
-    const payroll = includePayroll ? 0 : undefined
-    const cogs = includeCogs ? 0 : undefined
-    const result = revenue - expenses - (payroll ?? 0) - (cogs ?? 0)
+    const exp = expensesSummary.byDepartment.get(departmentId)
+    const totalDeptExp = Number(exp?.total || 0)
+    const payrollAmt = Number(exp?.payroll || 0)
+    const cogsAmt = Number(exp?.cogs || 0)
+    const opexAmt = Number(exp?.opex || 0)
+    const taxAmt = Number(exp?.tax || 0)
+    // Расходы в expenses уже включают ФОТ и COGS (если синкаются/заведены); показываем их детализацией без двойного вычитания
+    const expensesWithoutBreakdown = Math.max(
+      0,
+      Math.round((totalDeptExp - (includePayroll ? payrollAmt : 0) - (includeCogs ? cogsAmt : 0)) * 100) / 100,
+    )
+    const result = Math.round((revenue - totalDeptExp) * 100) / 100
     return {
       department_id: departmentId,
       name,
       revenue,
-      expenses,
-      ...(includePayroll ? { payroll } : {}),
-      ...(includeCogs ? { cogs } : {}),
+      expenses: includePayroll || includeCogs ? expensesWithoutBreakdown : totalDeptExp,
+      expenses_total: totalDeptExp,
+      opex: opexAmt,
+      tax: taxAmt,
+      ...(includePayroll ? { payroll: payrollAmt } : {}),
+      ...(includeCogs ? { cogs: cogsAmt } : {}),
+      by_category: exp?.by_category ?? [],
       result,
     }
   }
@@ -1037,30 +1053,59 @@ router.get('/analytics/pnl', asyncHandler(async (req, res) => {
       locations.push(buildLocation(deptId, `Точка #${deptId}`))
     }
   }
-
-  const company_wide: { expenses: number; payroll?: number; cogs?: number } = {
-    expenses: expensesSummary.companyWide,
+  for (const deptId of expensesSummary.byDepartment.keys()) {
+    if (!locations.some((l) => l.department_id === deptId)) {
+      locations.push(buildLocation(deptId, `Точка #${deptId}`))
+    }
   }
-  if (includePayroll) company_wide.payroll = 0
-  if (includeCogs) company_wide.cogs = 0
 
-  const totalRevenue = locations.reduce((s, l) => s + l.revenue, 0) + unassigned_revenue
-  const totalExpenses = expensesSummary.companyWide
+  const cw = expensesSummary.companyWide
+  const cwExpensesDisplay = Math.max(
+    0,
+    Math.round((cw.total - (includePayroll ? cw.payroll : 0) - (includeCogs ? cw.cogs : 0)) * 100) / 100,
+  )
+  const company_wide: {
+    expenses: number
+    expenses_total: number
+    opex: number
+    tax: number
+    payroll?: number
+    cogs?: number
+    by_category: typeof cw.by_category
+  } = {
+    expenses: includePayroll || includeCogs ? cwExpensesDisplay : cw.total,
+    expenses_total: cw.total,
+    opex: cw.opex,
+    tax: cw.tax,
+    by_category: cw.by_category,
+  }
+  if (includePayroll) company_wide.payroll = cw.payroll
+  if (includeCogs) company_wide.cogs = cw.cogs
+
+  const totalRevenue = Math.round((locations.reduce((s, l) => s + l.revenue, 0) + unassigned_revenue) * 100) / 100
+  const totalExpensesAll = Math.round((locations.reduce((s, l) => s + l.expenses_total, 0) + cw.total) * 100) / 100
+  const totalPayroll = Math.round((locations.reduce((s, l) => s + (l.payroll ?? 0), 0) + (company_wide.payroll ?? 0)) * 100) / 100
+  const totalCogs = Math.round((locations.reduce((s, l) => s + (l.cogs ?? 0), 0) + (company_wide.cogs ?? 0)) * 100) / 100
+  const totalExpensesDisplay = Math.max(
+    0,
+    Math.round((totalExpensesAll - (includePayroll ? totalPayroll : 0) - (includeCogs ? totalCogs : 0)) * 100) / 100,
+  )
+
   const totals: {
     revenue: number
     expenses: number
+    expenses_total: number
     payroll?: number
     cogs?: number
     result: number
   } = {
     revenue: totalRevenue,
-    expenses: totalExpenses,
-    result: totalRevenue - totalExpenses,
+    expenses: includePayroll || includeCogs ? totalExpensesDisplay : totalExpensesAll,
+    expenses_total: totalExpensesAll,
+    result: Math.round((totalRevenue - totalExpensesAll) * 100) / 100,
   }
-  if (includePayroll) totals.payroll = 0
-  if (includeCogs) totals.cogs = 0
-  if (includePayroll) totals.result -= totals.payroll ?? 0
-  if (includeCogs) totals.result -= totals.cogs ?? 0
+  if (includePayroll) totals.payroll = totalPayroll
+  if (includeCogs) totals.cogs = totalCogs
 
   res.json({
     period: {
@@ -1073,6 +1118,21 @@ router.get('/analytics/pnl', asyncHandler(async (req, res) => {
     unassigned_revenue,
     totals,
   })
+}))
+
+// GET /api/reports/analytics/location-profitability — расширенная рентабельность точек (потоки X/Y/Z, перетоки, P&L, тренд)
+router.get('/analytics/location-profitability', asyncHandler(async (req, res) => {
+  const { startDate, endDate } = getAnalyticsDateRange(req.query)
+  const dateFrom = startDate.toISOString().slice(0, 10)
+  const dateTo = (endDate ?? new Date()).toISOString().slice(0, 10)
+  const trendMonths = Number(req.query.trend_months) || 6
+
+  const report = await buildLocationProfitabilityReport({
+    dateFrom,
+    dateTo,
+    trendMonths,
+  })
+  res.json(report)
 }))
 
 // GET /api/reports/analytics/orders/list — первичка заказов для drill-down из KPI

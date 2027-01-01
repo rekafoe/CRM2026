@@ -34,6 +34,8 @@ export interface Order {
   fulfillment_department_id?: number | null;
   fulfillment_department_name?: string | null;
   fulfillment_department_code?: string | null;
+  /** Точка происхождения / создания CRM-заказа (departments.id; NULL для онлайн-заказов) */
+  origin_department_id?: number | null;
   /** Скидка на заказ, % */
   discount_percent?: number;
   /** Списанные клиентские бонусы, BYN */

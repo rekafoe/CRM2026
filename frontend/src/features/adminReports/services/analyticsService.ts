@@ -9,6 +9,7 @@ import {
   getTimePeakHoursAnalytics,
   getRevenueByLocation,
   getPnL,
+  getLocationProfitability,
 } from '../../../api';
 
 import {
@@ -19,6 +20,7 @@ import {
   MaterialsAnalyticsData,
   TimeAnalyticsData,
   LocationRevenueData,
+  LocationProfitabilityData,
   PnLData,
   AnalyticsTab
 } from '../types';
@@ -94,6 +96,20 @@ export class AnalyticsService {
     return response.data;
   }
 
+  static async getLocationProfitabilityAnalytics(
+    params: PeriodParams,
+    trendMonths = 6,
+  ): Promise<LocationProfitabilityData> {
+    const base = buildParams(params);
+    const response = await getLocationProfitability({
+      period: base.period,
+      date_from: base.date_from,
+      date_to: base.date_to,
+      trend_months: trendMonths,
+    });
+    return response.data;
+  }
+
   static async loadAnalyticsForTab(
     tab: AnalyticsTab,
     params: PeriodParams,
@@ -107,21 +123,36 @@ export class AnalyticsService {
     materialsData?: MaterialsAnalyticsData;
     timeData?: TimeAnalyticsData;
     locationRevenueData?: LocationRevenueData;
+    locationProfitabilityData?: LocationProfitabilityData;
     pnlData?: PnLData;
   }> {
     const results: Record<string, unknown> = {};
 
     if (tab === 'locations') {
-      results.locationRevenueData = await this.getLocationRevenueAnalytics(params, departmentId);
+      const [locRes, profRes] = await Promise.allSettled([
+        this.getLocationRevenueAnalytics(params, departmentId),
+        this.getLocationProfitabilityAnalytics(params, 6),
+      ]);
+      if (locRes.status === 'fulfilled') results.locationRevenueData = locRes.value;
+      else console.error('Location revenue analytics failed:', locRes.reason);
+      if (profRes.status === 'fulfilled') results.locationProfitabilityData = profRes.value;
+      else console.error('Location profitability analytics failed:', profRes.reason);
       return results;
     }
 
     if (tab === 'pnl') {
-      results.pnlData = await this.getPnLAnalytics(params, {
-        departmentId,
-        includePayroll: pnlOptions?.includePayroll,
-        includeCogs: pnlOptions?.includeCogs,
-      });
+      const [pnlRes, profRes] = await Promise.allSettled([
+        this.getPnLAnalytics(params, {
+          departmentId,
+          includePayroll: pnlOptions?.includePayroll,
+          includeCogs: pnlOptions?.includeCogs,
+        }),
+        this.getLocationProfitabilityAnalytics(params, 6),
+      ]);
+      if (pnlRes.status === 'fulfilled') results.pnlData = pnlRes.value;
+      else console.error('PnL analytics failed:', pnlRes.reason);
+      if (profRes.status === 'fulfilled') results.locationProfitabilityData = profRes.value;
+      else console.error('Location profitability analytics failed:', profRes.reason);
       return results;
     }
 

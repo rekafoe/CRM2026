@@ -711,15 +711,28 @@ export const getPnL = (params?: AnalyticsPeriodParams & {
       name: string;
       revenue: number;
       expenses: number;
+      expenses_total?: number;
+      opex?: number;
+      tax?: number;
       payroll?: number;
       cogs?: number;
+      by_category?: Array<{ category_id: number | null; category_name: string; kind: string; amount: number }>;
       result: number;
     }>;
-    company_wide: { expenses: number; payroll?: number; cogs?: number };
+    company_wide: {
+      expenses: number;
+      expenses_total?: number;
+      opex?: number;
+      tax?: number;
+      payroll?: number;
+      cogs?: number;
+      by_category?: Array<{ category_id: number | null; category_name: string; kind: string; amount: number }>;
+    };
     unassigned_revenue: number;
     totals: {
       revenue: number;
       expenses: number;
+      expenses_total?: number;
       payroll?: number;
       cogs?: number;
       result: number;
@@ -731,6 +744,9 @@ export const getPnL = (params?: AnalyticsPeriodParams & {
       include_cogs: params?.include_cogs ? '1' : '0',
     },
   });
+
+export const getLocationProfitability = (params?: AnalyticsPeriodParams & { trend_months?: number }) =>
+  api.get<any>('/reports/analytics/location-profitability', { params });
 
 export const getAnalyticsOrdersList = (params?: AnalyticsQueryParams & { status?: string; reason_filter?: string; limit?: number; offset?: number }) =>
   api.get<{

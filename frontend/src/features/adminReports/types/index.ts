@@ -263,13 +263,142 @@ export interface LocationRevenueData {
   by_month?: Array<{ month: string; orders: number; revenue: number }>;
 }
 
+export interface ExpenseCategoryBreakdown {
+  category_id: number | null;
+  category_name: string;
+  kind: string;
+  amount: number;
+}
+
+export interface DepartmentExpensesBreakdown {
+  total: number;
+  opex: number;
+  payroll: number;
+  tax: number;
+  cogs: number;
+  by_category: ExpenseCategoryBreakdown[];
+}
+
+export interface LocationFlowMetrics {
+  orders: number;
+  revenue: number;
+  paid: number;
+}
+
+export interface LocationFlowRow {
+  department_id: number;
+  name: string;
+  code: string | null;
+  own_local: LocationFlowMetrics;
+  own_transferred_out: LocationFlowMetrics;
+  transferred_in: LocationFlowMetrics;
+  online_pickup: LocationFlowMetrics & {
+    by_source: {
+      website: LocationFlowMetrics;
+      telegram: LocationFlowMetrics;
+      mini_app: LocationFlowMetrics;
+    };
+  };
+  origin_total: LocationFlowMetrics;
+  fulfillment_total: LocationFlowMetrics;
+  local_plus_online: LocationFlowMetrics;
+  payments: {
+    cash: number;
+    online: number;
+    invoice: number;
+    debt: number;
+  };
+  expenses: DepartmentExpensesBreakdown;
+  pnl: {
+    as_sales_point: number;
+    as_production: number;
+    split_50_50: number;
+  };
+  avg_monthly: {
+    months_count: number;
+    own_local_revenue: number;
+    own_transferred_out_revenue: number;
+    transferred_in_revenue: number;
+    online_pickup_revenue: number;
+    sales_point_revenue: number;
+    production_revenue: number;
+    expenses: number;
+    opex: number;
+    payroll: number;
+    tax: number;
+    cogs: number;
+    pnl_sales_point: number;
+    pnl_production: number;
+  };
+}
+
+export interface TransferMatrixRow {
+  from_department_id: number;
+  from_name: string;
+  to_department_id: number;
+  to_name: string;
+  orders: number;
+  revenue: number;
+}
+
+export interface MonthlyLocationTrendItem {
+  month: string;
+  locations: Array<{
+    department_id: number;
+    name: string;
+    own_local: number;
+    own_transferred_out: number;
+    transferred_in: number;
+    online_pickup: number;
+    expenses: number;
+    pnl_sales_point: number;
+    pnl_production: number;
+  }>;
+  company_wide_expenses: number;
+  total_revenue: number;
+  total_expenses: number;
+}
+
+export interface LocationProfitabilityData {
+  period: { date_from: string; date_to: string };
+  locations: LocationFlowRow[];
+  unassigned: {
+    crm_orders: number;
+    crm_revenue: number;
+    online_orders: number;
+    online_revenue: number;
+    total_orders: number;
+    total_revenue: number;
+  };
+  transfer_matrix: TransferMatrixRow[];
+  company_wide_expenses: DepartmentExpensesBreakdown;
+  totals: {
+    orders: number;
+    revenue: number;
+    paid: number;
+    expenses_departments: number;
+    expenses_company_wide: number;
+    expenses_total: number;
+    payroll_total: number;
+    tax_total: number;
+    cogs_total: number;
+    opex_total: number;
+    result: number;
+  };
+  monthly_trend: MonthlyLocationTrendItem[];
+}
+
 export interface PnLLocationItem {
   department_id: number;
   name: string;
   revenue: number;
   expenses: number;
+  expenses_total?: number;
+  opex?: number;
+  tax?: number;
   payroll?: number;
   cogs?: number;
+  by_category?: ExpenseCategoryBreakdown[];
   result: number;
 }
 
@@ -277,11 +406,20 @@ export interface PnLData {
   period: { startDate: string; endDate?: string };
   department_id: number | null;
   locations: PnLLocationItem[];
-  company_wide: { expenses: number; payroll?: number; cogs?: number };
+  company_wide: {
+    expenses: number;
+    expenses_total?: number;
+    opex?: number;
+    tax?: number;
+    payroll?: number;
+    cogs?: number;
+    by_category?: ExpenseCategoryBreakdown[];
+  };
   unassigned_revenue: number;
   totals: {
     revenue: number;
     expenses: number;
+    expenses_total?: number;
     payroll?: number;
     cogs?: number;
     result: number;
@@ -296,6 +434,7 @@ export interface AnalyticsState {
   materialsData: MaterialsAnalyticsData | null;
   timeData: TimeAnalyticsData | null;
   locationRevenueData: LocationRevenueData | null;
+  locationProfitabilityData: LocationProfitabilityData | null;
   pnlData: PnLData | null;
   isLoading: boolean;
   period: number;

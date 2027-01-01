@@ -538,21 +538,34 @@ export class OrderService {
     const number = buildOrderNumberFromSourceAndId(source || 'crm', id)
     await db.run('UPDATE orders SET number = ? WHERE id = ?', [number, id])
 
-    // CRM-заказ без явной точки → точка = департамент создателя (только если колонки есть)
+    // CRM-заказ без явной точки → точка исполнения и точка происхождения = департамент создателя
     try {
       const hasFulfillment = await hasColumn('orders', 'fulfillment_department_id')
+      const hasOrigin = await hasColumn('orders', 'origin_department_id')
       const hasUserDept = await hasColumn('users', 'department_id')
-      if (hasFulfillment && hasUserDept && creatorId != null) {
+      const normalizedSource = String(source || 'crm').trim().toLowerCase()
+      const isCrmSource = normalizedSource === '' || normalizedSource === 'crm'
+      if ((hasFulfillment || hasOrigin) && hasUserDept && creatorId != null) {
         const creator = await db.get<{ department_id: number | null }>(
           'SELECT department_id FROM users WHERE id = ?',
           [creatorId]
         )
         if (creator?.department_id != null && Number.isFinite(Number(creator.department_id))) {
-          await db.run(
-            `UPDATE orders SET fulfillment_department_id = ?
-             WHERE id = ? AND fulfillment_department_id IS NULL`,
-            [Number(creator.department_id), id]
-          )
+          const deptId = Number(creator.department_id)
+          if (hasFulfillment) {
+            await db.run(
+              `UPDATE orders SET fulfillment_department_id = ?
+               WHERE id = ? AND fulfillment_department_id IS NULL`,
+              [deptId, id]
+            )
+          }
+          if (hasOrigin && isCrmSource) {
+            await db.run(
+              `UPDATE orders SET origin_department_id = ?
+               WHERE id = ? AND origin_department_id IS NULL`,
+              [deptId, id]
+            )
+          }
         }
       }
     } catch {

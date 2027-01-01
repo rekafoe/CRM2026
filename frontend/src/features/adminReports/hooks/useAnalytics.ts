@@ -28,6 +28,7 @@ const initialState: AnalyticsState = {
   materialsData: null,
   timeData: null,
   locationRevenueData: null,
+  locationProfitabilityData: null,
   pnlData: null,
   isLoading: false,
   period: 30,
@@ -74,6 +75,7 @@ export const useAnalytics = () => {
         materialsData: data.materialsData ?? prev.materialsData,
         timeData: data.timeData ?? prev.timeData,
         locationRevenueData: data.locationRevenueData ?? prev.locationRevenueData,
+        locationProfitabilityData: data.locationProfitabilityData ?? prev.locationProfitabilityData,
         pnlData: data.pnlData ?? prev.pnlData,
         isLoading: false,
         activeTab: t,
@@ -145,6 +147,7 @@ export const useAnalytics = () => {
       state.materialsData ||
       state.timeData ||
       state.locationRevenueData ||
+      state.locationProfitabilityData ||
       state.pnlData
     ),
 

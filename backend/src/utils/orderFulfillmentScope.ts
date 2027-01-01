@@ -2,6 +2,7 @@ import { hasColumn } from './tableSchemaCache'
 import { completedStatusSql } from './orderStatusCatalog'
 
 let cachedHasFulfillmentCol: boolean | null = null
+let cachedHasOriginCol: boolean | null = null
 
 export async function hasFulfillmentDepartmentColumn(): Promise<boolean> {
   if (cachedHasFulfillmentCol !== null) return cachedHasFulfillmentCol
@@ -11,6 +12,21 @@ export async function hasFulfillmentDepartmentColumn(): Promise<boolean> {
     cachedHasFulfillmentCol = false
   }
   return cachedHasFulfillmentCol
+}
+
+export async function hasOriginDepartmentColumn(): Promise<boolean> {
+  if (cachedHasOriginCol !== null) return cachedHasOriginCol
+  try {
+    cachedHasOriginCol = await hasColumn('orders', 'origin_department_id')
+  } catch {
+    cachedHasOriginCol = false
+  }
+  return cachedHasOriginCol
+}
+
+export function resetDepartmentColumnCacheForTests(): void {
+  cachedHasFulfillmentCol = null
+  cachedHasOriginCol = null
 }
 
 export type FulfillmentDepartmentScope = number | 'unassigned' | null | undefined
