@@ -246,7 +246,7 @@ export interface TimeAnalyticsData {
 }
 
 // === ОБЩИЕ ТИПЫ ===
-export type AnalyticsTab = 'overview' | 'managers' | 'materials' | 'time' | 'locations' | 'pnl';
+export type AnalyticsTab = 'overview' | 'company' | 'managers' | 'materials' | 'time' | 'locations' | 'pnl';
 
 export interface LocationRevenueItem {
   department_id: number;
@@ -426,6 +426,121 @@ export interface PnLData {
   };
 }
 
+export interface CompanyMonthlyRow {
+  month: string;
+  orders: number;
+  revenue: number;
+  paid: number;
+  debt: number;
+  expenses_total: number;
+  opex: number;
+  payroll: number;
+  tax: number;
+  cogs: number;
+  warehouse_materials: number;
+  net_profit: number;
+  cash_flow_net: number;
+  margin_pct: number | null;
+  cumulative_profit: number;
+}
+
+export interface CompanyFinancialReportData {
+  period: {
+    date_from: string;
+    date_to: string;
+    days: number;
+  };
+  summary: {
+    verdict: 'profit' | 'breakeven' | 'loss';
+    orders_count: number;
+    revenue: number;
+    avg_check: number;
+    revenue_by_channel: {
+      crm: number;
+      website: number;
+      telegram: number;
+      mini_app: number;
+    };
+    cashflow: {
+      paid_total: number;
+      cash: number;
+      online: number;
+      invoice: number;
+      debt: number;
+      collection_rate_pct: number | null;
+    };
+    expenses: {
+      total: number;
+      departments_total: number;
+      company_wide_total: number;
+      opex: number;
+      payroll: number;
+      tax: number;
+      cogs: number;
+      by_category: Array<{
+        category_name: string;
+        kind: string;
+        amount: number;
+        share_pct: number;
+      }>;
+    };
+    warehouse_materials_cost: number;
+    net_profit: number;
+    net_margin_pct: number | null;
+    cash_flow_net: number;
+    breakeven: {
+      fixed_costs: number;
+      variable_costs: number;
+      variable_ratio_pct: number;
+      breakeven_revenue: number | null;
+      safety_margin_amount: number | null;
+      safety_margin_pct: number | null;
+    };
+  };
+  previous_period: {
+    date_from: string;
+    date_to: string;
+    revenue: number;
+    paid_total: number;
+    expenses_total: number;
+    net_profit: number;
+    revenue_delta_pct: number | null;
+    expenses_delta_pct: number | null;
+    profit_delta_amount: number;
+  };
+  locations_summary: Array<{
+    department_id: number;
+    name: string;
+    revenue_sales_point: number;
+    revenue_fulfillment: number;
+    expenses: number;
+    result_sales_point: number;
+    result_fulfillment: number;
+  }>;
+  monthly_statement: CompanyMonthlyRow[];
+  annual_totals: {
+    months_count: number;
+    active_months_count: number;
+    profitable_months: number;
+    loss_months: number;
+    orders: number;
+    revenue: number;
+    paid: number;
+    expenses_total: number;
+    opex: number;
+    payroll: number;
+    tax: number;
+    cogs: number;
+    warehouse_materials: number;
+    net_profit: number;
+    cash_flow_net: number;
+    margin_pct: number | null;
+    avg_monthly_revenue: number;
+    avg_monthly_expenses: number;
+    avg_monthly_profit: number;
+  };
+}
+
 export interface AnalyticsState {
   productData: ProductAnalyticsData | null;
   financialData: FinancialAnalyticsData | null;
@@ -435,6 +550,7 @@ export interface AnalyticsState {
   timeData: TimeAnalyticsData | null;
   locationRevenueData: LocationRevenueData | null;
   locationProfitabilityData: LocationProfitabilityData | null;
+  companyReportData: CompanyFinancialReportData | null;
   pnlData: PnLData | null;
   isLoading: boolean;
   period: number;

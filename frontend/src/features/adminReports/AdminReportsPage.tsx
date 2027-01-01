@@ -9,6 +9,7 @@ import { MaterialsAnalytics } from './components/MaterialsAnalytics';
 import { TimeAnalytics } from './components/TimeAnalytics';
 import { LocationRevenueAnalytics } from './components/LocationRevenueAnalytics';
 import { PnLAnalytics } from './components/PnLAnalytics';
+import { CompanyFinancialReport } from './components/CompanyFinancialReport';
 import { buildRevenueMonthForecast } from './revenueMonthForecast';
 import { EarningsBarChart } from '../../pages/admin/earnings/EarningsBarChart';
 import { AnalyticsTab } from './types';
@@ -59,6 +60,7 @@ export const AdminReportsPage: React.FC<AdminReportsPageProps> = ({ onBack }) =>
     timeData,
     locationRevenueData,
     locationProfitabilityData,
+    companyReportData,
     pnlData,
     isLoading,
     period,
@@ -694,6 +696,23 @@ export const AdminReportsPage: React.FC<AdminReportsPageProps> = ({ onBack }) =>
           'Заказов': r.orders_count,
           'Выручка': r.total_revenue,
           'Средний чек': r.avg_order_value,
+        })),
+      });
+    }
+
+    if (activeTab === 'company' && companyReportData) {
+      sheets.push({
+        name: 'Отчётность фирмы',
+        rows: companyReportData.monthly_statement.map((m) => ({
+          Месяц: m.month,
+          Заказов: m.orders,
+          Выручка: m.revenue,
+          Оплачено: m.paid,
+          Расходы: m.expenses_total,
+          'Прибыль (P&L)': m.net_profit,
+          'Cash Flow': m.cash_flow_net,
+          'Маржа %': m.margin_pct != null ? Number(m.margin_pct.toFixed(1)) : '-',
+          'Накопленная прибыль': m.cumulative_profit,
         })),
       });
     }
@@ -1355,6 +1374,7 @@ export const AdminReportsPage: React.FC<AdminReportsPageProps> = ({ onBack }) =>
       <div className="reports-tabs">
         {[
           { key: 'overview', label: 'Обзор', iconName: 'chart' as const },
+          { key: 'company', label: 'Отчётность фирмы', iconName: 'chart-bar' as const },
           { key: 'locations', label: 'По точкам', iconName: 'building' as const },
           { key: 'pnl', label: 'P&L', iconName: 'chart-bar' as const },
           { key: 'managers', label: 'Менеджеры', iconName: 'users' as const },
@@ -1400,6 +1420,15 @@ export const AdminReportsPage: React.FC<AdminReportsPageProps> = ({ onBack }) =>
             )
           )}
           {activeTab === 'time' && timeData && <TimeAnalytics data={timeData} />}
+          {activeTab === 'company' && (
+            companyReportData ? (
+              <CompanyFinancialReport data={companyReportData} />
+            ) : (
+              <div className="reports-empty">
+                {isLoading ? 'Формируем отчётность компании...' : 'Нет данных для отчётности'}
+              </div>
+            )
+          )}
           {activeTab === 'locations' && (
             locationRevenueData || locationProfitabilityData ? (
               <LocationRevenueAnalytics data={locationRevenueData} profitability={locationProfitabilityData} />

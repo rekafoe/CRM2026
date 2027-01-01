@@ -10,6 +10,7 @@ import {
   getRevenueByLocation,
   getPnL,
   getLocationProfitability,
+  getCompanyFinancialSummary,
 } from '../../../api';
 
 import {
@@ -21,6 +22,7 @@ import {
   TimeAnalyticsData,
   LocationRevenueData,
   LocationProfitabilityData,
+  CompanyFinancialReportData,
   PnLData,
   AnalyticsTab
 } from '../types';
@@ -110,6 +112,20 @@ export class AnalyticsService {
     return response.data;
   }
 
+  static async getCompanyFinancialReport(
+    params: PeriodParams,
+    months = 12,
+  ): Promise<CompanyFinancialReportData> {
+    const base = buildParams(params);
+    const response = await getCompanyFinancialSummary({
+      period: base.period,
+      date_from: base.date_from,
+      date_to: base.date_to,
+      months,
+    });
+    return response.data;
+  }
+
   static async loadAnalyticsForTab(
     tab: AnalyticsTab,
     params: PeriodParams,
@@ -124,9 +140,15 @@ export class AnalyticsService {
     timeData?: TimeAnalyticsData;
     locationRevenueData?: LocationRevenueData;
     locationProfitabilityData?: LocationProfitabilityData;
+    companyReportData?: CompanyFinancialReportData;
     pnlData?: PnLData;
   }> {
     const results: Record<string, unknown> = {};
+
+    if (tab === 'company') {
+      results.companyReportData = await this.getCompanyFinancialReport(params, 12);
+      return results;
+    }
 
     if (tab === 'locations') {
       const [locRes, profRes] = await Promise.allSettled([

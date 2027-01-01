@@ -41,6 +41,7 @@ import {
   buildLocationProfitabilityReport,
   loadDetailedExpensesByDepartment,
 } from '../services/locationProfitabilityService'
+import { buildCompanyFinancialReport } from '../services/companyFinancialReportService'
 
 const router = Router()
 
@@ -1131,6 +1132,21 @@ router.get('/analytics/location-profitability', asyncHandler(async (req, res) =>
     dateFrom,
     dateTo,
     trendMonths,
+  })
+  res.json(report)
+}))
+
+// GET /api/reports/analytics/company-summary — сводная финансовая отчётность компании (в плюсе / в минусе, 12 мес. P&L + Cash Flow)
+router.get('/analytics/company-summary', asyncHandler(async (req, res) => {
+  const { startDate, endDate } = getAnalyticsDateRange(req.query)
+  const dateFrom = startDate.toISOString().slice(0, 10)
+  const dateTo = (endDate ?? new Date()).toISOString().slice(0, 10)
+  const months = Number(req.query.months) || 12
+
+  const report = await buildCompanyFinancialReport({
+    dateFrom,
+    dateTo,
+    months,
   })
   res.json(report)
 }))

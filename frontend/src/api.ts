@@ -748,6 +748,9 @@ export const getPnL = (params?: AnalyticsPeriodParams & {
 export const getLocationProfitability = (params?: AnalyticsPeriodParams & { trend_months?: number }) =>
   api.get<any>('/reports/analytics/location-profitability', { params });
 
+export const getCompanyFinancialSummary = (params?: AnalyticsPeriodParams & { months?: number }) =>
+  api.get<any>('/reports/analytics/company-summary', { params });
+
 export const getAnalyticsOrdersList = (params?: AnalyticsQueryParams & { status?: string; reason_filter?: string; limit?: number; offset?: number }) =>
   api.get<{
     period: { startDate: string; endDate?: string };

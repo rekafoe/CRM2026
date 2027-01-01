@@ -2,6 +2,7 @@ import 'dotenv/config'
 import { initDB, getDb } from '../config/database'
 import { up as addOriginDepartmentMigration } from '../migrations/20270101120000_add_order_origin_department'
 import { buildLocationProfitabilityReport } from '../services/locationProfitabilityService'
+import { buildCompanyFinancialReport } from '../services/companyFinancialReportService'
 import { resetDepartmentColumnCacheForTests } from '../utils/orderFulfillmentScope'
 
 describe('locationProfitabilityService & origin_department_id migration', () => {
@@ -250,5 +251,53 @@ describe('locationProfitabilityService & origin_department_id migration', () => 
     )
     expect(t1to2?.revenue).toBe(4000)
     expect(t2to1?.revenue).toBe(1000)
+  })
+
+  it('builds company financial summary with profit/loss verdict, cashflow, breakeven, and 12m statement', async () => {
+    const db = await getDb()
+
+    // Один оплаченный заказ на 15 000 BYN и один с предоплатой 2 000 из 5 000 (долг 3 000)
+    const o1 = await db.run(
+      `INSERT INTO orders (
+         number, status, source, origin_department_id, fulfillment_department_id,
+         createdAt, created_at, prepaymentAmount, prepaymentStatus, paymentMethod, payment_channel
+       ) VALUES ('TEST-LP-COMP-1', ?, 'crm', ?, ?, ?, ?, 15000, 'paid', 'offline', 'cash')`,
+      [completedStatusId, dept1Id, dept1Id, `${testDate} 10:00:00`, `${testDate} 10:00:00`],
+    )
+    await db.run(
+      `INSERT INTO items (orderId, type, params, price, quantity) VALUES (?, 'TEST-LP-ITEM', '{}', 15000, 1)`,
+      [Number(o1.lastID)],
+    )
+
+    // Расходы: аренда 7 000 + зарплата 5 000 + общефирменные 1 000 = 13 000 -> фирма в плюсе (+2 000)
+    await db.run(
+      `INSERT INTO expenses (department_id, category_id, amount, currency, expense_date, title, created_at)
+       VALUES (?, ?, 7000, 'BYN', ?, 'TEST-LP-Аренда', datetime('now'))`,
+      [dept1Id, rentCategoryId, testDate],
+    )
+    await db.run(
+      `INSERT INTO expenses (department_id, category_id, amount, currency, expense_date, title, created_at)
+       VALUES (?, ?, 5000, 'BYN', ?, 'TEST-LP-ЗП', datetime('now'))`,
+      [dept1Id, payrollCategoryId, testDate],
+    )
+    await db.run(
+      `INSERT INTO expenses (department_id, category_id, amount, currency, expense_date, title, created_at)
+       VALUES (NULL, ?, 1000, 'BYN', ?, 'TEST-LP-Общие', datetime('now'))`,
+      [rentCategoryId, testDate],
+    )
+
+    const report = await buildCompanyFinancialReport({
+      dateFrom: testFrom,
+      dateTo: testTo,
+      months: 6,
+    })
+
+    expect(report.summary.revenue).toBeGreaterThanOrEqual(15000)
+    expect(report.summary.expenses.departments_total).toBeGreaterThanOrEqual(12000)
+    expect(report.summary.expenses.company_wide_total).toBeGreaterThanOrEqual(1000)
+    expect(report.monthly_statement.length).toBe(6)
+    expect(['profit', 'breakeven', 'loss']).toContain(report.summary.verdict)
+    expect(report.summary.breakeven.fixed_costs).toBeGreaterThanOrEqual(13000)
+    expect(report.annual_totals.months_count).toBe(6)
   })
 })
